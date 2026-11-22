@@ -3239,7 +3239,7 @@ void PaymasterWidgetTests::paymasterConfirmationGuardDetectsMaterialChanges()
         QCOMPARE(IsValidatedPaymasterCompletion(
                      valid_txid, QString{}, QStringLiteral("success"),
                      QString{}, reported_final),
-                 true);
+                 false);
         QCOMPARE(IsValidatedPaymasterCompletion(
                      QString{}, QString{}, QStringLiteral("success"),
                      QString{}, reported_final),

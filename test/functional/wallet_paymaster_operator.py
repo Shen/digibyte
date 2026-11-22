@@ -18,7 +18,8 @@ class PaymasterOperatorTest(DigiByteTestFramework):
         self.setup_clean_chain = True
         self.extra_args = [
             paymaster_node_args() + ["-digidollaractivationheight=0"],
-            paymaster_node_args(1) + ["-digidollaractivationheight=0"],
+            [arg for arg in paymaster_node_args(1) if not arg.startswith("-txindex=")]
+            + ["-digidollaractivationheight=0"],
         ]
 
     def add_options(self, parser):
@@ -92,6 +93,12 @@ class PaymasterOperatorTest(DigiByteTestFramework):
         node.unloadwallet("operating-unlock")
 
     def run_test(self):
+        default_index = self.nodes[1].getpaymasternodeconfig()["fields"]["txindex"]
+        assert_equal(default_index["source"], "default")
+        assert_equal(default_index["value"], 1)
+        assert_equal(default_index["configured_value"], 1)
+        assert "txindex" in self.nodes[1].getindexinfo()
+
         self.check_operating_unlock()
         node = self.nodes[0]
         node.createwallet("operator")
