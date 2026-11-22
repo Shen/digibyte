@@ -1467,9 +1467,32 @@ bool QueuePersistedPaymasterSubmit(
         error = "PAYMASTER_NODE_CONTEXT_UNAVAILABLE";
         return false;
     }
+    // Serialize the final routing decision with creation of alternative recovery.
+    // The earlier artifact and chain checks may run concurrently with that operation.
+    LOCK(wallet.cs_wallet);
+    PaymasterStore store{wallet};
+    AlternativeRecoveryRecord recovery;
+    const auto recovery_status = store.GetAlternativeRecoveryWithStatus(session.request_id, recovery);
+    if (recovery_status != DatabaseReadStatus::NOT_FOUND) {
+        error = recovery_status == DatabaseReadStatus::FOUND ? "PAYMASTER_ORIGINAL_SUBMIT_RECOVERY_ACTIVE"
+                                                              : "PAYMASTER_RECOVERY_DATABASE_READ";
+        return false;
+    }
+    PaymentSession current;
+    ProviderAttempt current_attempt;
+    if (!store.GetSessionBySessionId(session.session_id, current) || IsTerminal(current.state) ||
+        current.request_id != session.request_id || current.attempt_ids.empty() ||
+        current.attempt_ids.back() != attempt.attempt_id ||
+        !store.GetAttempt(attempt.attempt_id, current_attempt) ||
+        current_attempt.commit_key != attempt.commit_key ||
+        current_attempt.user_signed_psbt != attempt.user_signed_psbt) {
+        error = "PAYMASTER_ORIGINAL_SUBMIT_STATE_CHANGED";
+        return false;
+    }
+
     const auto transport = node->connman->RequestPaymasterConnection(
-        PaymentChannelKey(wallet, session, attempt.provider_id), endpoint,
-        attempt.privacy_profile == PrivacyProfile::HIGH);
+        PaymentChannelKey(wallet, current, current_attempt.provider_id), endpoint,
+        current_attempt.privacy_profile == PrivacyProfile::HIGH);
     state.connection_pending = transport.Pending();
     if (transport.state != DirectState::READY || !transport.lease) {
         if (state.connection_pending) return true;
