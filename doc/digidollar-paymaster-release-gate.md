@@ -4,6 +4,34 @@ There is **no complete current-revision release certification** in this record.
 The candidate below and historical checkpoints identify actual verification;
 implemented behavior alone does not establish release acceptance.
 
+## Evidence expiry and current payment observations (2026-11-22)
+
+Review baseline: `e7caced34e635b8b61bec7d3790e46bd558f134c`. AP1-AP4:
+`22e508d583`, `4edeb37433`, `dbe9650835`, `53f91c22db`; adjacent unsigned
+quote-retry compatibility: `a1437a9f20`. These use existing Paymaster-owned
+paths, without shared-Core or boundary-policy expansion.
+
+| Actual local check | Result and scope |
+| --- | --- |
+| Native, final partial link | **30 selected cases / 13,760 assertions, exit 0**. Evidence-scan failure versus unrelated maintenance failure, TTL retention/retry, unknown/future funding and readiness, partial DGB/carrier refill, deterministic quote/fallback/next-candidate interleaving, expired unsigned versus saved signed artifacts, stable false/zero/unknown values, exact final replay, optional latency/overflow/order/idempotence, ordinary DD selection/manual locks and wallet DB behavior. Unselected cases were not run. |
+| Negative expiry control | The new periodic TTL regression fails with the old production objects and current test object; the corrected objects pass. This is an isolated producer comparison, not a clean historical build. |
+| Qt, partial links | **Seven selected functions / 26 feature rows, exit 0**, excluding init/cleanup; Windows/Fusion. Funding diagnostics, stored fee, authorization/lost reply, snapshot binding, closure freshness and ordinary DGB balance/send validation. All passed before the final quote-artifact compatibility change; the final link reruns its three related controller functions. Existing stylesheet-property and QSignalSpy metatype warnings remain visible in logs. |
+| Compilation | **17 production and six test translation units freshly compiled**, MSVC 19.43/toolset 14.43, C++20. All 17 production units pass C++17 `/Zs`, including the final artifact-view changes. All 23 current source/object fingerprints match. Other dependencies are retained and lack complete transitive rebuild provenance. |
+| Architecture | Working-tree dependency checks, six boundary fixtures, change-record JSON and whitespace checks pass. Committed changed-path/shared-Core validation uses the trusted review baseline above. |
+
+SHA256: final native
+`29d2e5ce9dc1531ffdc58e58be25134e32ba256d097dd07cf856b1eb7f4e8483`;
+seven-function Qt link
+`2d3431d7c201b2042c53dec9dc7bb3d6446a70a9f5191e195ee86109a99098e3`;
+final Qt controller retest
+`a04b2ab57d61f59e5a7cb266eb0929bbfd456c95c7f65e4c2ce82c8d655d422b`.
+Exact selections, commands, seeds, failed/passing logs and fingerprints remain
+locally in ignored `.ai/implement-review-e7caced/`. The fallback interleaving is
+deterministic fixture coverage, not a concurrency stress campaign. Only isolated
+test wallets/data were used. Complete clean products, full functional/platform
+suites, sanitizers/fuzz and project-plugin Tidy were not run and remain operator
+gates in the [test runbook](digidollar-paymaster-testing.md).
+
 ## Checkpoint crash residues and shared validation (2026-11-16)
 
 Review baseline: `b0d8c295eb4cc27b5733aaeec834d1eac4b61548`. Corrections:

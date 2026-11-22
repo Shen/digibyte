@@ -46,6 +46,24 @@ these targeted controls does not establish repository-wide strict C++17 support.
 
 Authorization and serving regressions (after rebuilding the selected tests):
 
+For evidence expiry, unknown funding, concurrent unsigned fallback and unmeasured
+latency, run the direct regressions below from the repository root. Use a freshly
+rebuilt test executable; an older installed binary does not verify changed source.
+
+```powershell
+& ./build_msvc/x64/Release/test_digibyte.exe '--run_test=paymaster_wallet_identity_tests/periodic_transport_expiry_depends_only_on_evidence_scans,provider_funding_preserves_unknown_amounts_and_readiness:paymaster_application_tests/payment_outcome_preserves_current_false_and_unknown_values,payment_rpc_preserves_units_false_values_and_artifacts:paymaster_wallet_store_tests/client_attempt_artifacts_and_authorization_are_append_only_and_atomic,unavailable_unsigned_provider_observation_is_idempotent,provider_reputation_rpc_preserves_missing_and_unreadable_history:paymaster_reputation_tests/unmeasured_success_preserves_unknown_and_measured_latency,latency_ewma_does_not_overflow' --report_level=detailed --random=20261122
+if ($LASTEXITCODE -ne 0) { throw 'Paymaster observation/expiry regression failed' }
+```
+
+Retest partial DGB/carrier refill, exact signed-final retries, cost/reliability
+ordering, ordinary DD selection/manual locks and wallet database behavior.
+With the Qt environment filters below, select
+`paymasterPoolPreparationDiagnostics`, `paymasterPoolPreparationStoredFeeDiagnostics`,
+`paymasterSendControllerAuthorizationAndLostReply`,
+`paymasterSendControllerSnapshotBinding` and `paymasterSendControllerClosureFreshness`.
+Keep ordinary `WalletTests/dgbBalanceBreakdown` and
+`WalletTests/sendValidationExplainsInvalidFields` in the adjacent selection.
+
 For temporary-checkpoint recovery and shared selection/target validation, run:
 
 ```powershell
