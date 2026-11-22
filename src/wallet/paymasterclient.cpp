@@ -566,7 +566,10 @@ ClientPaymentReplay SelectOrJoinClientPaymentOrder(CWallet& owner, DigiDollarWal
             replay->original_inputs, target, selected_inputs,
             selected_total, &selected_amounts, error);
     } else if (input.send_all) {
-        if (dd_wallet->GetSpendableDDBalance() != input.amount) {
+        const auto balance = dd_wallet->GetDDBalanceSummary();
+        if (!balance.availability_known) {
+            error = "PAYMASTER_DD_AVAILABILITY_UNKNOWN";
+        } else if (balance.spendable != input.amount) {
             error = "PAYMASTER_SWEEP_BALANCE_CHANGED";
         } else if (preset_inputs) {
             inputs_ok = dd_wallet->SelectDDCoins(

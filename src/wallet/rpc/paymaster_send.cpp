@@ -205,7 +205,11 @@ std::optional<UniValue> PrepareDigiDollarFeeFunding(
         return finalize_paymaster_result(RequestAutomaticPaymasterQuote(
             request, addressStr, amount, send_options, preset_dd_inputs));
     }
-    const CAmount balance = dd_wallet.GetSpendableDDBalance();
+    const auto summary = dd_wallet.GetDDBalanceSummary();
+    if (!summary.availability_known) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "DigiDollar spendable balance unavailable");
+    }
+    const CAmount balance = summary.spendable;
     if (amount > balance) {
         if (amount <= balance + dd_wallet.GetPendingDDBalance()) {
             throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
