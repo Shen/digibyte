@@ -291,6 +291,14 @@ amounts are omitted, while known zero remains explicit. Unreadable provider
 configuration or accounting invalidates the readiness snapshot instead of
 publishing default policies, balances or readiness.
 
+Client payment results are captured from the current session and latest attempt
+under a short wallet lock, after transport work. Quote, automatic-payment,
+signing and result adapters use that common observation. Transient queue/route
+effects survive only a matching session, attempt, template and state; older
+terms never fill missing current fields. Serialization does not reread or merge
+a later session. Rejected or expired unsigned work offers no live authorization
+or PSBT, while saved signatures remain observable without fresh approval.
+
 Client unsigned cancellation closes only work proven unsigned. Late responses
 cannot revive approval after closure. Signed or ambiguous client work remains
 protected and exposes only Core-permitted actions. Cancel-to-self is an on-chain

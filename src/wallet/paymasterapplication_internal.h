@@ -56,11 +56,16 @@ bool SelectCreatedClientPaymentInputs(
     DigiDollar::Paymaster::DDCents target, std::vector<COutPoint>& inputs,
     CAmount& total, std::vector<CAmount>* amounts, std::string& error);
 PaymentResult CaptureSessionPayment(const DigiDollar::Paymaster::PaymentSession& session, const PaymasterStore* store = nullptr);
+/** One current wallet observation; transient effects survive only an exact
+ * session/attempt/template/state match. No transport work runs under its lock. */
+PaymentResult CaptureClientPaymentOutcome(CWallet& wallet, const std::string& request_id,
+    const PaymentResult& operation = {});
 /** Validate persisted client display terms without renewing expired authority. */
 bool LoadClientIntentDisplayBinding(
     const DigiDollar::Paymaster::PaymentSession& session,
     const DigiDollar::Paymaster::ProviderAttempt& attempt,
-    std::string& recipient_address, std::string& error);
+    std::string& recipient_address, std::string& error,
+    DigiDollar::Paymaster::PaymentIntent* display_intent = nullptr);
 
 template <typename T>
 bool DeserializePaymasterBytes(const std::vector<unsigned char>& bytes, const char* field, T& decoded, std::string& error)
@@ -357,11 +362,6 @@ bool FindDurableClientAuthorizationAttempt(
     DigiDollar::Paymaster::PaymentIntent& intent,
     DigiDollar::Paymaster::PaymasterQuote& quote,
     std::string& error);
-PaymentResult CaptureDurableClientAuthorization(
-    const DigiDollar::Paymaster::PaymentSession& session,
-    const DigiDollar::Paymaster::ProviderAttempt& attempt,
-    const DigiDollar::Paymaster::PaymentIntent& intent,
-    const DigiDollar::Paymaster::PaymasterQuote& quote);
 bool GetValidatedClientAuthorizationCommitment(
     const DigiDollar::Paymaster::ProviderAttempt& attempt,
     int64_t now,

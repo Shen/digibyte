@@ -778,13 +778,12 @@ void AddSessionPaymentStatus(UniValue& result, const PaymentSession& session, co
 UniValue SessionToJSON(const PaymentSession& session, const PaymasterStore* store)
 {
     const auto captured = CaptureSessionPayment(session, store);
-    UniValue result = ToJSON(captured);
-    if (captured.session) AddResumeOrder(result, *captured.session);
-    return result;
+    return ToJSON(captured);
 }
 UniValue ToJSON(const PaymentResult& value)
 {
     UniValue result = value.session ? ToJSON(*value.session) : UniValue{UniValue::VOBJ};
+    if (value.session) AddResumeOrder(result, *value.session);
     if (value.request_id) result.pushKV("request_id", *value.request_id);
     if (value.to_address) result.pushKV("to_address", *value.to_address);
     if (value.broadcast_error) result.pushKV("broadcast_error", *value.broadcast_error);
@@ -874,7 +873,6 @@ UniValue ToJSON(const ClientRecoveryResult& value)
     UniValue result{UniValue::VOBJ};
     result.pushKV("action", value.action);
     UniValue session_result = ToJSON(value.session);
-    if (value.session.session) AddResumeOrder(session_result, *value.session.session);
     result.pushKV("session", std::move(session_result));
     if (view.attempt) {
         result.pushKV("attempt", AttemptToJSON(*view.attempt));

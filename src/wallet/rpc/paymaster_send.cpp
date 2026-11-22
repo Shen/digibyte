@@ -172,33 +172,17 @@ std::optional<UniValue> PrepareDigiDollarFeeFunding(
     const std::string& addressStr, CAmount amount,
     const PaymasterSendOptions& options, const std::vector<COutPoint>* preset_dd_inputs)
 {
-    const auto& [fee_mode, subtract_paymaster_fee_from_amount, send_all_spendable_dd, send_options] = options;
+    const auto fee_mode = options.fee_mode;
+    const auto& send_options = options.send_options;
     const auto finalize_paymaster_result =
         [&](UniValue result) -> UniValue {
-            // Low-level signing/result RPCs return different shapes. Always
-            // attach the same current read-only session view at this boundary.
-            LOCK(wallet.cs_wallet);
-            PaymasterStore store{wallet};
-            DigiDollar::Paymaster::PaymentSession session;
-            const UniValue& request_id = result.find_value("request_id");
-            if (!request_id.isStr() ||
-                store.GetSessionByRequestIdWithStatus(request_id.get_str(), session) !=
-                    DatabaseReadStatus::FOUND) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "PAYMASTER_SESSION_READ_FAILED");
-            }
-            const UniValue snapshot = paymaster_rpc::internal::SessionToJSON(session, &store);
-            for (const auto& key : snapshot.getKeys()) result.pushKV(key, snapshot.find_value(key));
-            result.pushKV("to_address", addressStr);
+            // The native result is one complete observation. Add only the
+            // legacy adapter alias; never merge a later session generation.
             const UniValue& payment =
                 result.find_value("payment_cents");
             result.pushKV("amount", payment.isNull()
                                         ? amount
                                         : payment.getInt<int64_t>());
-            result.pushKV("requested_amount_cents", amount);
-            result.pushKV("subtract_paymaster_fee_from_amount",
-                          subtract_paymaster_fee_from_amount);
-            result.pushKV("send_all_spendable_dd",
-                          send_all_spendable_dd);
             return result;
         };
 

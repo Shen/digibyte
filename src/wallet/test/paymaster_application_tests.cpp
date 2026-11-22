@@ -1054,34 +1054,41 @@ BOOST_AUTO_TEST_CASE(maintenance_rpc_budget_matches_authorization_after_clock_ro
     }
 }
 
-BOOST_AUTO_TEST_CASE(resume_terms_preserve_present_zero_and_false_values)
+BOOST_FIXTURE_TEST_CASE(payment_outcome_preserves_current_false_and_unknown_values, WalletTestingSetup)
 {
-    PaymentResult persisted;
-    persisted.provider_id = uint256S("01");
-    persisted.payment_cents = DDCents{900};
-    persisted.service_fee_cents = DDCents{15};
-    persisted.subtract_paymaster_fee_from_amount = true;
-    persisted.authorization_commitment = uint256S("02");
-    persisted.authorization_accepted = true;
-    persisted.psbt = std::vector<unsigned char>{1, 2, 3};
-
-    PaymentResult current;
-    current.service_fee_cents = DDCents{0};
-    current.subtract_paymaster_fee_from_amount = false;
-    current.authorization_commitment = uint256S("03");
-    FillMissingPaymentTerms(current, persisted);
-    BOOST_REQUIRE(current.payment_cents);
-    BOOST_CHECK_EQUAL(current.payment_cents->value, 900);
-    BOOST_REQUIRE(current.provider_id);
-    BOOST_CHECK(*current.provider_id == *persisted.provider_id);
-    BOOST_REQUIRE(current.service_fee_cents);
-    BOOST_CHECK_EQUAL(current.service_fee_cents->value, 0);
+    const auto* observation_tip = WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip());
+    BOOST_REQUIRE(observation_tip);
+    WITH_LOCK(m_wallet.cs_wallet, m_wallet.SetLastBlockProcessed(observation_tip->nHeight, observation_tip->GetBlockHash()));
+    PaymasterStore store{m_wallet};
+    PaymentSession session;
+    std::string error;
+    const std::string request_id = "11111111-1111-4111-8111-111111111111";
+    BOOST_REQUIRE(store.CreateOrJoinSession(request_id, uint256::ONE, FeeMode::PAYMASTER,
+        GetTime(), session, error) == CreatePaymasterSessionResult::CREATED);
+    BOOST_REQUIRE(store.BindClientPaymentOrder(request_id, DDCents{900}, false, false, error));
+    auto operation = CaptureClientPaymentOutcome(m_wallet, request_id);
+    operation.queued = false;
+    operation.service_fee_cents = DDCents{15};
+    operation.authorization_commitment = uint256S("02");
+    operation.authorization_accepted = true;
+    operation.psbt = std::vector<unsigned char>{1, 2, 3};
+    const auto current = CaptureClientPaymentOutcome(m_wallet, request_id, operation);
+    BOOST_REQUIRE(current.requested_amount_cents);
+    BOOST_CHECK_EQUAL(current.requested_amount_cents->value, 900);
     BOOST_REQUIRE(current.subtract_paymaster_fee_from_amount.has_value());
     BOOST_CHECK(!*current.subtract_paymaster_fee_from_amount);
-    BOOST_CHECK(*current.authorization_commitment == uint256S("03"));
-    // Display completion must not import an accepted authorization or signed bytes.
-    BOOST_CHECK(!current.authorization_accepted.has_value());
-    BOOST_CHECK(!current.psbt.has_value());
+    BOOST_REQUIRE(current.send_all_spendable_dd.has_value());
+    BOOST_CHECK(!*current.send_all_spendable_dd);
+    BOOST_REQUIRE(current.queued.has_value());
+    BOOST_CHECK(!*current.queued);
+    // An older operation cannot supply missing current authority or amounts.
+    BOOST_CHECK(!current.service_fee_cents);
+    BOOST_CHECK(!current.authorization_commitment);
+    BOOST_CHECK(!current.authorization_accepted);
+    BOOST_CHECK(!current.psbt);
+    const auto json = ToJSON(current);
+    BOOST_CHECK(!json.exists("service_fee_cents"));
+    BOOST_CHECK(!json.find_value("subtract_paymaster_fee_from_amount").get_bool());
 }
 
 BOOST_AUTO_TEST_CASE(payment_rpc_preserves_units_false_values_and_artifacts)

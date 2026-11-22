@@ -2774,22 +2774,8 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
     result.request_id = request_id;
     result.session_id = session.session_id;
     result.provider_id = attempt.provider_id;
-    // Always echo the exact durable authorization, including on the
-    // final result response. Callers must never reconstruct a funding
-    // model or fee from a stale directory preview, and Qt needs to
-    // distinguish a completed payment from a changed pre-signing
-    // authorization without guessing missing fields.
-    result.offer_id = authorized_intent.offer_id;
-    result.policy_hash = authorized_intent.policy_hash;
-    result.funding_model = authorized_intent.funding_model;
-    result.payment_cents = authorized_intent.recipient_amount;
-    result.service_fee_cents = authorized_quote.service_fee;
-    result.user_total_cents = DDCents{authorized_intent.recipient_amount.value +
-                      authorized_quote.service_fee.value};
-    result.authorization_commitment = attempt.client_manifest.manifest_id;
-    result.authorization_accepted = attempt.accepted_client_manifest_id ==
-                attempt.client_manifest.manifest_id &&
-            attempt.client_manifest_accepted_at > 0;
+    result.attempt_id = attempt.attempt_id;
+    if (!attempt.template_commitment.IsNull()) result.template_commitment = attempt.template_commitment;
     result.session_state = session.state;
     result.attempt_state = attempt.state;
     if (accepted_result) {
@@ -2820,42 +2806,7 @@ PaymentResult ProcessPaymasterResult(WalletContext& context, CWallet& wallet, co
         receipt.payment.session_state = current.state;
         receipt.payment.attempt_state = attempt.state;
     }
-    return std::move(receipt.payment);
-}
-
-PaymentResult CaptureSignedClientPSBT(const PaymentSession& session,
-                               const ProviderAttempt& attempt,
-                               const PaymasterSubmitQueueState& queue_state)
-{
-    PaymentResult result;
-    result.psbt = attempt.user_signed_psbt;
-    result.request_id = session.request_id;
-    result.session_id = session.session_id;
-    result.provider_id = attempt.provider_id;
-    result.attempt_id = attempt.attempt_id;
-    result.quote_id = attempt.quote_id;
-    result.unsigned_txid = attempt.unsigned_txid;
-    result.template_commitment = attempt.template_commitment;
-    if (!attempt.client_manifest.manifest_id.IsNull()) {
-        result.authorization_commitment = attempt.client_manifest.manifest_id;
-    }
-    const bool authorization_accepted =
-        attempt.accepted_client_manifest_id ==
-            attempt.client_manifest.manifest_id &&
-        !attempt.accepted_client_manifest_id.IsNull() &&
-        attempt.client_manifest_accepted_at > 0;
-    result.authorization_accepted = authorization_accepted;
-    if (authorization_accepted) {
-        result.authorization_accepted_at = attempt.client_manifest_accepted_at;
-    }
-    result.session_state = session.state;
-    result.attempt_state = attempt.state;
-    result.expires_at = attempt.retry_until;
-    result.queued = queue_state.queued;
-    result.connection_pending = queue_state.connection_pending;
-    result.route_available = queue_state.route_available;
-    if (!session.final_txid.IsNull()) result.txid = session.final_txid;
-    return result;
+    return CaptureClientPaymentOutcome(wallet, request_id, receipt.payment);
 }
 
 PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& wallet, const std::vector<unsigned char>& encoded_psbt,
@@ -2905,7 +2856,7 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
     if (ReconcileConfirmedClientPayment(*wallet, session, attempt) ||
         (session.state == SessionState::CONFIRMED &&
          !session.final_txid.IsNull() && session.final_txid == attempt.final_txid)) {
-        return CaptureSignedClientPSBT(session, attempt, {});
+        return CaptureClientPaymentOutcome(*wallet, session.request_id);
     }
     const int64_t now = GetTime();
     PaymentIntent authorized_intent;
@@ -3172,7 +3123,16 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
             error == "PAYMASTER_DIRECT_QUEUE_FULL" ? ErrorKind::NODE_CAPACITY : ErrorKind::WALLET,
             error);
     }
-    return CaptureSignedClientPSBT(authoritative, attempt, queue_state);
+    PaymentResult effects;
+    effects.session_id = authoritative.session_id;
+    effects.session_state = authoritative.state;
+    effects.attempt_id = attempt.attempt_id;
+    effects.attempt_state = attempt.state;
+    effects.template_commitment = attempt.template_commitment;
+    effects.queued = queue_state.queued;
+    effects.connection_pending = queue_state.connection_pending;
+    effects.route_available = queue_state.route_available;
+    return CaptureClientPaymentOutcome(*wallet, authoritative.request_id, effects);
 }
 
 } // namespace wallet::paymaster_app

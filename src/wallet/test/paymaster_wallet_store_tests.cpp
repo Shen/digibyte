@@ -3122,6 +3122,9 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
     // same synthetic time domain as this test's records. Otherwise tip
     // reconciliation can compact the snapshot before the cloned DB is tested.
     ScopedRecoveryMockTime mock_time{100};
+    const auto* observation_tip = WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip());
+    BOOST_REQUIRE(observation_tip);
+    WITH_LOCK(m_wallet.cs_wallet, m_wallet.SetLastBlockProcessed(observation_tip->nHeight, observation_tip->GetBlockHash()));
     PaymasterStore store{m_wallet};
     PaymentSession session;
     std::string error;
@@ -3171,7 +3174,7 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
     TaprootBuilder recipient_builder;
     recipient_builder.Finalize(XOnlyPubKey{recipient_key.GetPubKey()});
     PaymentIntent draft;
-    draft.genesis_hash = uint256S("11");
+    draft.genesis_hash = Params().GenesisBlock().GetHash();
     draft.provider_id = provider_identity.provider_id;
     draft.request_id = request_id;
     draft.session_id = session.session_id;
@@ -3294,6 +3297,20 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
     BOOST_REQUIRE(store.TransitionSession(
         request_id, SessionState::AUTHORIZED, PendingPhase::NONE, {}, 106,
         error));
+
+    const auto quote_snapshot = paymaster_app::CaptureClientPaymentOutcome(m_wallet, request_id);
+    BOOST_REQUIRE(quote_snapshot.authorization_required.value_or(false));
+    BOOST_REQUIRE(quote_snapshot.service_fee_cents);
+    BOOST_CHECK_EQUAL(quote_snapshot.service_fee_cents->value, 0);
+    BOOST_REQUIRE(quote_snapshot.psbt);
+    BOOST_CHECK(*quote_snapshot.psbt == quoted.unsigned_psbt);
+    {
+        ScopedRecoveryMockTime expired_time{quoted.quote_expires_at};
+        const auto expired = paymaster_app::CaptureClientPaymentOutcome(m_wallet, request_id, quote_snapshot);
+        BOOST_CHECK(!expired.authorization_required.value_or(true));
+        BOOST_CHECK(!expired.psbt);
+        BOOST_CHECK(!expired.authorization_commitment);
+    }
 
     // Explicit client approval and the corresponding fee budget must be one
     // durable pre-signature operation. A zero-fee quote is still recorded so
@@ -3515,6 +3532,8 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
     wallet::CWallet fallback_wallet{m_node.chain.get(),
                                     "client-fallback-preauthorization",
                                     std::move(fallback_database)};
+    WITH_LOCK(fallback_wallet.cs_wallet, fallback_wallet.SetLastBlockProcessed(
+        observation_tip->nHeight, observation_tip->GetBlockHash()));
     PaymasterStore fallback_store{fallback_wallet};
     CheckPaymasterWriteFailures(fallback_wallet, 3,
         [&](std::string& failure) {
@@ -3526,6 +3545,9 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
             BOOST_REQUIRE(GetPaymasterClientFeeLedger(fallback_wallet, ledger));
             BOOST_CHECK(SerializePaymasterTestObject(ledger) == SerializePaymasterTestObject(accepted_fee_ledger));
         });
+    auto concurrent_quote = paymaster_app::CaptureClientPaymentOutcome(fallback_wallet, request_id);
+    concurrent_quote.queued = true;
+    concurrent_quote.connection_pending = true;
     BOOST_REQUIRE_MESSAGE(fallback_store.AbandonClientAttemptForFallback(
                               request_id, quoted.attempt_id, 107, error),
                           error);
@@ -3537,6 +3559,50 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
                                                        fallback_session));
     BOOST_CHECK(fallback_attempt.state == AttemptState::REJECTED);
     BOOST_CHECK(fallback_session.state == SessionState::INPUTS_RESERVED);
+    // Deterministic interleaving: A captured the quote, B abandoned it, then
+    // A reaches the common return boundary. Never revive A's review/effects.
+    const auto after_fallback = paymaster_app::CaptureClientPaymentOutcome(
+        fallback_wallet, request_id, concurrent_quote);
+    BOOST_CHECK(after_fallback.attempt_state == AttemptState::REJECTED);
+    BOOST_CHECK(!after_fallback.authorization_required.value_or(true));
+    BOOST_CHECK(!after_fallback.psbt);
+    BOOST_CHECK(!after_fallback.authorization_commitment);
+    BOOST_CHECK(!after_fallback.queued.has_value());
+    BOOST_CHECK(!after_fallback.connection_pending.has_value());
+    const auto fallback_records = GetMockableDatabase(fallback_wallet).m_records;
+    BOOST_CHECK(!paymaster_rpc::internal::ToJSON(after_fallback).exists("psbt"));
+    BOOST_CHECK(GetMockableDatabase(fallback_wallet).m_records == fallback_records);
+    {
+        wallet::CWallet next_wallet{m_node.chain.get(), "current-candidate-result",
+            DuplicateMockDatabase(fallback_wallet.GetDatabase())};
+        WITH_LOCK(next_wallet.cs_wallet, next_wallet.SetLastBlockProcessed(
+            observation_tip->nHeight, observation_tip->GetBlockHash()));
+        auto next = candidate;
+        next.attempt_id = uint256S("20");
+        next.client_nonce = uint256S("23");
+        next.created_at = next.updated_at = 108;
+        auto next_intent = draft;
+        next_intent.client_nonce = next.client_nonce;
+        next.unsigned_intent = SerializePaymasterTestObject(next_intent);
+        BOOST_REQUIRE_MESSAGE(PaymasterStore{next_wallet}.PreparePaymentIntent(
+            request_id, next, 108, error), error);
+        const auto current = paymaster_app::CaptureClientPaymentOutcome(next_wallet, request_id, concurrent_quote);
+        BOOST_CHECK(current.attempt_id == next.attempt_id);
+        BOOST_CHECK(current.attempt_state == AttemptState::CANDIDATE);
+        BOOST_CHECK(!current.service_fee_cents);
+        BOOST_CHECK(!current.authorization_commitment);
+        BOOST_CHECK(!current.psbt);
+        BOOST_CHECK(!current.queued.has_value());
+        ++next.version;
+        BOOST_REQUIRE(next_wallet.GetDatabase().MakeBatch()->Write(
+            std::make_pair(DBKeys::PAYMASTER_ATTEMPT, next.attempt_id), next));
+        const auto unknown_rows = GetMockableDatabase(next_wallet).m_records;
+        BOOST_CHECK_THROW(paymaster_app::CaptureClientPaymentOutcome(
+            next_wallet, request_id, concurrent_quote), ApplicationError);
+        BOOST_CHECK(GetMockableDatabase(next_wallet).m_records == unknown_rows);
+    }
+
+
     BOOST_CHECK(fallback_attempt.accepted_client_manifest_id == accepted_quote.accepted_client_manifest_id);
     BOOST_CHECK_EQUAL(fallback_attempt.client_manifest_accepted_at, accepted_quote.client_manifest_accepted_at);
     {
@@ -3832,6 +3898,16 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
     BOOST_REQUIRE(store.GetSessionByRequestId(request_id, pending));
     BOOST_CHECK(pending.state == SessionState::PENDING_PROVIDER);
     BOOST_CHECK(pending.pending_phase == PendingPhase::USER_SIGNATURE_SENT);
+
+    {
+        ScopedRecoveryMockTime expired_time{quoted.retry_until + 1};
+        const auto signed_snapshot = paymaster_app::CaptureClientPaymentOutcome(m_wallet, request_id);
+        BOOST_CHECK(!signed_snapshot.authorization_required.value_or(true));
+        BOOST_CHECK(signed_snapshot.authorization_accepted.value_or(false));
+        BOOST_REQUIRE(signed_snapshot.psbt);
+        BOOST_CHECK(*signed_snapshot.psbt == user_signed.user_signed_psbt);
+        BOOST_CHECK(signed_snapshot.authorization_commitment == quoted.client_manifest.manifest_id);
+    }
 
     // A committed signature with a lost reply must remain exactly replayable
     // from persisted state. Neither quote expiry nor another cancellation

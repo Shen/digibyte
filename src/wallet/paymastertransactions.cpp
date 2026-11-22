@@ -96,6 +96,7 @@ PaymentResult CaptureSessionPayment(const PaymentSession& session, const Paymast
     result.requested_fee_mode = session.fee_mode_requested;
     result.fee_mode_used = session.fee_mode_used;
     result.session_state = session.state;
+    result.authorization_required = false;
     if (result.session->resume_order) {
         const auto& order = *result.session->resume_order;
         CTxDestination recipient;
@@ -123,42 +124,86 @@ PaymentResult CaptureSessionPayment(const PaymentSession& session, const Paymast
         }
         std::string recipient_address;
         std::string error;
+        PaymentIntent intent;
         if (!LoadClientIntentDisplayBinding(session, attempt,
-                                            recipient_address, error)) {
+                                            recipient_address, error, &intent)) {
             throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        result.attempt_id = attempt.attempt_id;
+        result.attempt_state = attempt.state;
+        result.provider_id = attempt.provider_id;
+        result.privacy_profile = attempt.privacy_profile;
+        result.offer_id = intent.offer_id;
+        result.policy_hash = intent.policy_hash;
+        result.funding_model = intent.funding_model;
+        result.payment_cents = intent.recipient_amount;
+        result.to_address = std::move(recipient_address);
+        result.expires_at = intent.expires_at;
+        if (!attempt.template_commitment.IsNull()) result.template_commitment = attempt.template_commitment;
+        if (!attempt.capacity_snapshot.snapshot_id.IsNull()) {
+            result.capacity_snapshot_id = attempt.capacity_snapshot.snapshot_id;
         }
         const ClientAuthorizationManifest& manifest = attempt.client_manifest;
         if (!manifest.manifest_id.IsNull()) {
-            result.provider_id = manifest.provider_id;
-            result.privacy_profile = attempt.privacy_profile;
-            result.offer_id = manifest.offer_id;
-            result.policy_hash = manifest.policy_hash;
-            result.funding_model = manifest.funding_model;
-            result.payment_cents = manifest.recipient_amount;
             result.service_fee_cents = manifest.service_fee;
             result.user_total_cents = DDCents{manifest.recipient_amount.value +
                     manifest.service_fee.value};
-            result.to_address = std::move(recipient_address);
+            const bool accepted = attempt.accepted_client_manifest_id == manifest.manifest_id &&
+                attempt.client_manifest_accepted_at > 0;
+            result.authorization_accepted = accepted;
+            if (accepted) result.authorization_accepted_at = attempt.client_manifest_accepted_at;
+            // Expiry revokes fresh review/signing, never observation of a
+            // saved signature. A rejected unsigned attempt has no live PSBT.
+            const bool signed_payment = !attempt.user_signed_psbt.empty();
+            const int64_t deadline = std::min({manifest.expires_at,
+                attempt.quote_expires_at, attempt.capacity_snapshot.expires_at});
+            const bool current_quote = attempt.state == AttemptState::QUOTED &&
+                (session.state == SessionState::AUTHORIZED ||
+                 session.state == SessionState::AWAITING_USER_SIGNATURE ||
+                 session.state == SessionState::AWAITING_WALLET_UNLOCK) &&
+                IsPaymasterAuthorizationCurrent(deadline, GetTime());
+            result.authorization_required = current_quote && !accepted;
+            if (current_quote || signed_payment) {
+                result.quote_id = attempt.quote_id;
+                result.unsigned_txid = attempt.unsigned_txid;
+                result.template_commitment = attempt.template_commitment;
+                result.authorization_commitment = manifest.manifest_id;
+                result.expires_at = signed_payment ? attempt.retry_until : deadline;
+                result.psbt = signed_payment ? attempt.user_signed_psbt : attempt.unsigned_psbt;
+            }
         }
     }
     return result;
 }
 
-void FillMissingPaymentTerms(PaymentResult& target, const PaymentResult& source)
+PaymentResult CaptureClientPaymentOutcome(CWallet& wallet, const std::string& request_id,
+    const PaymentResult& operation)
 {
-    if (!target.requested_fee_mode) target.requested_fee_mode = source.requested_fee_mode;
-    if (!target.fee_mode_used) target.fee_mode_used = source.fee_mode_used;
-    if (!target.provider_id) target.provider_id = source.provider_id;
-    if (!target.offer_id) target.offer_id = source.offer_id;
-    if (!target.policy_hash) target.policy_hash = source.policy_hash;
-    if (!target.funding_model) target.funding_model = source.funding_model;
-    if (!target.payment_cents) target.payment_cents = source.payment_cents;
-    if (!target.service_fee_cents) target.service_fee_cents = source.service_fee_cents;
-    if (!target.user_total_cents) target.user_total_cents = source.user_total_cents;
-    if (!target.requested_amount_cents) target.requested_amount_cents = source.requested_amount_cents;
-    if (!target.subtract_paymaster_fee_from_amount) target.subtract_paymaster_fee_from_amount = source.subtract_paymaster_fee_from_amount;
-    if (!target.send_all_spendable_dd) target.send_all_spendable_dd = source.send_all_spendable_dd;
-    if (!target.authorization_commitment) target.authorization_commitment = source.authorization_commitment;
+    LOCK(wallet.cs_wallet);
+    PaymasterStore store{wallet};
+    PaymentSession session;
+    const auto status = store.GetSessionByRequestIdWithStatus(request_id, session);
+    if (status != DatabaseReadStatus::FOUND) {
+        throw ApplicationError(ErrorKind::WALLET,
+            status == DatabaseReadStatus::UNSUPPORTED_VERSION
+                ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_SESSION_READ_FAILED");
+    }
+    PaymentResult result = CaptureSessionPayment(session, &store);
+    if (operation.session_id == result.session_id && operation.attempt_id == result.attempt_id &&
+        operation.template_commitment == result.template_commitment &&
+        operation.session_state == result.session_state && operation.attempt_state == result.attempt_state) {
+        result.processed = operation.processed;
+        result.broadcast = operation.broadcast;
+        result.broadcast_error = operation.broadcast_error;
+        result.queued = operation.queued;
+        result.connection_pending = operation.connection_pending;
+        result.capacity_pending = operation.capacity_pending;
+        result.route_available = operation.route_available;
+        result.transport = operation.transport;
+        result.result_status = operation.result_status;
+        result.result_sequence = operation.result_sequence;
+    }
+    return result;
 }
 
 DigiDollar::Paymaster::DirectKey PaymentChannelKey(
@@ -1577,46 +1622,6 @@ bool FindDurableClientAuthorizationAttempt(
     }
     error.clear();
     return false;
-}
-
-PaymentResult CaptureDurableClientAuthorization(
-    const DigiDollar::Paymaster::PaymentSession& session,
-    const DigiDollar::Paymaster::ProviderAttempt& attempt,
-    const DigiDollar::Paymaster::PaymentIntent& intent,
-    const DigiDollar::Paymaster::PaymasterQuote& quote)
-{
-    using namespace DigiDollar::Paymaster;
-    PaymentResult result = CaptureSessionPayment(session);
-    result.provider_id = attempt.provider_id;
-    result.offer_id = intent.offer_id;
-    result.policy_hash = intent.policy_hash;
-    result.funding_model = intent.funding_model;
-    result.payment_cents = intent.recipient_amount;
-    result.service_fee_cents = quote.service_fee;
-    result.user_total_cents = DDCents{intent.recipient_amount.value + quote.service_fee.value};
-    if (const auto address = DigiDollarAddressForScript(
-            intent.recipient_script)) {
-        result.to_address = *address;
-    }
-    result.expires_at = intent.expires_at;
-    result.queued = false;
-    result.connection_pending = false;
-    result.capacity_pending = false;
-    result.capacity_snapshot_id = attempt.capacity_snapshot.snapshot_id;
-    result.quote_id = attempt.quote_id;
-    result.unsigned_txid = attempt.unsigned_txid;
-    result.template_commitment = attempt.template_commitment;
-    result.authorization_commitment = attempt.client_manifest.manifest_id;
-    const bool authorization_accepted =
-        attempt.accepted_client_manifest_id ==
-            attempt.client_manifest.manifest_id &&
-        attempt.client_manifest_accepted_at > 0;
-    result.authorization_accepted = authorization_accepted;
-    if (authorization_accepted) {
-        result.authorization_accepted_at = attempt.client_manifest_accepted_at;
-    }
-    result.psbt = attempt.unsigned_psbt;
-    return result;
 }
 
 bool GetValidatedClientAuthorizationCommitment(

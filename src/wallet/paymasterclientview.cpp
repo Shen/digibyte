@@ -119,7 +119,8 @@ bool IsUnsignedAttempt(const ProviderAttempt& attempt)
 bool LoadClientIntentDisplayBinding(const PaymentSession& session,
                                     const ProviderAttempt& attempt,
                                     std::string& recipient_address,
-                                    std::string& error)
+                                    std::string& error,
+                                    PaymentIntent* display_intent)
 {
     if (!session.attempt_ids.empty() &&
         attempt.attempt_id == session.attempt_ids.back() &&
@@ -250,6 +251,7 @@ bool LoadClientIntentDisplayBinding(const PaymentSession& session,
         return false;
     }
     recipient_address = *address;
+    if (display_intent) *display_intent = std::move(intent);
     return true;
 }
 

@@ -139,9 +139,6 @@ struct PaymentResult {
     std::optional<std::vector<unsigned char>> final_transaction;
 };
 
-/** Complete display terms without replacing present values, including false and zero. */
-void FillMissingPaymentTerms(PaymentResult& target, const PaymentResult& source);
-
 enum class ProviderProcessingDisposition {
     NO_MESSAGE,
     PROCESSED,

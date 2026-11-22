@@ -766,9 +766,7 @@ std::optional<PaymentResult> TryResumeClientQuoteAuthorization(ClientQuoteOperat
                     error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
-            return CaptureDurableClientAuthorization(
-                durable_session, durable_attempt, durable_intent,
-                durable_quote);
+            return CaptureClientPaymentOutcome(*wallet, request_id);
         }
         if (!error.empty()) {
             throw ApplicationError(ErrorKind::WALLET, error);
@@ -1000,17 +998,10 @@ std::optional<PaymentResult> JoinClientQuoteSession(ClientQuoteOperation& operat
     return std::nullopt;
 }
 
-PaymentResult CaptureJoinedClientQuote(const PaymentSession& session, const ProviderAttempt& attempt,
-    const PaymentIntent& intent, const PaymasterStore& store)
+PaymentResult CaptureJoinedClientQuote(CWallet& wallet, const PaymentSession& session)
 {
-    auto result = CaptureSessionPayment(session, &store);
-    if (!result.provider_id) result.provider_id = intent.provider_id;
-    if (!result.offer_id) result.offer_id = intent.offer_id;
-    if (!result.policy_hash) result.policy_hash = intent.policy_hash;
-    if (!result.funding_model) result.funding_model = intent.funding_model;
-    if (!result.payment_cents) result.payment_cents = intent.recipient_amount;
-    result.expires_at = intent.expires_at;
-    result.capacity_pending = attempt.capacity_snapshot.snapshot_id.IsNull();
+    auto result = CaptureClientPaymentOutcome(wallet, session.request_id);
+    result.capacity_pending = !result.capacity_snapshot_id.has_value();
     result.queued = false;
     return result;
 }
@@ -1075,12 +1066,12 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
                 if (existing.provider_id != provider_id || existing_intent.offer_id != candidate.terms.offer_id) {
                     if (!operation.automatic_selection)
                         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_INPUT_CONFLICT");
-                    joined = CaptureJoinedClientQuote(session, existing, existing_intent, store);
+                    joined = CaptureJoinedClientQuote(*wallet, session);
                     return;
                 }
                 if (!existing.user_signed_psbt.empty() || !existing.final_transaction.empty() ||
                     !session.final_txid.IsNull()) {
-                    joined = CaptureJoinedClientQuote(session, existing, existing_intent, store);
+                    joined = CaptureJoinedClientQuote(*wallet, session);
                     return;
                 }
                 attempt = std::move(existing);
@@ -1118,12 +1109,6 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
         if (transport.state != DirectState::READY || !transport.lease) {
             if (!transport.Pending()) throw ApplicationError(ErrorKind::NODE_CAPACITY, PaymasterTransportError(transport.state));
             PaymentResult result = CaptureSessionPayment(session);
-            result.provider_id = provider_id;
-            result.offer_id = candidate.terms.offer_id;
-            result.policy_hash = candidate.terms.policy_hash;
-            result.payment_cents = candidate.payment;
-            result.service_fee_cents = candidate.service_fee;
-            result.user_total_cents = candidate.user_total;
             result.transport = CapturePaymasterTransport(*transport_node->connman, transport.state);
             result.queued = false;
             result.connection_pending = true;
@@ -1341,15 +1326,7 @@ std::optional<PaymentResult> AdvanceClientQuoteCapacity(ClientQuoteOperation& op
             throw ApplicationError(ErrorKind::WALLET,
                                "PAYMASTER_SESSION_NOT_FOUND");
         }
-        PaymentResult result = CaptureSessionPayment(session);
-        result.provider_id = provider_id;
-        result.offer_id = candidate.terms.offer_id;
-        result.policy_hash = candidate.terms.policy_hash;
-        result.funding_model = intent.funding_model;
-        result.payment_cents = candidate.payment;
-        result.service_fee_cents = candidate.service_fee;
-        result.user_total_cents = candidate.user_total;
-        result.expires_at = intent.expires_at;
+        PaymentResult result = CaptureClientPaymentOutcome(*wallet, request_id);
         result.transport = CapturePaymasterTransport(*node->connman, transport.state);
         result.queued = capacity_queued;
         result.connection_pending = capacity_connection_pending;
@@ -1529,47 +1506,18 @@ void ExchangeClientQuoteRequest(ClientQuoteOperation& operation, const ClientQuo
 
 PaymentResult CaptureClientQuoteProgress(ClientQuoteOperation& operation)
 {
-    auto& store = operation.store;
-    const auto& provider_id = operation.input.provider_id;
-    const auto& request_id = operation.input.request_id;
-    auto& candidate = operation.candidate;
-    auto& session = operation.session;
-    auto& attempt = operation.attempt;
-    auto& intent = operation.intent;
-    auto& queued = operation.queued;
-    auto& connection_pending = operation.connection_pending;
-    if (!FindClientSession(request_id, store, session)) {
-        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND");
+    PaymentResult effects;
+    effects.session_id = operation.session.session_id;
+    effects.session_state = operation.session.state;
+    effects.attempt_id = operation.attempt.attempt_id;
+    effects.attempt_state = operation.attempt.state;
+    if (!operation.attempt.template_commitment.IsNull()) {
+        effects.template_commitment = operation.attempt.template_commitment;
     }
-    PaymentResult result = CaptureSessionPayment(session);
-    result.provider_id = provider_id;
-    result.offer_id = candidate.terms.offer_id;
-    result.policy_hash = candidate.terms.policy_hash;
-    result.funding_model = intent.funding_model;
-    result.payment_cents = candidate.payment;
-    result.service_fee_cents = candidate.service_fee;
-    result.user_total_cents = candidate.user_total;
-    result.expires_at = intent.expires_at;
-    result.queued = queued;
-    result.connection_pending = connection_pending;
-    result.capacity_pending = false;
-    result.capacity_snapshot_id = attempt.capacity_snapshot.snapshot_id;
-    if (!attempt.quote_id.IsNull()) {
-        result.quote_id = attempt.quote_id;
-        result.unsigned_txid = attempt.unsigned_txid;
-        result.template_commitment = attempt.template_commitment;
-        result.authorization_commitment = attempt.client_manifest.manifest_id;
-        const bool authorization_accepted =
-            attempt.accepted_client_manifest_id ==
-                attempt.client_manifest.manifest_id &&
-            attempt.client_manifest_accepted_at > 0;
-        result.authorization_accepted = authorization_accepted;
-        if (authorization_accepted) {
-            result.authorization_accepted_at = attempt.client_manifest_accepted_at;
-        }
-        result.psbt = attempt.unsigned_psbt;
-    }
-    return result;
+    effects.queued = operation.queued;
+    effects.connection_pending = operation.connection_pending;
+    effects.capacity_pending = false;
+    return CaptureClientPaymentOutcome(operation.wallet, operation.input.request_id, effects);
 }
 
 void ValidateAutomaticPaymentPreparation(AutomaticPaymentOperation& operation)
@@ -1661,10 +1609,7 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
                     *context.paymaster, store, durable_session, error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
-            PaymentResult resume = CaptureDurableClientAuthorization(
-                durable_session, durable_attempt, durable_intent,
-                durable_quote);
-            resume.authorization_required = !supplied_authorization_commitment.has_value();
+            PaymentResult resume = CaptureClientPaymentOutcome(*wallet, request_id);
             if (!supplied_authorization_commitment) return resume;
             if (*supplied_authorization_commitment !=
                 durable_attempt.client_manifest.manifest_id) {
@@ -1672,12 +1617,6 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
                     ErrorKind::WALLET,
                     "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH");
             }
-
-            const auto copy_resume_fields = [&resume](PaymentResult& target) {
-                FillMissingPaymentTerms(target, resume);
-                if (!target.authorization_accepted) target.authorization_accepted = resume.authorization_accepted;
-                if (!target.authorization_accepted_at) target.authorization_accepted_at = resume.authorization_accepted_at;
-            };
 
             // A provider can commit and broadcast the exact transaction
             // between two client polls. Consume and validate that signed
@@ -1688,7 +1627,6 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
             // that is waiting in the result inbox.
             PaymentResult provider_result = ProcessPaymasterResult(context, *wallet, request_id);
             if (provider_result.processed.value_or(false)) {
-                copy_resume_fields(provider_result);
                 return provider_result;
             }
 
@@ -1703,7 +1641,6 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
                 durable_session.state == SessionState::MEMPOOL ||
                 !durable_session.final_txid.IsNull()) {
                 PaymentResult committed = CaptureSessionPayment(durable_session, &store);
-                copy_resume_fields(committed);
                 return committed;
             }
 
@@ -1720,10 +1657,8 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
             }
             PaymentResult authorization = AuthorizePaymasterPSBT(context, *wallet,
                 durable_attempt.unsigned_psbt, supplied_authorization_commitment);
-            copy_resume_fields(authorization);
             provider_result = ProcessPaymasterResult(context, *wallet, request_id);
             if (provider_result.processed.value_or(false)) {
-                copy_resume_fields(provider_result);
                 return provider_result;
             }
             return authorization;
@@ -2095,20 +2030,6 @@ PaymentResult AuthorizeAutomaticPaymentQuote(AutomaticPaymentOperation& operatio
     auto& error = operation.error;
     const auto& request_id = operation.input.request_id;
     const auto& supplied_authorization_commitment = operation.input.authorization_commitment;
-    auto& selected = operation.selected;
-    if (!quote_result.funding_model) {
-        quote_result.funding_model = selected->terms.funding_model;
-    }
-
-    const auto copy_quote_fields = [&quote_result](PaymentResult& target) {
-        FillMissingPaymentTerms(target, quote_result);
-        if (!target.expires_at) target.expires_at = quote_result.expires_at;
-        if (!target.quote_id) target.quote_id = quote_result.quote_id;
-        if (!target.unsigned_txid) target.unsigned_txid = quote_result.unsigned_txid;
-        if (!target.template_commitment) target.template_commitment = quote_result.template_commitment;
-        if (!target.authorization_required) target.authorization_required = quote_result.authorization_required;
-    };
-
     const auto& psbt = quote_result.psbt;
     if (!psbt) {
         if (supplied_authorization_commitment) {
@@ -2138,10 +2059,6 @@ PaymentResult AuthorizeAutomaticPaymentQuote(AutomaticPaymentOperation& operatio
         *supplied_authorization_commitment != commitment) {
         throw ApplicationError(ErrorKind::WALLET,
                            "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH");
-    }
-    quote_result.authorization_required = !supplied_authorization_commitment.has_value();
-    if (!quote_result.authorization_commitment) {
-        quote_result.authorization_commitment = commitment;
     }
     // A high-level call can never silently turn a freshly received quote into
     // a USER signature. The caller must round-trip the exact manifest hash.
@@ -2174,24 +2091,13 @@ PaymentResult AuthorizeAutomaticPaymentQuote(AutomaticPaymentOperation& operatio
         if (!FindClientSession(request_id, store, session)) {
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND");
         }
-        PaymentResult paused = CaptureSessionPayment(session);
-        copy_quote_fields(paused);
-        const bool authorization_accepted =
-            authorization_attempt.accepted_client_manifest_id == commitment &&
-            authorization_attempt.client_manifest_accepted_at > 0;
-        paused.authorization_accepted = authorization_accepted;
-        if (authorization_accepted) {
-            paused.authorization_accepted_at = authorization_attempt.client_manifest_accepted_at;
-        }
-        return paused;
+        return CaptureClientPaymentOutcome(*wallet, request_id);
     }
 
     PaymentResult authorization = AuthorizePaymasterPSBT(context, *wallet, *psbt, supplied_authorization_commitment);
-    copy_quote_fields(authorization);
 
     PaymentResult provider_result = ProcessPaymasterResult(context, *wallet, request_id);
     if (provider_result.processed.value_or(false)) {
-        copy_quote_fields(provider_result);
         return provider_result;
     }
     return authorization;
@@ -2218,10 +2124,11 @@ static PaymentResult RequestPaymasterQuoteImpl(WalletContext& context, CWallet& 
 
 PaymentResult RequestPaymasterQuote(WalletContext& context, CWallet& wallet, const QuoteParameters& input)
 {
-    return RequestPaymasterQuoteImpl(context, wallet, input, false);
+    return CaptureClientPaymentOutcome(wallet, input.request_id,
+        RequestPaymasterQuoteImpl(context, wallet, input, false));
 }
 
-PaymentResult RequestAutomaticPaymasterPayment(WalletContext& context, CWallet& wallet,
+static PaymentResult RequestAutomaticPaymasterPaymentImpl(WalletContext& context, CWallet& wallet,
     const AutomaticPaymentParameters& input, const std::vector<COutPoint>* preset_inputs)
 {
     AutomaticPaymentOperation operation{context, wallet, input, preset_inputs};
@@ -2245,6 +2152,13 @@ PaymentResult RequestAutomaticPaymasterPayment(WalletContext& context, CWallet& 
     quote.requested_amount = input.amount;
     quote.inputs = std::move(inputs);
     return AuthorizeAutomaticPaymentQuote(operation, RequestPaymasterQuoteImpl(context, wallet, quote, true));
+}
+
+PaymentResult RequestAutomaticPaymasterPayment(WalletContext& context, CWallet& wallet,
+    const AutomaticPaymentParameters& input, const std::vector<COutPoint>* preset_inputs)
+{
+    return CaptureClientPaymentOutcome(wallet, input.request_id,
+        RequestAutomaticPaymasterPaymentImpl(context, wallet, input, preset_inputs));
 }
 
 } // namespace wallet::paymaster_app
