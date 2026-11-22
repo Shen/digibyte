@@ -158,6 +158,7 @@ bool ProviderTxIndexIsReady(CWallet& wallet, bool wait_for_sync);
 struct ClientFinalExecutionResult {
     CTransactionRef transaction;
     bool already_confirmed{false};
+    bool relay_submitted{false};
 };
 /** Resume an exact durable client final. The txid is only a locator: authoritative
  * bytes, payment/recovery binding and accepted authorization are reloaded before
@@ -195,6 +196,12 @@ bool InsertAndBroadcastExactPaymasterTransaction(
     std::string& error,
     ExactFinalBroadcastMode broadcast_mode = ExactFinalBroadcastMode::RELAY,
     PaymasterFinalizationFailure* failure = nullptr);
+
+/** Also report successful submission to the node's relay path. */
+bool InsertAndBroadcastExactPaymasterTransaction(
+    CWallet& wallet, const CTransactionRef& transaction, bool& already_confirmed,
+    std::string& error, ExactFinalBroadcastMode broadcast_mode,
+    PaymasterFinalizationFailure* failure, bool& relay_submitted);
 
 /** Revalidate and insert/broadcast the exact transaction in a durable provider
  * commit. Quote/retry expiry is not an authorization revocation mechanism and

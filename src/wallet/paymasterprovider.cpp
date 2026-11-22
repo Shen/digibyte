@@ -808,8 +808,19 @@ bool InsertAndBroadcastExactPaymasterTransaction(
     ExactFinalBroadcastMode broadcast_mode,
     PaymasterFinalizationFailure* failure)
 {
+    bool relay_submitted;
+    return InsertAndBroadcastExactPaymasterTransaction(wallet, transaction, already_confirmed,
+        error, broadcast_mode, failure, relay_submitted);
+}
+
+bool InsertAndBroadcastExactPaymasterTransaction(
+    CWallet& wallet, const CTransactionRef& transaction, bool& already_confirmed,
+    std::string& error, ExactFinalBroadcastMode broadcast_mode,
+    PaymasterFinalizationFailure* failure, bool& relay_submitted)
+{
     if (failure) *failure = PaymasterFinalizationFailure::LOCAL_UNAVAILABLE;
     already_confirmed = false;
+    relay_submitted = false;
     error.clear();
     if (!transaction) {
         if (failure) *failure = PaymasterFinalizationFailure::LOCAL_AUTHORITY_INVALID;
@@ -845,6 +856,7 @@ bool InsertAndBroadcastExactPaymasterTransaction(
     }
     const TransactionError broadcast = BroadcastExactDurableTransaction(
         wallet, *node, transaction, error, broadcast_mode);
+    relay_submitted = broadcast_mode == ExactFinalBroadcastMode::RELAY && broadcast == TransactionError::OK;
     if (broadcast != TransactionError::OK &&
         broadcast != TransactionError::ALREADY_IN_CHAIN) {
         if (error == "PAYMASTER_FINAL_BROADCAST_DEFERRED" ||

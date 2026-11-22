@@ -1833,7 +1833,8 @@ ClientFinalExecutionResult ExecuteDurableClientFinal(
     }
     ClientFinalExecutionResult result{transaction};
     PaymasterFinalizationFailure execution_failure{PaymasterFinalizationFailure::LOCAL_UNAVAILABLE};
-    if (!InsertAndBroadcastPaymasterTransaction(wallet, transaction, result.already_confirmed, error, broadcast_mode, &execution_failure)) {
+    if (!InsertAndBroadcastExactPaymasterTransaction(wallet, transaction, result.already_confirmed,
+            error, broadcast_mode, &execution_failure, result.relay_submitted)) {
         fail(execution_failure, error.empty() ? "PAYMASTER_FINAL_BROADCAST_UNAVAILABLE" : error);
     }
     ExactFinalTransactionPreflight observation;

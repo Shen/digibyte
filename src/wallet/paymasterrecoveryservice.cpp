@@ -873,8 +873,8 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
         const auto received = ReceiveAlternativePaymasterResult(context, wallet, store, session, recovery, now);
         if (received.final_txid) {
             node->connman->ReleasePaymasterConnection(RecoveryChannelKey(wallet, recovery));
-            ExecuteDurableClientFinal(wallet, *received.final_txid, now, context.paymaster);
-            return make_result(recovery, RecoveryQueueState{}, true);
+            const auto final = ExecuteDurableClientFinal(wallet, *received.final_txid, now, context.paymaster);
+            return make_result(recovery, RecoveryQueueState{}, final.relay_submitted);
         }
         CTransactionRef observed_final;
         FinalTransactionPresence observed_presence{FinalTransactionPresence::NONE};
@@ -942,8 +942,8 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
         if (!recovery.signed_result.txid) {
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PERSISTED_RECOVERY_CORRUPT");
         }
-        ExecuteDurableClientFinal(wallet, *recovery.signed_result.txid, now, context.paymaster);
-        return make_result(recovery, RecoveryQueueState{}, true);
+        const auto final = ExecuteDurableClientFinal(wallet, *recovery.signed_result.txid, now, context.paymaster);
+        return make_result(recovery, RecoveryQueueState{}, final.relay_submitted);
     }
     throw ApplicationError(ErrorKind::WALLET,
                        "PAYMASTER_ALTERNATIVE_RECOVERY_STATE_INVALID");
@@ -1145,8 +1145,7 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
         bool broadcast{false};
         std::string broadcast_error;
         if (action == "retry_same") {
-            ExecuteDurableClientFinal(*wallet, attempt.final_txid, GetTime(), context.paymaster);
-            broadcast = true;
+            broadcast = ExecuteDurableClientFinal(*wallet, attempt.final_txid, GetTime(), context.paymaster).relay_submitted;
         }
         if (!store.GetSessionByRequestId(session.request_id,
                                          session)) {
