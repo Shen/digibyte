@@ -158,9 +158,7 @@ private:
     void handlePaymasterResult(const UniValue& result, const WalletModel::RpcError& error,
                                const QString& address, CAmount amount_cents);
     void handlePaymasterFailure(const WalletModel::RpcError& failure);
-    bool applyPaymasterReplySnapshot(
-        const UniValue& result, PaymasterQt::SendController::CompletionKind direct);
-    void completeDirectPaymasterReply(const UniValue& result, CAmount amount_cents);
+    bool applyPaymasterReplySnapshot(const UniValue& result);
     void applyPreparedPaymasterReply(
         const UniValue& result, const QString& address, CAmount amount_cents);
     bool updatePaymasterSessionView(

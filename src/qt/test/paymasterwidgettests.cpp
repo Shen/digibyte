@@ -3181,7 +3181,7 @@ void PaymasterWidgetTests::paymasterConfirmationGuardDetectsMaterialChanges()
     QVERIFY(!IsValidatedPaymasterCompletion(
         QString(64, QLatin1Char('1')), QStringLiteral("PENDING_PROVIDER"),
         QStringLiteral("success"), QString{}, true, true));
-    QVERIFY(IsValidatedPaymasterCompletion(
+    QVERIFY(!IsValidatedPaymasterCompletion(
         QString(64, QLatin1Char('1')), QString{}, QStringLiteral("success"),
         QString{}));
     QVERIFY(!IsValidatedPaymasterCompletion(

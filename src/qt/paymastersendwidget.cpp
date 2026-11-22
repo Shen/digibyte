@@ -3129,12 +3129,7 @@ void PaymasterSendWidget::handlePaymasterResult(const UniValue& result, const Wa
         handlePaymasterFailure(failure);
         return;
     }
-    const auto direct = m_send.directCompletion(result);
-    if (!applyPaymasterReplySnapshot(result, direct)) return;
-    if (direct == PaymasterQt::SendController::CompletionKind::PAYMENT) {
-        completeDirectPaymasterReply(result, amount_cents);
-        return;
-    }
+    if (!applyPaymasterReplySnapshot(result)) return;
     applyPreparedPaymasterReply(result, address, amount_cents);
 }
 
@@ -3226,85 +3221,40 @@ void PaymasterSendWidget::handlePaymasterFailure(const WalletModel::RpcError& fa
     return;
 }
 
-bool PaymasterSendWidget::applyPaymasterReplySnapshot(
-    const UniValue& result, PaymasterQt::SendController::CompletionKind direct)
+bool PaymasterSendWidget::applyPaymasterReplySnapshot(const UniValue& result)
 {
     const QPointer<PaymasterSendWidget> lifetime{this};
     const auto token = m_send.replyToken();
-    const bool direct_success = direct == PaymasterQt::SendController::CompletionKind::PAYMENT;
-    if (direct == PaymasterQt::SendController::CompletionKind::PAYMENT_UNVERIFIED) {
-        m_send.observationFailed();
+    QString decode_error;
+    if (!updatePaymasterSessionView(result, &decode_error)) {
         stopPaymasterPolling();
         m_paymasterStateValue->setText(
-            DigiDollarSendWidget::tr("Transfer status blocked: malformed direct completion"));
+            DigiDollarSendWidget::tr("Paymaster status blocked: malformed Core response"));
         if (!showPaymasterWarning(
-            DigiDollarSendWidget::tr("DigiDollar transfer status unavailable"),
-            DigiDollarSendWidget::tr("Core returned a direct-transfer status without the exact successful status and a valid nonzero transaction id. The form was not cleared and no Paymaster continuation was started."))) return false;
+            DigiDollarSendWidget::tr("Paymaster status unavailable"),
+            DigiDollarSendWidget::tr("Core returned an incomplete or inconsistent Paymaster session (%1). No automatic signing, retry or recovery will continue.")
+                .arg(decode_error))) return false;
         setPaymasterBusy(false);
         return false;
     }
-    if (!direct_success) {
-        QString decode_error;
-        if (!updatePaymasterSessionView(result, &decode_error)) {
-            stopPaymasterPolling();
-            m_paymasterStateValue->setText(
-                DigiDollarSendWidget::tr("Paymaster status blocked: malformed Core response"));
-            if (!showPaymasterWarning(
-                DigiDollarSendWidget::tr("Paymaster status unavailable"),
-                DigiDollarSendWidget::tr("Core returned an incomplete or inconsistent Paymaster session (%1). No automatic signing, retry or recovery will continue.")
-                    .arg(decode_error))) return false;
-            setPaymasterBusy(false);
-            return false;
+    const bool completed = handleAuthoritativePaymasterCompletion(result);
+    if (!lifetime || !m_send.accepts(token)) return false;
+    if (completed) {
+        setPaymasterBusy(false);
+        if (m_send.view().sessionState == QStringLiteral("FAILED")) {
+            closeUnusablePaymasterOffer(DigiDollarSendWidget::tr("The provider offer could not be completed."));
         }
-        const bool completed = handleAuthoritativePaymasterCompletion(result);
-        if (!lifetime || !m_send.accepts(token)) return false;
-        if (completed) {
-            setPaymasterBusy(false);
-            if (m_send.view().sessionState == QStringLiteral("FAILED")) {
-                closeUnusablePaymasterOffer(DigiDollarSendWidget::tr("The provider offer could not be completed."));
-            }
-            return false;
-        }
-        if (m_send.view().sessionState == QStringLiteral("MEMPOOL")) {
-            // Submission is complete, but payment confirmation is still pending.
-            // Continue read-only polling without requesting another signature.
-            m_send.stopSendContinuation();
-            setPaymasterBusy(false);
-            schedulePaymasterPoll(/*state_changed=*/true);
-            return false;
-        }
+        return false;
+    }
+    if (m_send.view().sessionState == QStringLiteral("MEMPOOL")) {
+        // Submission is complete, but payment confirmation is still pending.
+        // Continue read-only polling without requesting another signature.
+        m_send.stopSendContinuation();
+        setPaymasterBusy(false);
+        schedulePaymasterPoll(/*state_changed=*/true);
+        return false;
     }
     return true;
-}
-
-void PaymasterSendWidget::completeDirectPaymasterReply(const UniValue& result, CAmount amount_cents)
-{
-    const QPointer<PaymasterSendWidget> lifetime{this};
-    const auto token = m_send.replyToken();
-    const UniValue& txid = result.find_value("txid");
-    const QString txid_text = txid.isStr()
-        ? QString::fromStdString(txid.get_str()) : QString{};
-    // A FINAL_COMMITTED result reaches Qt only after Core has reloaded the
-    // durable client manifest, validated every final input/output and
-    // witness, and accepted or observed the exact transaction. The
-    // response echo is presentation metadata at this point; a missing echo
-    // must not turn a completed payment into a false authorization error.
-    stopPaymasterPolling();
-    qint64 payment_cents{0};
-    const double recipient_amount =
-        ReadInt64(result, "payment_cents", payment_cents) &&
-            payment_cents > 0 &&
-            payment_cents <= DigiDollar::Paymaster::MAX_DD_OUTPUT_CENTS
-        ? payment_cents / 100.0
-        : amount_cents / 100.0;
-    if (m_walletModel) Q_EMIT m_walletModel->digiDollarChanged();
-    if (!lifetime || !m_send.accepts(token)) return;
-    m_form.showSuccess(txid_text, recipient_amount);
-    if (!lifetime || !m_send.accepts(token)) return;
-    m_form.onClearClicked();
-    m_form.updateBalance();
-    setPaymasterBusy(false);
-    return;
 }
 
 void PaymasterSendWidget::applyPreparedPaymasterReply(

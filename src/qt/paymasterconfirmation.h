@@ -48,8 +48,6 @@ inline bool IsValidatedPaymasterCompletion(const QString& txid,
     // terminal state final, including failure, conflict and safe recovery.
     (void)reported_final;
     if (!IsCanonicalNonNullPaymasterHash(txid)) return false;
-    const bool direct_success = session_state.isEmpty() &&
-        direct_status == QStringLiteral("success");
     const bool result_state_is_final =
         session_state == QStringLiteral("MEMPOOL") ||
         session_state == QStringLiteral("CONFIRMED");
@@ -66,7 +64,7 @@ inline bool IsValidatedPaymasterCompletion(const QString& txid,
     const bool validated_observation =
         session_state == QStringLiteral("CONFIRMED") && payment_confirmed &&
         direct_status == QStringLiteral("success") && result_status.isEmpty();
-    return direct_success || validated_result || validated_observation;
+    return validated_result || validated_observation;
 }
 
 /** The exact user-visible fields that must be reviewed before a Paymaster

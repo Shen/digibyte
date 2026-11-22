@@ -340,19 +340,6 @@ SendController::Completion SendController::completion(const UniValue& result)
     return {CompletionKind::RECOVERY};
 }
 
-SendController::CompletionKind SendController::directCompletion(const UniValue& result)
-{
-    invalidateClosure();
-    const auto& status = result.find_value("status");
-    if (status.isNull() || !result.find_value("session_state").isNull() || !result.find_value("session").isNull()) return CompletionKind::NONE;
-    const auto& txid = result.find_value("txid");
-    if (!status.isStr() || !IsValidatedPaymasterCompletion(
-            txid.isStr() ? QString::fromStdString(txid.get_str()) : QString{}, QString{},
-            QString::fromStdString(status.get_str()), QString{})) return CompletionKind::PAYMENT_UNVERIFIED;
-    m_completion_verified = true;
-    return CompletionKind::PAYMENT;
-}
-
 void SendController::clearRecoveryReview()
 {
     m_state.recoveryAuthorizationCommitment.clear();

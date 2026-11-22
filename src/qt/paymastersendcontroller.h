@@ -86,7 +86,6 @@ public:
     enum class CompletionKind { NONE, ATTENTION, UNSIGNED_CLOSED, ALREADY_SHOWN, PAYMENT_UNVERIFIED, PAYMENT, RECOVERY_UNVERIFIED, RECOVERY_MISMATCH, RECOVERY, PRUNED_CLOSED };
     struct Completion { CompletionKind kind; qint64 recipient_cents{0}; };
     Completion completion(const UniValue& result);
-    CompletionKind directCompletion(const UniValue& result);
     struct PollEvent { bool wallet_available; bool history_refreshing; };
     struct ReplyToken { uint64_t wallet; uint64_t request; QString request_id; };
     struct PollOperation { Effect effect; UniValue params; ReplyToken token; };
