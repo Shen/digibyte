@@ -3328,7 +3328,7 @@ BOOST_AUTO_TEST_CASE(current_backup_adoption_is_atomic_and_fences_old_copies)
     SyncWithValidationInterfaceQueue();
     // Success, write failure/retry, commit failure, a real reservation,
     // interrupted native spending, and a concurrently advanced original copy.
-    for (int scenario = 0; scenario < 9; ++scenario) {
+    for (int scenario = 0; scenario < 10; ++scenario) {
         CWallet wallet{m_node.chain.get(), "adoption-current-" + std::to_string(scenario), CreateMockableWalletDatabase()};
         LOCK(wallet.cs_wallet);
         wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
@@ -3418,8 +3418,20 @@ BOOST_AUTO_TEST_CASE(current_backup_adoption_is_atomic_and_fences_old_copies)
             // Matching generation does not authorize resetting missing budgets.
             BOOST_REQUIRE(database.MakeBatch()->Erase(DBKeys::PAYMASTER_PROVIDER_BUDGET));
         }
+        if (scenario == 9) {
+            BOOST_REQUIRE(database.MakeBatch()->Erase(std::string{"pmmaintenance"}));
+        }
         const auto before = database.m_records;
         PaymasterCapitalRelease preview;
+        if (scenario == 9) {
+            BOOST_CHECK(!ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, true));
+            BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_DATABASE_READ");
+            BOOST_CHECK(!AdoptPaymasterBackup(wallet, false, {}, 2000, preview, error));
+            BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_DATABASE_READ");
+            BOOST_CHECK(database.m_records == before);
+            BOOST_CHECK(!CheckPaymasterProviderRestoreGuard(wallet, error));
+            continue;
+        }
         if (scenario == 3 || scenario == 4 || scenario == 6 || scenario == 7 || scenario == 8) {
             BOOST_CHECK(!AdoptPaymasterBackup(wallet, false, {}, 2000, preview, error));
             BOOST_CHECK_EQUAL(error, scenario == 3 ? "PAYMASTER_CAPITAL_INPUT_RESERVED_OR_UNREADABLE" :

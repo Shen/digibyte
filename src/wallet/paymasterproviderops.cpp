@@ -125,6 +125,15 @@ CarrierWithdrawalResult WithdrawPaymasterCarrier(WalletContext& context, CWallet
     };
 
     if (!execute) {
+        // A preview for a paid operation also requires its existing history.
+        if (mode == CarrierWithdrawalMode::ALL_EXCESS) {
+            LOCK(wallet->cs_wallet);
+            WalletBatch batch{wallet->GetDatabase()};
+            ProviderMaintenanceLedger ledger;
+            if (ReadPaymasterMaintenanceState(batch, liquidity_policy, ledger) != DatabaseReadStatus::FOUND) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_MAINTENANCE_LEDGER");
+            }
+        }
         ProviderCarrierWithdrawalPlan plan;
         do {
             plan.operation_id = GetRandHash();
@@ -518,15 +527,10 @@ CarrierWithdrawalResult WithdrawPaymasterCarrier(WalletContext& context, CWallet
                 ErrorKind::WALLET,
                 "PAYMASTER_CARRIER_WITHDRAWAL_PLAN_CHANGED");
         }
-        liquidity_policy = current_policy;
-        if (!batch.ReadPaymasterMaintenanceLedger(ledger)) {
-            if (batch.HasPaymasterMaintenanceLedger()) {
-                throw ApplicationError(
-                    ErrorKind::WALLET,
-                    "PAYMASTER_INVALID_MAINTENANCE_LEDGER");
-            }
-            ledger.accounting_time_high_water = now;
+        if (ReadPaymasterMaintenanceState(batch, current_policy, ledger) != DatabaseReadStatus::FOUND) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_MAINTENANCE_LEDGER");
         }
+        liquidity_policy = current_policy;
         const auto existing = std::find_if(
             ledger.records.begin(), ledger.records.end(),
             [&](const ProviderMaintenanceRecord& record) {
@@ -623,13 +627,8 @@ CarrierWithdrawalResult WithdrawPaymasterCarrier(WalletContext& context, CWallet
                 ErrorKind::WALLET,
                 "PAYMASTER_CARRIER_WITHDRAWAL_PLAN_CHANGED");
         }
-        if (!batch.ReadPaymasterMaintenanceLedger(current_ledger)) {
-            if (batch.HasPaymasterMaintenanceLedger()) {
-                throw ApplicationError(
-                    ErrorKind::WALLET,
-                    "PAYMASTER_INVALID_MAINTENANCE_LEDGER");
-            }
-            current_ledger.accounting_time_high_water = now;
+        if (ReadPaymasterMaintenanceState(batch, current_policy, current_ledger) != DatabaseReadStatus::FOUND) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_MAINTENANCE_LEDGER");
         }
         operation.maximum_fee =
             current_policy

@@ -70,7 +70,9 @@ ProviderMaintenanceLedger ReadPreparationLedger(CWallet& wallet)
 {
     LOCK(wallet.cs_wallet);
     ProviderMaintenanceLedger ledger;
-    const auto status = WalletBatch{wallet.GetDatabase()}.ReadPaymasterMaintenanceLedgerWithStatus(ledger);
+    ProviderLiquidityPolicy policy;
+    WalletBatch batch{wallet.GetDatabase()};
+    const auto status = ReadPaymasterMaintenanceState(batch, policy, ledger);
     if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_MAINTENANCE_LEDGER");
     }

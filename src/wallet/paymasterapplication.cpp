@@ -873,10 +873,10 @@ bool SaveCarrierWithdrawalPreview(
     error.clear();
     LOCK(wallet.cs_wallet);
     WalletBatch batch{wallet.GetDatabase()};
+    ProviderLiquidityPolicy policy;
     ProviderMaintenanceLedger ledger;
     std::vector<ProviderPoolEntry> pool;
-    const DatabaseReadStatus ledger_status{
-        batch.ReadPaymasterMaintenanceLedgerWithStatus(ledger)};
+    const DatabaseReadStatus ledger_status{ReadPaymasterMaintenanceState(batch, policy, ledger)};
     if (ledger_status != DatabaseReadStatus::FOUND &&
         ledger_status != DatabaseReadStatus::NOT_FOUND) {
         error = PersistedReadError(

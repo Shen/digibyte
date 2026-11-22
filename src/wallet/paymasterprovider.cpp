@@ -2338,9 +2338,13 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
     if (!batch.ReadPaymasterIdentity(identity) || !batch.ReadPaymasterSettings(settings) ||
         !batch.ReadPaymasterProviderPool(pool)) return fail("PAYMASTER_CAPITAL_DATABASE_READ");
     if (settings.enabled || settings.autostart) return fail("PAYMASTER_CAPITAL_REQUIRES_PERSISTENT_STOP");
+    ProviderMaintenanceLedger maintenance;
     const auto liquidity_status = batch.ReadPaymasterLiquidityPolicyWithStatus(liquidity);
-    if (liquidity_status != DatabaseReadStatus::FOUND && liquidity_status != DatabaseReadStatus::NOT_FOUND)
+    const auto maintenance_status = PaymasterPolicyLedgerStatus(liquidity_status,
+        batch.ReadPaymasterMaintenanceLedgerWithStatus(maintenance), /*allow_existing_setup_history=*/true);
+    if (maintenance_status != DatabaseReadStatus::FOUND && maintenance_status != DatabaseReadStatus::NOT_FOUND) {
         return fail("PAYMASTER_CAPITAL_DATABASE_READ");
+    }
     bool drain_work{false};
     if (!PaymasterStore{wallet}.HasProviderDrainWork(identity.provider_id, drain_work, error)) return false;
     if (drain_work) return fail("PAYMASTER_CAPITAL_OPEN_PAYMENTS");
@@ -2370,10 +2374,6 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
         if (!settled) return fail("PAYMASTER_CAPITAL_UNCONFIRMED_PAYMENT");
         conflict_proofs.push_back(std::move(*snapshot));
     }
-    ProviderMaintenanceLedger maintenance;
-    const auto maintenance_status = batch.ReadPaymasterMaintenanceLedgerWithStatus(maintenance);
-    if (maintenance_status != DatabaseReadStatus::FOUND && maintenance_status != DatabaseReadStatus::NOT_FOUND)
-        return fail("PAYMASTER_CAPITAL_DATABASE_READ");
     std::vector<uint256> uncreated_maintenance;
     for (const auto& record : maintenance.records) {
         if (cancel_uncreated && record.state == ProviderMaintenanceState::PLANNED &&
