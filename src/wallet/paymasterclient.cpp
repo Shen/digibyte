@@ -2125,7 +2125,7 @@ static PaymentResult RequestPaymasterQuoteImpl(WalletContext& context, CWallet& 
 PaymentResult RequestPaymasterQuote(WalletContext& context, CWallet& wallet, const QuoteParameters& input)
 {
     return CaptureClientPaymentOutcome(wallet, input.request_id,
-        RequestPaymasterQuoteImpl(context, wallet, input, false));
+        RequestPaymasterQuoteImpl(context, wallet, input, false), ClientPaymentArtifact::UNSIGNED_TEMPLATE);
 }
 
 static PaymentResult RequestAutomaticPaymasterPaymentImpl(WalletContext& context, CWallet& wallet,

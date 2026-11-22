@@ -87,7 +87,8 @@ SessionSnapshot CaptureSessionSnapshot(const PaymentSession& session, const Paym
     return result;
 }
 
-PaymentResult CaptureSessionPayment(const PaymentSession& session, const PaymasterStore* store)
+static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, const PaymasterStore* store,
+    ClientPaymentArtifact artifact)
 {
     PaymentResult result;
     result.session = CaptureSessionSnapshot(session, store);
@@ -169,15 +170,21 @@ PaymentResult CaptureSessionPayment(const PaymentSession& session, const Paymast
                 result.template_commitment = attempt.template_commitment;
                 result.authorization_commitment = manifest.manifest_id;
                 result.expires_at = signed_payment ? attempt.retry_until : deadline;
-                result.psbt = signed_payment ? attempt.user_signed_psbt : attempt.unsigned_psbt;
+                result.psbt = signed_payment && artifact == ClientPaymentArtifact::CURRENT
+                    ? attempt.user_signed_psbt : attempt.unsigned_psbt;
             }
         }
     }
     return result;
 }
 
+PaymentResult CaptureSessionPayment(const PaymentSession& session, const PaymasterStore* store)
+{
+    return CaptureSessionPaymentImpl(session, store, ClientPaymentArtifact::CURRENT);
+}
+
 PaymentResult CaptureClientPaymentOutcome(CWallet& wallet, const std::string& request_id,
-    const PaymentResult& operation)
+    const PaymentResult& operation, ClientPaymentArtifact artifact)
 {
     LOCK(wallet.cs_wallet);
     PaymasterStore store{wallet};
@@ -188,7 +195,7 @@ PaymentResult CaptureClientPaymentOutcome(CWallet& wallet, const std::string& re
             status == DatabaseReadStatus::UNSUPPORTED_VERSION
                 ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_SESSION_READ_FAILED");
     }
-    PaymentResult result = CaptureSessionPayment(session, &store);
+    PaymentResult result = CaptureSessionPaymentImpl(session, &store, artifact);
     if (operation.session_id == result.session_id && operation.attempt_id == result.attempt_id &&
         operation.template_commitment == result.template_commitment &&
         operation.session_state == result.session_state && operation.attempt_state == result.attempt_state) {

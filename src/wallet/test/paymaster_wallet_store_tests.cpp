@@ -3907,6 +3907,12 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
         BOOST_REQUIRE(signed_snapshot.psbt);
         BOOST_CHECK(*signed_snapshot.psbt == user_signed.user_signed_psbt);
         BOOST_CHECK(signed_snapshot.authorization_commitment == quoted.client_manifest.manifest_id);
+        const auto quote_retry = paymaster_app::CaptureClientPaymentOutcome(m_wallet, request_id,
+            signed_snapshot, paymaster_app::ClientPaymentArtifact::UNSIGNED_TEMPLATE);
+        BOOST_REQUIRE(quote_retry.psbt);
+        BOOST_CHECK(*quote_retry.psbt == quoted.unsigned_psbt);
+        BOOST_CHECK(quote_retry.attempt_state == signed_snapshot.attempt_state);
+        BOOST_CHECK(!quote_retry.authorization_required.value_or(true));
     }
 
     // A committed signature with a lost reply must remain exactly replayable

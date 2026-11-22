@@ -56,10 +56,11 @@ bool SelectCreatedClientPaymentInputs(
     DigiDollar::Paymaster::DDCents target, std::vector<COutPoint>& inputs,
     CAmount& total, std::vector<CAmount>* amounts, std::string& error);
 PaymentResult CaptureSessionPayment(const DigiDollar::Paymaster::PaymentSession& session, const PaymasterStore* store = nullptr);
+enum class ClientPaymentArtifact { CURRENT, UNSIGNED_TEMPLATE };
 /** One current wallet observation; transient effects survive only an exact
  * session/attempt/template/state match. No transport work runs under its lock. */
 PaymentResult CaptureClientPaymentOutcome(CWallet& wallet, const std::string& request_id,
-    const PaymentResult& operation = {});
+    const PaymentResult& operation = {}, ClientPaymentArtifact artifact = ClientPaymentArtifact::CURRENT);
 /** Validate persisted client display terms without renewing expired authority. */
 bool LoadClientIntentDisplayBinding(
     const DigiDollar::Paymaster::PaymentSession& session,

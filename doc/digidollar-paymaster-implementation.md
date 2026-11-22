@@ -305,6 +305,10 @@ effects survive only a matching session, attempt, template and state; older
 terms never fill missing current fields. Serialization does not reread or merge
 a later session. Rejected or expired unsigned work offers no live authorization
 or PSBT, while saved signatures remain observable without fresh approval.
+The low-level quote API requests the persisted unsigned template even on a
+signed retry; signing/status outcomes expose the current saved USER PSBT. Both
+artifact views use that same current binding and never import bytes from an
+older operation.
 
 Client unsigned cancellation closes only work proven unsigned. Late responses
 cannot revive approval after closure. Signed or ambiguous client work remains
