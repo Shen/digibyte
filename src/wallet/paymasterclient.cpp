@@ -2052,37 +2052,13 @@ PaymentResult AuthorizeAutomaticPaymentQuote(AutomaticPaymentOperation& operatio
     // a USER signature. The caller must round-trip the exact manifest hash.
     if (!supplied_authorization_commitment) return quote_result;
 
-    if (authorization_attempt.state == AttemptState::QUOTED) {
-        if (!store.AcceptClientAuthorization(
-                request_id, authorization_attempt.attempt_id, commitment,
-                GetTime(), error) ||
-            !store.GetAttempt(authorization_attempt.attempt_id,
-                              authorization_attempt)) {
-            throw ApplicationError(
-                ErrorKind::WALLET,
-                error.empty() ? "PAYMASTER_CLIENT_AUTHORIZATION_ACCEPTANCE_FAILED" : error);
-        }
-    }
-    if (wallet->IsLocked()) {
-        PaymentSession session;
-        if (!FindClientSession(request_id, store, session)) {
-            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND");
-        }
-        if (session.state == SessionState::AWAITING_USER_SIGNATURE &&
-            !store.TransitionSession(request_id, SessionState::AWAITING_WALLET_UNLOCK,
-                                     PendingPhase::NONE, {},
-                                     std::max(GetTime(),
-                                              authorization_attempt.updated_at),
-                                     error)) {
-            throw ApplicationError(ErrorKind::WALLET, error);
-        }
-        if (!FindClientSession(request_id, store, session)) {
-            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND");
-        }
+    PaymentResult authorization;
+    try {
+        authorization = AuthorizePaymasterPSBT(context, *wallet, *psbt, supplied_authorization_commitment);
+    } catch (const ApplicationError& failure) {
+        if (failure.kind != ErrorKind::UNLOCK) throw;
         return CaptureClientPaymentOutcome(*wallet, request_id);
     }
-
-    PaymentResult authorization = AuthorizePaymasterPSBT(context, *wallet, *psbt, supplied_authorization_commitment);
 
     PaymentResult provider_result = ProcessPaymasterResult(context, *wallet, request_id);
     if (provider_result.processed.value_or(false)) {
