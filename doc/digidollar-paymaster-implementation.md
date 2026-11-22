@@ -28,6 +28,9 @@ quote builders and readiness. A lower advertised cap cannot serve new work.
 Readiness intersects each model's current safety budget with its own usable
 pool resources: paid service needs DGB and carrier slots; sponsorship needs
 DGB only. A carrier shortage in a mixed policy leaves sponsorship available.
+A funded operational DGB slot must meet the configured minimum and either
+cover the effective fee exactly or leave standard BIP86 change. Setup and
+refill use the same rule as readiness and new Capacity selection.
 
 A nonzero fee below the minimum DD output needs a confirmed provider DD carrier.
 The provider receives carrier principal plus fee; the principal is not charged

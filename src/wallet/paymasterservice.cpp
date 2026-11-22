@@ -500,12 +500,12 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
                 liquidity.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DGB,
                 liquidity_policy.target_admission_dgb);
             const int64_t operational_dgb_minimum = liquidity.have_policy
-                ? liquidity.policy.maximum_network_fee.value
+                ? MinimumProviderOperationalDGBValue(liquidity.policy.maximum_network_fee)
                 : std::numeric_limits<int64_t>::max();
             const auto operational_dgb = CountLiquiditySlots(
                 liquidity.pool_entries, PoolPurpose::OPERATIONAL, PoolAsset::DGB,
                 liquidity_policy.target_operational_dgb,
-                operational_dgb_minimum);
+                operational_dgb_minimum, liquidity.have_policy ? &liquidity.policy : nullptr);
             const auto admission_carriers = CountLiquiditySlots(
                 liquidity.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DD_CARRIER,
                 liquidity_policy.target_admission_carriers);
@@ -586,7 +586,8 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
                             maintenance_error.empty()
                                 ? "PAYMASTER_LIQUIDITY_REPLENISHMENT_FAILED"
                                 : maintenance_error);
-                        state = first_error == "PAYMASTER_WALLET_BROADCAST_DISABLED"
+                        state = (first_error == "PAYMASTER_WALLET_BROADCAST_DISABLED" ||
+                                 first_error == "PAYMASTER_PROVIDER_SYNCING")
                             ? ProviderServiceState::WAITING_FOR_READINESS
                             : first_error == "PAYMASTER_MAINTENANCE_APPROVAL_REQUIRED" ||
                                         first_error == "PAYMASTER_MAINTENANCE_LIMIT_EXHAUSTED"

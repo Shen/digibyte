@@ -237,6 +237,7 @@ bool AutomaticProviderStateIsSynchronized(CWallet& wallet)
     uint256 wallet_tip;
     {
         LOCK(wallet.cs_wallet);
+        if (!wallet.HasLastBlockHeight()) return false;
         wallet_height = wallet.GetLastBlockHeight();
         wallet_tip = wallet.GetLastBlockHash();
     }
@@ -779,7 +780,9 @@ LiquiditySlotCounts CountLiquiditySlots(
         // advertised fee ceiling is not usable capacity. Do not let such a
         // stale or undersized output suppress automatic replenishment.
         if (asset == PoolAsset::DGB &&
-            entry.dgb_value.value < minimum_dgb_value) {
+            (entry.dgb_value.value < minimum_dgb_value ||
+             (purpose == PoolPurpose::OPERATIONAL && provider_policy &&
+              !IsProviderOperationalDGBValue(entry.dgb_value, provider_policy->maximum_network_fee)))) {
             continue;
         }
         if (purpose == PoolPurpose::OPERATIONAL && asset == PoolAsset::DD_CARRIER &&
@@ -1819,6 +1822,10 @@ bool ValidateMaintenanceExecutionAuthority(CWallet& wallet, const ProviderMainte
                     return false;
                 }
                 if constexpr (std::is_same_v<Approval, RecurringRefillMaintenanceAuthority>) {
+                    if (!AutomaticProviderStateIsSynchronized(wallet)) {
+                        error = "PAYMASTER_PROVIDER_SYNCING";
+                        return false;
+                    }
                     ProviderSettings settings;
                     if ((operation.kind != ProviderMaintenanceKind::REPLENISH_DGB &&
                          operation.kind != ProviderMaintenanceKind::REPLENISH_CARRIER) ||
@@ -2317,6 +2324,10 @@ bool RunAutomaticDGBReplenishment(
         // constructing a transaction. Re-read it after commit to cover a
         // concurrent change without ever overwriting an unreadable record.
         if (!ReadOptionalProviderPool(batch, pool, error)) return false;
+        if (!AutomaticProviderStateIsSynchronized(wallet)) {
+            error = "PAYMASTER_PROVIDER_SYNCING";
+            return false;
+        }
         const auto planned = std::find_if(
             ledger.records.begin(), ledger.records.end(),
             [](const ProviderMaintenanceRecord& record) {
@@ -2326,9 +2337,7 @@ bool RunAutomaticDGBReplenishment(
         if (planned != ledger.records.end()) operation = *planned;
 
         const int64_t admission_value = MIN_ADMISSION_DGB_SATOSHIS;
-        const int64_t operational_value = std::max<int64_t>(
-            MIN_ADMISSION_DGB_SATOSHIS,
-            provider_policy.maximum_network_fee.value);
+        const int64_t operational_value = MinimumProviderOperationalDGBValue(provider_policy.maximum_network_fee);
         if (operation) {
             size_t planned_admission{0};
             size_t planned_operational{0};
@@ -2527,6 +2536,10 @@ bool RunAutomaticCarrierReplenishment(
             return false;
         }
         if (!ReadOptionalProviderPool(batch, pool, error)) return false;
+        if (!AutomaticProviderStateIsSynchronized(wallet)) {
+            error = "PAYMASTER_PROVIDER_SYNCING";
+            return false;
+        }
         const auto planned = std::find_if(
             ledger.records.begin(), ledger.records.end(),
             [](const ProviderMaintenanceRecord& record) {
@@ -2859,11 +2872,12 @@ ProviderAutomationSnapshot CaptureProviderAutomationStatus(const CWallet& wallet
             activity.capacity_requests > 0 ||
             activity.reserved_outputs > 0;
         const int64_t minimum_operational_dgb = readiness.have_policy
-            ? readiness.policy.maximum_network_fee.value : std::numeric_limits<int64_t>::max();
+            ? MinimumProviderOperationalDGBValue(readiness.policy.maximum_network_fee) : std::numeric_limits<int64_t>::max();
         const bool targets_accounted_for =
             CountLiquiditySlots(readiness.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DGB, policy.target_admission_dgb).missing == 0 &&
             CountLiquiditySlots(readiness.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DD_CARRIER, policy.target_admission_carriers).missing == 0 &&
-            CountLiquiditySlots(readiness.pool_entries, PoolPurpose::OPERATIONAL, PoolAsset::DGB, policy.target_operational_dgb, minimum_operational_dgb).missing == 0 &&
+            CountLiquiditySlots(readiness.pool_entries, PoolPurpose::OPERATIONAL, PoolAsset::DGB, policy.target_operational_dgb,
+                                minimum_operational_dgb, readiness.have_policy ? &readiness.policy : nullptr).missing == 0 &&
             CountLiquiditySlots(readiness.pool_entries, PoolPurpose::OPERATIONAL, PoolAsset::DD_CARRIER, policy.target_operational_carriers,
                                 0, readiness.have_policy ? &readiness.policy : nullptr).missing == 0;
         if (!faulted && !pending && !planned && !readiness.ready && payment_in_use && targets_accounted_for &&

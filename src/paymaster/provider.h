@@ -992,6 +992,9 @@ bool ProviderBackupRequired(const ProviderBackupStatus& status);
  * such a policy cannot admit or advertise new payments. */
 std::optional<DGBSatoshis> GetProviderNetworkFee(const ProviderPolicy& policy, std::string& error);
 std::optional<DGBSatoshis> GetProviderNetworkFee(DGBSatoshis maximum_network_fee, std::string& error);
+/** Minimum funded operational DGB value with standard BIP86 change. */
+int64_t MinimumProviderOperationalDGBValue(DGBSatoshis maximum_network_fee);
+bool IsProviderOperationalDGBValue(DGBSatoshis value, DGBSatoshis maximum_network_fee);
 /** Models backed by usable shared DGB capacity. USER_PAID additionally needs
  * confirmed carrier admission and operational slots. */
 uint8_t SupportedProviderPoolFundingModels(const ProviderPoolReadiness& pool, const ProviderPolicy& policy);

@@ -143,6 +143,26 @@ private:
     const std::chrono::seconds m_previous;
 };
 
+class ScopedRefillTxIndex
+{
+public:
+    explicit ScopedRefillTxIndex(node::NodeContext& node)
+    {
+        BOOST_REQUIRE(!g_txindex);
+        auto index = std::make_unique<TxIndex>(interfaces::MakeChain(node), 1 << 20, true);
+        BOOST_REQUIRE(index->Init());
+        BOOST_REQUIRE(index->StartBackgroundSync());
+        IndexWaitSynced(*index);
+        g_txindex = std::move(index);
+    }
+
+    ~ScopedRefillTxIndex()
+    {
+        g_txindex->Stop();
+        g_txindex.reset();
+    }
+};
+
 // Direct maintenance tests use the same durable approvals as the scheduler.
 // Passing an in-memory policy alone must not grant a new funding signature.
 void ApproveRefillExecution(CWallet& wallet, ProviderLiquidityPolicy& policy, FundingModel model)
@@ -1417,6 +1437,23 @@ BOOST_AUTO_TEST_CASE(announcement_builder_rejects_large_admission_parents_before
         1000, FUNDING_MODEL_SPONSORED, announcement, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_ANNOUNCEMENT_TOO_LARGE");
     BOOST_CHECK_GT(GetSerializeSize(announcement), MAX_ANNOUNCEMENT_BYTES);
+
+    parent.vin.resize(1);
+    parent.vin.front().scriptWitness.SetNull();
+    parent.vout.push_back(parent.vout.front());
+    const auto small_parent = MakeTransactionRef(parent);
+    BOOST_REQUIRE(wallet.AddToWallet(small_parent, TxStateInactive{}));
+    pool.push_back(pool.back());
+    for (uint32_t i{0}; i < pool.size(); ++i) {
+        pool[i].outpoint = COutPoint{small_parent->GetHash(), i};
+    }
+    const auto locked = pool.front().outpoint;
+    wallet.LockCoin(locked);
+    BOOST_REQUIRE_MESSAGE(BuildPaymasterAnnouncement(wallet, identity, policy, pool,
+        LookupNumeric("8.8.8.8:12024", 0), Params().GenesisBlock().GetHash(), uint256::ONE,
+        1001, FUNDING_MODEL_SPONSORED, announcement, error), error);
+    BOOST_REQUIRE_EQUAL(announcement.admission_slots.size(), REQUIRED_ADMISSION_SLOTS);
+    for (const auto& slot : announcement.admission_slots) BOOST_CHECK(slot.dgb_outpoint != locked);
 }
 
 BOOST_AUTO_TEST_CASE(legacy_wallet_is_rejected)
@@ -4475,10 +4512,12 @@ BOOST_AUTO_TEST_CASE(pool_setup_journal_survives_abort_and_rejects_unknown_recor
 
 BOOST_AUTO_TEST_CASE(empty_wallet_refill_waits_for_funds_without_duplicate_plans)
 {
+    ScopedRefillTxIndex txindex{m_node};
     m_wallet.SetBroadcastTransactions(true);
     using namespace paymaster_rpc::internal;
     ScopedPaymasterMockTime clock{2000};
     LOCK(m_wallet.cs_wallet);
+    m_wallet.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
     m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     m_wallet.SetupDescriptorScriptPubKeyMans();
     ProviderPolicy offer;
@@ -4538,6 +4577,7 @@ BOOST_AUTO_TEST_CASE(empty_wallet_refill_waits_for_funds_without_duplicate_plans
 
 BOOST_AUTO_TEST_CASE(finite_setup_revocation_survives_refill_pruning_and_reopen)
 {
+    ScopedRefillTxIndex txindex{m_node};
     ScopedPaymasterMockTime clock{2000};
     CWallet provider{m_node.chain.get(), "finite-setup", CreateMockableWalletDatabase()};
     {
@@ -4604,6 +4644,7 @@ BOOST_AUTO_TEST_CASE(finite_setup_revocation_survives_refill_pruning_and_reopen)
     policy.maximum_maintenance_fee_per_day = DGBSatoshis{30000000};
     policy.updated_at = 1000;
     // Reach real recurring admission/pruning and the failed funding path.
+    provider.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
     BOOST_CHECK(!paymaster_app::RunAutomaticDGBReplenishment(provider, policy, 3, 1, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_POOL_WAITING_DGB");
     ProviderMaintenanceLedger ledger;
@@ -4770,6 +4811,7 @@ BOOST_AUTO_TEST_CASE(setup_generation_and_journal_versions_fail_closed)
 
 BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery)
 {
+    ScopedRefillTxIndex txindex{m_node};
     using namespace paymaster_rpc::internal;
     ScopedPaymasterMockTime clock{2000};
     PaymasterBroadcastChain broadcast_chain{*m_node.chain};
@@ -4778,7 +4820,7 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     LOCK(wallet.cs_wallet);
     wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     wallet.SetupDescriptorScriptPubKeyMans();
-    wallet.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+    wallet.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
     wallet.SetBroadcastTransactions(true);
     wallet.m_pay_tx_fee = CFeeRate{10000000};
     ProviderIdentityRecord identity;
@@ -4792,7 +4834,7 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     funding.vout.emplace_back(30000000, script);
     for (int i = 0; i < 3; ++i) funding.vout.emplace_back(MIN_ADMISSION_DGB_SATOSHIS, script);
     BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding),
-        TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+        TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0}));
     std::vector<ProviderPoolEntry> pool;
     for (uint32_t i = 1; i < 4; ++i) {
         ProviderPoolEntry entry;
@@ -4837,6 +4879,12 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, low_fee, 0, 3, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_MAINTENANCE_FEE_EXCEEDED");
     BOOST_CHECK_EQUAL(wallet.mapWallet.size(), 1U);
+    wallet.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+    const auto before_stale_refill = GetMockableDatabase(wallet).m_records;
+    BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, policy, 0, 3, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_SYNCING");
+    BOOST_CHECK(GetMockableDatabase(wallet).m_records == before_stale_refill);
+    wallet.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
     BOOST_REQUIRE_MESSAGE(RunAutomaticDGBReplenishment(wallet, policy, 0, 3, error), error);
     BOOST_REQUIRE(batch.ReadPaymasterProviderPool(pool));
     const auto counts = CountLiquiditySlots(pool, PoolPurpose::OPERATIONAL, PoolAsset::DGB, 3, 20000000);
@@ -4876,14 +4924,14 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
 
     // After confirmation, new funding may fill the remaining two whole slots,
     // but the first batch's actual cost still counts against the rolling limit.
-    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0};
+    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0};
     size_t reconciled{0};
     BOOST_REQUIRE_MESSAGE(ReconcileProviderMaintenance(wallet, reconciled, error), error);
     CMutableTransaction additional;
     additional.vin.emplace_back(COutPoint{uint256::ONE, 1});
     additional.vout.emplace_back(50000000, script);
     BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(additional),
-        TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+        TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0}));
     auto limited = policy;
     limited.maximum_maintenance_fee_per_hour = limited.maximum_maintenance_fee_per_transaction;
     BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, limited, 0, 2, error));
@@ -4909,6 +4957,7 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
 
 BOOST_AUTO_TEST_CASE(carrier_refill_fences_only_after_exact_construction)
 {
+    ScopedRefillTxIndex txindex{m_node};
     ScopedPaymasterMockTime clock{2000};
     SyncWithValidationInterfaceQueue();
     for (const int failure_stage : {0, 1, 2}) {
@@ -4918,7 +4967,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_fences_only_after_exact_construction)
         LOCK(wallet.cs_wallet);
         wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
         wallet.SetupDescriptorScriptPubKeyMans();
-        wallet.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+        wallet.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
         wallet.SetBroadcastTransactions(true);
         wallet.EnsureDDWallet();
         auto* dd_wallet = wallet.GetDDWallet();
@@ -4934,7 +4983,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_fences_only_after_exact_construction)
         funding.vout.emplace_back(COIN, script);
         funding.vout.emplace_back(0, script);
         BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding),
-            TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+            TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0}));
         const COutPoint fee_input{funding.GetHash(), 0};
         dd_wallet->AddDDUTXO(COutPoint{funding.GetHash(), 1}, 100);
         BOOST_REQUIRE(WalletBatch{wallet.GetDatabase()}.WriteDDUTXO(COutPoint{funding.GetHash(), 1}, 100));
@@ -5003,7 +5052,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_fences_only_after_exact_construction)
                 // journal can disappear; presence in mapWallet is not proof.
                 CWallet retry{&broadcast_chain, "refill-write-retry", DuplicateMockDatabase(database)};
                 BOOST_REQUIRE(retry.LoadWallet() == DBErrors::LOAD_OK);
-                retry.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+                retry.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
                 retry.EnsureDDWallet();
                 retry.SetBroadcastTransactions(true);
                 auto& retry_db = GetMockableDatabase(retry);
@@ -5027,7 +5076,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_fences_only_after_exact_construction)
             const auto stale_rows = database.m_records;
             CWallet reopened{&broadcast_chain, "refill-recovery", DuplicateMockDatabase(database)};
             BOOST_REQUIRE(reopened.LoadWallet() == DBErrors::LOAD_OK);
-            reopened.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+            reopened.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
             reopened.EnsureDDWallet();
             reopened.SetBroadcastTransactions(true);
             // Future/corrupt journals and edits to the accounting transition
@@ -5251,6 +5300,7 @@ BOOST_AUTO_TEST_CASE(carrier_withdrawal_stale_fee_input_does_not_fence_provider)
 
 BOOST_AUTO_TEST_CASE(carrier_refill_preserves_multiple_outputs_and_send_history_with_submission)
 {
+    ScopedRefillTxIndex txindex{m_node};
     ScopedPaymasterMockTime clock{2000};
     PaymasterBroadcastChain broadcast_chain{*m_node.chain};
     CWallet wallet{&broadcast_chain, "carrier_refill_preserves_multiple_outputs_and_send_history_with_submission", CreateMockableWalletDatabase()};
@@ -5258,7 +5308,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_preserves_multiple_outputs_and_send_history_
     LOCK(wallet.cs_wallet);
     wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     wallet.SetupDescriptorScriptPubKeyMans();
-    wallet.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+    wallet.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
     wallet.SetBroadcastTransactions(true);
     wallet.EnsureDDWallet();
     auto* dd_wallet = wallet.GetDDWallet();
@@ -5271,7 +5321,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_preserves_multiple_outputs_and_send_history_
     funding.vout.emplace_back(COIN, identity.identity_script);
     funding.vout.emplace_back(0, identity.identity_script);
     BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding),
-        TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+        TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0}));
     const COutPoint source{funding.GetHash(), 1};
     dd_wallet->AddDDUTXO(source, 200);
     WalletBatch batch{wallet.GetDatabase()};
@@ -5312,7 +5362,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_preserves_multiple_outputs_and_send_history_
     BOOST_CHECK_EQUAL(history.category, "send");
     BOOST_CHECK_EQUAL(history.address, "multiple");
     BOOST_CHECK_EQUAL(history.comment, "Paymaster automatic carrier replenishment");
-    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0};
+    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0};
     dd_wallet->ProcessTransactionForDD(*transaction, txid);
     size_t recovered{0};
     BOOST_REQUIRE_MESSAGE(paymaster_app::ReconcileProviderMaintenance(wallet, recovered, error), error);
@@ -5514,6 +5564,7 @@ BOOST_AUTO_TEST_CASE(finite_carrier_history_survives_reconciliation_restart_and_
 
 BOOST_AUTO_TEST_CASE(partial_carrier_refill_preserves_whole_slots_and_admission_priority)
 {
+    ScopedRefillTxIndex txindex{m_node};
     using namespace paymaster_rpc::internal;
     ScopedPaymasterMockTime clock{2000};
     PaymasterBroadcastChain broadcast_chain{*m_node.chain};
@@ -5522,7 +5573,7 @@ BOOST_AUTO_TEST_CASE(partial_carrier_refill_preserves_whole_slots_and_admission_
     LOCK(wallet.cs_wallet);
     wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     wallet.SetupDescriptorScriptPubKeyMans();
-    wallet.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+    wallet.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
     wallet.SetBroadcastTransactions(true);
     wallet.EnsureDDWallet();
     auto* dd_wallet = wallet.GetDDWallet();
@@ -5539,7 +5590,7 @@ BOOST_AUTO_TEST_CASE(partial_carrier_refill_preserves_whole_slots_and_admission_
     funding.vout.emplace_back(0, script);
     funding.vout.emplace_back(0, script);
     BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding),
-        TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+        TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0}));
     dd_wallet->AddDDUTXO(COutPoint{funding.GetHash(), 1}, 100);
     dd_wallet->AddDDUTXO(COutPoint{funding.GetHash(), 2}, 100);
     ProviderPoolEntry protected_carrier;

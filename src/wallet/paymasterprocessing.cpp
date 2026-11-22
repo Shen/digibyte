@@ -2351,7 +2351,7 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     };
     const auto dgb_it = std::find_if(available.begin(), available.end(), [&](const auto& entry) {
         return usable(entry, PoolAsset::DGB) &&
-               entry.dgb_value.value >= readiness.policy.maximum_network_fee.value;
+               IsProviderOperationalDGBValue(entry.dgb_value, readiness.policy.maximum_network_fee);
     });
     const auto carrier_it = std::find_if(available.begin(), available.end(), [&](const auto& entry) {
         return usable(entry, PoolAsset::DD_CARRIER);

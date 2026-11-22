@@ -5,6 +5,10 @@
 #include <consensus/amount.h>
 #include <paymaster/directory.h>
 #include <paymaster/txbuilder.h>
+#include <policy/feerate.h>
+#include <policy/policy.h>
+
+#include <limits>
 
 namespace DigiDollar::Paymaster {
 namespace {
@@ -157,6 +161,33 @@ std::optional<DGBSatoshis> GetProviderNetworkFee(DGBSatoshis maximum_network_fee
     }
     error.clear();
     return DGBSatoshis{MIN_PAYMASTER_TX_FEE};
+}
+
+static CAmount ProviderOperationalDGBChangeDust()
+{
+    static const CAmount threshold = GetDustThreshold(
+        CTxOut{0, CScript{} << OP_1 << std::vector<unsigned char>(32)},
+        CFeeRate{DUST_RELAY_TX_FEE});
+    return threshold;
+}
+
+int64_t MinimumProviderOperationalDGBValue(DGBSatoshis maximum_network_fee)
+{
+    std::string error;
+    const auto fee = GetProviderNetworkFee(maximum_network_fee, error);
+    if (!fee) return std::numeric_limits<int64_t>::max();
+
+    const int64_t minimum = std::max(MIN_ADMISSION_DGB_SATOSHIS, maximum_network_fee.value);
+    return minimum == fee->value ? minimum : std::max(minimum, fee->value + ProviderOperationalDGBChangeDust());
+}
+
+bool IsProviderOperationalDGBValue(DGBSatoshis value, DGBSatoshis maximum_network_fee)
+{
+    std::string error;
+    const auto fee = GetProviderNetworkFee(maximum_network_fee, error);
+    if (!fee || value.value < std::max(MIN_ADMISSION_DGB_SATOSHIS, maximum_network_fee.value) ||
+        !MoneyRange(value.value)) return false;
+    return value.value == fee->value || value.value - fee->value >= ProviderOperationalDGBChangeDust();
 }
 
 bool ValidateProviderPoolTargets(const ProviderPoolTargets& targets, std::string& error)

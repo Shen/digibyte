@@ -14,6 +14,8 @@
 #include <paymaster/finance.h>
 #include <paymaster/txbuilder.h>
 #include <paymaster/wire.h>
+#include <policy/feerate.h>
+#include <policy/policy.h>
 #include <script/standard.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
@@ -469,6 +471,19 @@ BOOST_AUTO_TEST_CASE(executable_network_fee_must_fit_advertised_cap)
         } else {
             BOOST_CHECK_EQUAL(error, "PAYMASTER_NETWORK_FEE_CAP_TOO_LOW");
         }
+    }
+
+    const int64_t fee = MIN_PAYMASTER_TX_FEE;
+    const CAmount dust = GetDustThreshold(CTxOut{0, CScript{} << OP_1 << std::vector<unsigned char>(32)},
+                                          CFeeRate{DUST_RELAY_TX_FEE});
+    BOOST_REQUIRE(dust > 1);
+    BOOST_CHECK_EQUAL(MinimumProviderOperationalDGBValue(DGBSatoshis{fee}), fee);
+    BOOST_CHECK_EQUAL(MinimumProviderOperationalDGBValue(DGBSatoshis{fee + 1}), fee + dust);
+    BOOST_CHECK(IsProviderOperationalDGBValue(DGBSatoshis{fee}, DGBSatoshis{fee}));
+    for (const CAmount cap : {fee, fee + 1, fee + dust}) {
+        BOOST_CHECK(!IsProviderOperationalDGBValue(DGBSatoshis{fee + 1}, DGBSatoshis{cap}));
+        BOOST_CHECK(!IsProviderOperationalDGBValue(DGBSatoshis{fee + dust - 1}, DGBSatoshis{cap}));
+        BOOST_CHECK(IsProviderOperationalDGBValue(DGBSatoshis{fee + dust}, DGBSatoshis{cap}));
     }
 }
 

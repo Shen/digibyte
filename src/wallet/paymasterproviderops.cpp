@@ -779,15 +779,16 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
     }
     constexpr int64_t admission_value{MIN_ADMISSION_DGB_SATOSHIS};
     constexpr int64_t carrier_value{100};
-    const int64_t operational_value = std::max<int64_t>(
-        MIN_ADMISSION_DGB_SATOSHIS, policy.maximum_network_fee.value);
+    const int64_t operational_value = MinimumProviderOperationalDGBValue(policy.maximum_network_fee);
     const auto live_count = [&](PoolPurpose purpose, PoolAsset asset,
                                 int64_t minimum_dgb_value = 0) {
         return static_cast<int>(std::count_if(existing.begin(), existing.end(),
                                               [&](const ProviderPoolEntry& entry) {
                                                   return entry.purpose == purpose && entry.asset == asset &&
                                                          (asset != PoolAsset::DGB ||
-                                                          entry.dgb_value.value >= minimum_dgb_value) &&
+                                                          (purpose == PoolPurpose::OPERATIONAL
+                                                           ? IsProviderOperationalDGBValue(entry.dgb_value, policy.maximum_network_fee)
+                                                           : entry.dgb_value.value >= minimum_dgb_value)) &&
                                                          (purpose != PoolPurpose::OPERATIONAL || asset != PoolAsset::DD_CARRIER ||
                                                           IsProviderCarrierUsable(entry.carrier_value, &policy)) &&
                                                          (entry.state == PoolEntryState::AVAILABLE ||
@@ -799,9 +800,7 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
         0, admission - live_count(PoolPurpose::ADMISSION,
                                   PoolAsset::DGB, admission_value));
     const int missing_operational = std::max(
-        0, operational - live_count(PoolPurpose::OPERATIONAL,
-                                    PoolAsset::DGB,
-                                    operational_value));
+        0, operational - live_count(PoolPurpose::OPERATIONAL, PoolAsset::DGB));
     const int missing_admission_carriers = std::max(0, admission_carriers - live_count(PoolPurpose::ADMISSION, PoolAsset::DD_CARRIER));
     const int missing_operational_carriers = std::max(0, operational_carriers - live_count(PoolPurpose::OPERATIONAL, PoolAsset::DD_CARRIER));
     const auto checked_product = [](int64_t value, int count) {

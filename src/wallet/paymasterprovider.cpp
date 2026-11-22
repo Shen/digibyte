@@ -2742,6 +2742,13 @@ bool CheckPaymasterMaintenanceInputsAvailable(
     return true;
 }
 
+static bool ProviderPoolInputIsLocked(const CWallet& wallet, const ProviderPoolEntry& entry)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    return entry.asset == PoolAsset::DD_CARRIER ? wallet.IsManuallyLockedCoin(entry.outpoint)
+                                               : wallet.IsOrdinaryLockedCoin(entry.outpoint);
+}
+
 ProviderPoolReadiness GetPaymasterProviderPoolReadiness(
     const CWallet& wallet, const std::vector<ProviderPoolEntry>& entries,
     const ProviderPolicy& policy, int32_t tip_height,
@@ -2756,7 +2763,7 @@ ProviderPoolReadiness GetPaymasterProviderPoolReadiness(
         return result;
     }
     for (const ProviderPoolEntry& entry : entries) {
-        if (entry.asset == PoolAsset::DD_CARRIER ? wallet.IsManuallyLockedCoin(entry.outpoint) : wallet.IsOrdinaryLockedCoin(entry.outpoint))
+        if (ProviderPoolInputIsLocked(wallet, entry))
             unavailable_inputs.insert(entry.outpoint);
     }
     return EvaluateProviderPoolReadiness(entries, policy, tip_height,
@@ -2818,7 +2825,7 @@ bool PaymasterStore::ReserveOperationalSlotForLegacyFixture(CWallet& wallet,
     const auto confirmed_available = [&](const ProviderPoolEntry& entry) {
         return entry.purpose == PoolPurpose::OPERATIONAL &&
                maintenance_sources.count(entry.outpoint) == 0 &&
-               !(entry.asset == PoolAsset::DD_CARRIER ? wallet.IsManuallyLockedCoin(entry.outpoint) : wallet.IsOrdinaryLockedCoin(entry.outpoint)) &&
+               !ProviderPoolInputIsLocked(wallet, entry) &&
                entry.state == PoolEntryState::AVAILABLE && entry.confirmation_height > 0 &&
                tip_height - entry.confirmation_height + 1 >= minimum_confirmations;
     };
@@ -2834,7 +2841,7 @@ bool PaymasterStore::ReserveOperationalSlotForLegacyFixture(CWallet& wallet,
         const ProviderPoolEntry& entry = entries[index];
         if (!confirmed_available(entry)) continue;
         if (!dgb_index && entry.asset == PoolAsset::DGB &&
-            entry.dgb_value.value >= policy.maximum_network_fee.value) {
+            IsProviderOperationalDGBValue(entry.dgb_value, policy.maximum_network_fee)) {
             dgb_index = index;
         } else if (require_carrier && !carrier_index && entry.asset == PoolAsset::DD_CARRIER &&
                    IsProviderCarrierUsable(entry.carrier_value, &policy)) {
@@ -3171,11 +3178,11 @@ bool ReserveAndBuildPaymasterCapacityProof(
             entry.state != PoolEntryState::AVAILABLE || !confirmed ||
             entry.updated_at > request.created_at ||
             maintenance_sources.count(entry.outpoint) != 0 ||
-            (entry.asset == PoolAsset::DD_CARRIER ? wallet.IsManuallyLockedCoin(entry.outpoint) : wallet.IsOrdinaryLockedCoin(entry.outpoint))) {
+            ProviderPoolInputIsLocked(wallet, entry)) {
             continue;
         }
         if (!dgb_index && entry.asset == PoolAsset::DGB &&
-            entry.dgb_value.value >= policy.maximum_network_fee.value) {
+            IsProviderOperationalDGBValue(entry.dgb_value, policy.maximum_network_fee)) {
             dgb_index = index;
         } else if (require_carrier && !carrier_index &&
                    entry.asset == PoolAsset::DD_CARRIER &&
@@ -3288,11 +3295,15 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
         return false;
     }
 
+    LOCK(wallet.cs_wallet);
+    std::set<COutPoint> maintenance_inputs;
+    if (!ReadProtectedMaintenanceInputs(wallet, maintenance_inputs, error)) return false;
     std::vector<const ProviderPoolEntry*> dgb_entries;
     std::vector<const ProviderPoolEntry*> carrier_entries;
     for (const ProviderPoolEntry& entry : pool_entries) {
-        if (entry.purpose != PoolPurpose::ADMISSION ||
-            entry.state != PoolEntryState::AVAILABLE || entry.confirmation_height <= 0) continue;
+        if (entry.purpose != PoolPurpose::ADMISSION || entry.state != PoolEntryState::AVAILABLE ||
+            entry.confirmation_height <= 0 || maintenance_inputs.count(entry.outpoint) != 0 ||
+            ProviderPoolInputIsLocked(wallet, entry)) continue;
         if (entry.asset == PoolAsset::DGB) dgb_entries.push_back(&entry);
         if (entry.asset == PoolAsset::DD_CARRIER) carrier_entries.push_back(&entry);
     }
@@ -3350,7 +3361,6 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
     announcement.capability_flags = 0;
     announcement.admission_slots.reserve(REQUIRED_ADMISSION_SLOTS);
 
-    LOCK(wallet.cs_wallet);
     for (size_t index = 0; index < REQUIRED_ADMISSION_SLOTS; ++index) {
         const ProviderPoolEntry& dgb_entry{*dgb_entries[index]};
         const CWalletTx* dgb_tx{wallet.GetWalletTx(dgb_entry.outpoint.hash)};
