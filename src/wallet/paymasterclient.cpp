@@ -425,89 +425,77 @@ bool TryCommitClientQuoteResponse(
                            "PAYMASTER_QUOTE_EQUIVOCATION");
     }
     std::string rejected_quote_error;
-    ErrorKind rejected_quote_code{ErrorKind::INVALID_INPUT};
-    for (const DirectMessage& direct : responses) {
-        const auto* response =
-            std::get_if<PaymasterQuoteResponse>(&direct.payload);
+    std::optional<PaymasterQuoteResponse> staged;
+    if (responses.empty() && !attempt.quote_response_claim_candidate.empty()) {
+        PaymasterQuoteResponse response;
+        if (!DeserializePaymasterBytes(attempt.quote_response_claim_candidate, "QUOTE", response, error)) {
+            throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        if (IsPaymasterAuthorizationCurrent(response.quote.expires_at, now)) staged = std::move(response);
+    }
+    for (size_t index = 0; index < responses.size() + (staged ? 1 : 0); ++index) {
+        const DirectMessage* direct = index < responses.size() ? &responses[index] : nullptr;
+        const auto* response = direct ? std::get_if<PaymasterQuoteResponse>(&direct->payload) : &*staged;
         if (!response) {
-            if (!AcknowledgeRejectedDirectMessage(
-                    manager, direct, error)) {
+            if (!AcknowledgeRejectedDirectMessage(manager, *direct, error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
-            rejected_quote_error =
-                "PAYMASTER_INVALID_QUOTE_RESPONSE";
+            rejected_quote_error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
             continue;
         }
-
-        bool claim_equivocation{false};
-        const std::vector<unsigned char> encoded_quote =
-            SerializeQuoteResponse(*response);
-        if (!store.StageQuoteResponseClaimCandidate(
-                attempt.attempt_id, encoded_quote,
-                direct.received_at, claim_equivocation, error)) {
-            if (error !=
-                "PAYMASTER_INVALID_QUOTE_CLAIM_CANDIDATE") {
-                throw ApplicationError(ErrorKind::WALLET, error);
+        if (direct) {
+            bool claim_equivocation{false};
+            if (!store.StageQuoteResponseClaimCandidate(attempt.attempt_id, SerializeQuoteResponse(*response),
+                    direct->received_at, claim_equivocation, error)) {
+                if (error != "PAYMASTER_INVALID_QUOTE_CLAIM_CANDIDATE" ||
+                    !AcknowledgeRejectedDirectMessage(manager, *direct, error)) {
+                    throw ApplicationError(ErrorKind::WALLET, error);
+                }
+                rejected_quote_error = "PAYMASTER_INVALID_QUOTE_CLAIM_CANDIDATE";
+                continue;
             }
-            if (!AcknowledgeRejectedDirectMessage(
-                    manager, direct, error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
+            if (claim_equivocation) {
+                if (!AcknowledgeEquivocationMessages(manager, responses, error)) {
+                    throw ApplicationError(ErrorKind::WALLET, error);
+                }
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_QUOTE_EQUIVOCATION");
             }
-            rejected_quote_error =
-                "PAYMASTER_INVALID_QUOTE_CLAIM_CANDIDATE";
-            continue;
-        }
-        if (claim_equivocation) {
-            if (!AcknowledgeEquivocationMessages(
-                    manager, responses, error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
+            if (!store.GetAttempt(attempt.attempt_id, attempt)) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_ATTEMPT_NOT_FOUND");
             }
-            throw ApplicationError(ErrorKind::WALLET,
-                               "PAYMASTER_QUOTE_EQUIVOCATION");
-        }
-        if (!store.GetAttempt(attempt.attempt_id, attempt)) {
-            throw ApplicationError(ErrorKind::WALLET,
-                               "PAYMASTER_ATTEMPT_NOT_FOUND");
         }
 
         CollaborativePSBTTemplate trusted;
         ClientAuthorizationManifest client_manifest;
         std::string response_error;
-        ErrorKind response_error_code{ErrorKind::INVALID_INPUT};
-        bool valid_response{
-            ValidateQuoteResponseForRequest(*response, quote_request, candidate.terms, candidate.identity_key, effective_fee_cap, now, response_error) &&
-            ValidateQuoteAgainstCapacitySnapshot(
-                response->quote, attempt.capacity_snapshot,
-                response_error) &&
-            BuildTrustedQuoteTemplate(
-                wallet, quote_request.intent, response->quote,
-                Params(), *node.chainman, trusted,
-                response_error) &&
-            BuildClientAuthorizationManifest(
-                quote_request.intent, response->quote,
-                attempt.capacity_snapshot, trusted,
-                effective_fee_cap,
-                session.requested_amount.value > 0
-                    ? session.requested_amount
-                    : quote_request.intent.recipient_amount,
-                session.subtract_paymaster_fee_from_amount,
-                session.send_all_spendable_dd, client_manifest,
-                response_error)};
-        if (valid_response &&
-            !ValidateClientAuthorizationOwnership(
-                wallet, client_manifest, response_error)) {
-            valid_response = false;
-            response_error_code = ErrorKind::WALLET;
-        }
-        if (!valid_response) {
-            if (!AcknowledgeRejectedDirectMessage(
-                    manager, direct, error)) {
+        if (!ValidateQuoteResponseForRequest(*response, quote_request, candidate.terms, candidate.identity_key,
+                effective_fee_cap, now, response_error)) {
+            if (direct && !AcknowledgeRejectedDirectMessage(manager, *direct, error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
-            rejected_quote_error =
-                response_error.empty() ? "PAYMASTER_INVALID_QUOTE_RESPONSE" : std::move(response_error);
-            rejected_quote_code = response_error_code;
+            if (direct) rejected_quote_error = response_error.empty() ? "PAYMASTER_INVALID_QUOTE_RESPONSE" : response_error;
             continue;
+        }
+        const bool capacity_matches = ValidateQuoteAgainstCapacitySnapshot(response->quote, attempt.capacity_snapshot, response_error);
+        const bool template_matches = capacity_matches && BuildTrustedQuoteTemplate(wallet, quote_request.intent,
+            response->quote, Params(), *node.chainman, trusted, response_error);
+        const bool remote_conflict = (!capacity_matches && response_error == "PAYMASTER_CAPACITY_QUOTE_MISMATCH") ||
+            (capacity_matches && !template_matches && response_error != "PAYMASTER_USER_PREVOUT_INVALID" &&
+             response_error != "PAYMASTER_PREVOUT_MISMATCH");
+        if (remote_conflict) {
+            if (direct && !AcknowledgeRejectedDirectMessage(manager, *direct, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+            if (direct) rejected_quote_error = response_error;
+            continue;
+        }
+        if (!template_matches ||
+            !BuildClientAuthorizationManifest(quote_request.intent, response->quote, attempt.capacity_snapshot, trusted,
+                effective_fee_cap, session.requested_amount.value > 0 ? session.requested_amount : quote_request.intent.recipient_amount,
+                session.subtract_paymaster_fee_from_amount, session.send_all_spendable_dd, client_manifest, response_error) ||
+            !ValidateClientAuthorizationOwnership(wallet, client_manifest, response_error)) {
+            throw ApplicationError(ErrorKind::WALLET,
+                response_error.empty() ? "PAYMASTER_LOCAL_QUOTE_VALIDATION_PENDING" : response_error);
         }
         attempt.state = AttemptState::QUOTED;
         attempt.intent_hash = response->quote.intent_hash;
@@ -546,8 +534,7 @@ bool TryCommitClientQuoteResponse(
         break;
     }
     if (!quote_received && !rejected_quote_error.empty()) {
-        throw ApplicationError(rejected_quote_code,
-                           rejected_quote_error);
+        throw ApplicationError(ErrorKind::INVALID_INPUT, rejected_quote_error);
     }
     return quote_received;
 }

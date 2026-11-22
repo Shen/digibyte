@@ -573,6 +573,16 @@ public:
                            const uint256& attempt_id,
                            int64_t now,
                            std::string& error);
+    enum class ClientResultDisposition { STORED, REMOTE_CONFLICT, LOCAL_FAILURE };
+    ClientResultDisposition StoreClientResultWithDisposition(
+        const DigiDollar::Paymaster::PaymasterResult& result, const uint256& expected_genesis,
+        const uint256& attempt_id, int64_t now, std::string& error);
+private:
+    bool StoreClientResultInternal(const DigiDollar::Paymaster::PaymasterResult& result,
+        const uint256& expected_genesis, const uint256& attempt_id, int64_t now,
+        std::string& error, ClientResultDisposition& disposition);
+
+public:
     /** Atomically retain recovery authority when an untrusted final result
      * fails validation before it can be stored. The attempt, session,
      * user-input reservations and durable wallet flag advance together.

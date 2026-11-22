@@ -2734,8 +2734,16 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
                 EquivocationBlockPolicy::OBSERVE_ONLY)) {
             throw ApplicationError(ErrorKind::WALLET, error);
         }
-        if (!store.StoreClientResult(message->result, Params().GenesisBlock().GetHash(),
-                                     attempt.attempt_id, GetTime(), error)) {
+        const auto disposition = store.StoreClientResultWithDisposition(message->result, Params().GenesisBlock().GetHash(),
+            attempt.attempt_id, GetTime(), error);
+        if (disposition == PaymasterStore::ClientResultDisposition::REMOTE_CONFLICT) {
+            const std::string rejection = error;
+            if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+            throw ApplicationError(ErrorKind::INVALID_INPUT, rejection);
+        }
+        if (disposition != PaymasterStore::ClientResultDisposition::STORED) {
             throw ApplicationError(ErrorKind::WALLET, error);
         }
         if (!context.paymaster->AcknowledgeDirectMessagesIfPresent({messages.front().message_id})) {

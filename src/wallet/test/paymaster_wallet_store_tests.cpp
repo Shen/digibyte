@@ -6967,6 +6967,13 @@ BOOST_AUTO_TEST_CASE(client_result_is_atomic_monotonic_and_final_artifacts_are_i
     }
 
     const MockableData after_result = database.m_records;
+    PaymasterResult conflicting_sequence = result;
+    ++conflicting_sequence.updated_at;
+    sign_result(conflicting_sequence);
+    BOOST_CHECK(store.StoreClientResultWithDisposition(conflicting_sequence, result.genesis_hash,
+        attempt.attempt_id, 103, error) == PaymasterStore::ClientResultDisposition::REMOTE_CONFLICT);
+    BOOST_CHECK(database.m_records == after_result);
+
     database.FailWriteAt(0);
     BOOST_CHECK(store.StoreClientResult(
         result, result.genesis_hash, attempt.attempt_id, 102, error));

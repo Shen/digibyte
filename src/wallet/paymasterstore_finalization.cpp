@@ -881,6 +881,25 @@ bool PaymasterStore::StoreClientResult(const PaymasterResult& result,
                                        int64_t now,
                                        std::string& error)
 {
+    return StoreClientResultWithDisposition(result, expected_genesis, attempt_id, now, error) ==
+           ClientResultDisposition::STORED;
+}
+
+PaymasterStore::ClientResultDisposition PaymasterStore::StoreClientResultWithDisposition(
+    const PaymasterResult& result, const uint256& expected_genesis,
+    const uint256& attempt_id, int64_t now, std::string& error)
+{
+    ClientResultDisposition disposition{ClientResultDisposition::LOCAL_FAILURE};
+    if (StoreClientResultInternal(result, expected_genesis, attempt_id, now, error, disposition)) {
+        return ClientResultDisposition::STORED;
+    }
+    return disposition;
+}
+
+bool PaymasterStore::StoreClientResultInternal(const PaymasterResult& result,
+    const uint256& expected_genesis, const uint256& attempt_id, int64_t now,
+    std::string& error, ClientResultDisposition& disposition)
+{
     error.clear();
     if (now <= 0) {
         error = "PAYMASTER_INVALID_RESULT_TIME";
@@ -912,6 +931,26 @@ bool PaymasterStore::StoreClientResult(const PaymasterResult& result,
     const bool attempt_has_user_authorization =
         AttemptHasReached(attempt.state, AttemptState::USER_SIGNED) ||
         attempt.state == AttemptState::AMBIGUOUS;
+    PaymasterResult existing;
+    const auto existing_status = batch.ReadPaymasterResultWithStatus(result.commit_key, existing);
+    const bool have_existing = existing_status == DatabaseReadStatus::FOUND;
+    if (existing_status != DatabaseReadStatus::NOT_FOUND &&
+        (!have_existing || !ValidatePaymasterResult(existing, expected_genesis, attempt.provider_id,
+            attempt.commit_key, attempt.provider_identity_key, 1, error))) {
+        error = "PAYMASTER_PERSISTED_RESULT_CORRUPT";
+        return false;
+    }
+    const bool exact_replay = have_existing && SameResult(result, existing);
+    if (have_existing && !exact_replay &&
+        !ValidateResultProgression(
+            existing, result,
+            /*allow_negative_to_final=*/final_result &&
+                attempt_has_user_authorization,
+            error)) {
+        disposition = ClientResultDisposition::REMOTE_CONFLICT;
+        return false;
+    }
+
     const bool has_current_accepted_client_manifest =
         HasAcceptedClientManifest(attempt, now) &&
         attempt.client_manifest_accepted_at <= session.updated_at;
@@ -948,14 +987,6 @@ bool PaymasterStore::StoreClientResult(const PaymasterResult& result,
         }
     }
 
-    PaymasterResult existing;
-    const bool have_existing =
-        batch.ReadPaymasterResult(result.commit_key, existing);
-    if (!have_existing && batch.HasPaymasterResult(result.commit_key)) {
-        error = "PAYMASTER_PERSISTED_RESULT_CORRUPT";
-        return false;
-    }
-    const bool exact_replay = have_existing && SameResult(result, existing);
     if (final_result) {
         // A result received now is remote input. Only an explicitly accepted
         // current manifest may authorize state progression or create
@@ -996,15 +1027,6 @@ bool PaymasterStore::StoreClientResult(const PaymasterResult& result,
         error = "PAYMASTER_RESULT_SEQUENCE_REGRESSION";
         return false;
     }
-    if (have_existing && !exact_replay &&
-        !ValidateResultProgression(
-            existing, result,
-            /*allow_negative_to_final=*/final_result &&
-                attempt_has_user_authorization,
-            error)) {
-        return false;
-    }
-
     UserAuthorizationRecord authorization;
     const bool have_authorization =
         batch.ReadPaymasterUserAuthorization(attempt.commit_key, authorization);
