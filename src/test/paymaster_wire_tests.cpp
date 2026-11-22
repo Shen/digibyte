@@ -1310,8 +1310,10 @@ BOOST_AUTO_TEST_CASE(recovery_direct_envelopes_are_canonical_bounded_and_mutatio
     BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_RECOVERY_RESULT");
 
     bad_result = valid.result;
-    bad_result.result.updated_at = now + 1;
+    bad_result.result.updated_at = now + MAX_PEER_CLOCK_SKEW_SECONDS;
     error.clear();
+    BOOST_CHECK(ValidateAlternativeRecoveryResultEnvelope(bad_result, genesis, now, error));
+    ++bad_result.result.updated_at;
     BOOST_CHECK(!ValidateAlternativeRecoveryResultEnvelope(
         bad_result, genesis, now, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_RECOVERY_RESULT");
@@ -3122,8 +3124,9 @@ BOOST_AUTO_TEST_CASE(manager_outbox_is_peer_scoped_bounded_and_expires)
 
     BOOST_REQUIRE(manager.QueueOutboundDirectMessage(
         11, uint256S("64"), 100, DirectPayload{request}, 100000));
-    BOOST_CHECK(!manager.QueueOutboundDirectMessage(
+    BOOST_CHECK(manager.QueueOutboundDirectMessage(
         11, uint256S("64"), 100, DirectPayload{request}, 100000));
+    BOOST_CHECK_EQUAL(manager.OutboundDirectMessageCount(), 1U);
     // The same durable payload may be retried on a replacement direct peer.
     BOOST_REQUIRE(manager.QueueOutboundDirectMessage(
         12, uint256S("64"), 100, DirectPayload{request}, 100000));
@@ -3173,6 +3176,12 @@ BOOST_AUTO_TEST_CASE(manager_outbox_is_peer_scoped_bounded_and_expires)
     }
     BOOST_CHECK(!manager.QueueOutboundDirectMessage(11, uint256S("f0"), 1,
                                                     DirectPayload{request}, 101000));
+    BOOST_REQUIRE(manager.QueueOutboundDirectMessage(18, uint256S("f0"), 1,
+                                                     DirectPayload{request}, 101000));
+    BOOST_CHECK(!manager.QueueOutboundDirectMessage(11, uint256S("f0"), 1,
+                                                    DirectPayload{request}, 101000));
+    BOOST_CHECK(manager.HasOutboundDirectMessage(18, uint256S("f0")));
+    BOOST_REQUIRE_EQUAL(manager.TakeOutboundDirectMessages(18, 1, 101000).size(), 1U);
     for (size_t i = MAX_DIRECT_INBOX_MESSAGES_PER_PEER;
          i < DIRECT_CLASS_MESSAGES[1]; ++i) {
         uint256 id;

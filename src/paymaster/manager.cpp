@@ -1587,27 +1587,31 @@ bool Manager::QueueOutboundDirectMessage(int64_t peer_id,
     if (!Enabled()) return false;
     PruneOutboundMessages(now);
     PruneExpectedResponses(now);
-    for (auto it = m_outbound_direct_messages.begin(); it != m_outbound_direct_messages.end();) {
-        const bool superseded = it->message_id == message_id && it->peer_id != peer_id;
-        if (superseded) {
-            m_outbound_direct_bytes -= it->serialized_size;
-            m_outbound_direct_ids.erase(std::pair{it->peer_id, it->message_id});
-            it = m_outbound_direct_messages.erase(it);
-        } else {
-            ++it;
-        }
-    }
     const auto outbound_key = std::pair{peer_id, message_id};
-    // Returning success here means the exact artifact is already in flight.
-    // The caller may continue reporting "queued" without multiplying network
-    // work. A retry after the short delay, or on a replacement peer, is still
-    // enqueued normally.
-    if (m_recent_outbound_direct_ids.count(outbound_key) != 0) return true;
+    if (m_outbound_direct_ids.count(outbound_key) != 0) return true;
+
+    const auto replaced = std::find_if(m_outbound_direct_messages.begin(), m_outbound_direct_messages.end(),
+        [&](const OutboundDirectMessage& queued) { return queued.message_id == message_id; });
+    const bool moving = replaced != m_outbound_direct_messages.end();
+    const size_t retained_count = m_outbound_direct_messages.size() - (moving ? 1 : 0);
+    const size_t retained_bytes = m_outbound_direct_bytes - (moving ? replaced->serialized_size : 0);
+    const auto commit_route_replacement = [&] {
+        if (!moving) return;
+        m_outbound_direct_ids.erase(std::pair{replaced->peer_id, replaced->message_id});
+        m_outbound_direct_messages.erase(replaced);
+        m_outbound_direct_bytes = retained_bytes;
+    };
+    if (m_recent_outbound_direct_ids.count(outbound_key) != 0) {
+        commit_route_replacement();
+        return true;
+    }
+
     size_t peer_messages{0};
     size_t peer_bytes{0};
     size_t class_messages{0}, class_bytes{0};
     const auto admission = OutboundAdmission(payload);
     for (const OutboundDirectMessage& queued : m_outbound_direct_messages) {
+        if (queued.message_id == message_id) continue;
         if (OutboundAdmission(queued.payload) == admission) {
             ++class_messages;
             class_bytes += queued.serialized_size;
@@ -1617,9 +1621,8 @@ bool Manager::QueueOutboundDirectMessage(int64_t peer_id,
             peer_bytes += queued.serialized_size;
         }
     }
-    if (m_outbound_direct_ids.count(outbound_key) != 0 ||
-        m_outbound_direct_messages.size() >= MAX_DIRECT_INBOX_MESSAGES ||
-        serialized_size > MAX_DIRECT_INBOX_BYTES - m_outbound_direct_bytes ||
+    if (retained_count >= MAX_DIRECT_INBOX_MESSAGES ||
+        serialized_size > MAX_DIRECT_INBOX_BYTES - retained_bytes ||
         class_messages >= DIRECT_CLASS_MESSAGES.at(static_cast<size_t>(admission)) ||
         serialized_size > DIRECT_CLASS_BYTES.at(static_cast<size_t>(admission)) - class_bytes ||
         peer_messages >= MAX_DIRECT_INBOX_MESSAGES_PER_PEER ||
@@ -1627,12 +1630,11 @@ bool Manager::QueueOutboundDirectMessage(int64_t peer_id,
         return false;
     }
     if (IsDirectRequestPayload(payload)) {
-        // Each request variant is immediately followed by its reply variant.
         const ExpectedResponseKey expected{peer_id, GetDirectSessionKey(payload), payload.index() + 1};
-        if (m_expected_responses.count(expected) == 0 &&
-            m_expected_responses.size() >= MAX_EXPECTED_DIRECT_RESPONSES) return false;
+        if (m_expected_responses.count(expected) == 0 && m_expected_responses.size() >= MAX_EXPECTED_DIRECT_RESPONSES) return false;
         m_expected_responses[expected] = SaturatingAddSeconds(now, 120);
     }
+    commit_route_replacement();
     m_outbound_direct_ids.insert(outbound_key);
     m_outbound_direct_bytes += serialized_size;
     m_outbound_direct_messages.push_back(

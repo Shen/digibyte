@@ -444,6 +444,7 @@ public:
      * is removed by acknowledgement, consumption or manager shutdown. This
      * grants no financial authority and never extends unsolicited messages. */
     bool RetainAuthenticatedResult(const DirectMessage& message);
+    /** True if this route accepted the message or already has it queued or in flight. */
     bool QueueOutboundDirectMessage(int64_t peer_id,
                                     const uint256& message_id,
                                     size_t serialized_size,

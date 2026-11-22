@@ -1232,7 +1232,6 @@ bool QueueRecoveryMessage(WalletContext& context,
         SerializeRecoveryMessage(message);
     const uint256 message_id{Hash(encoded)};
     state.queued =
-        context.paymaster->HasOutboundDirectMessage(peer_id, message_id) ||
         context.paymaster->QueueOutboundDirectMessage(
             peer_id, message_id, encoded.size(), DirectPayload{message}, now);
     if (!state.queued) {
@@ -1503,8 +1502,7 @@ bool QueuePersistedPaymasterSubmit(
 
     const std::vector<unsigned char> submit_bytes = SerializeSubmit(submit);
     const uint256 message_id = Hash(submit_bytes);
-    state.queued = context.paymaster->HasOutboundDirectMessage(peer_id, message_id) ||
-                   context.paymaster->QueueOutboundDirectMessage(
+    state.queued = context.paymaster->QueueOutboundDirectMessage(
                        peer_id, message_id, submit_bytes.size(), DirectPayload{submit}, now);
     if (!state.queued) {
         error = "PAYMASTER_DIRECT_QUEUE_FULL";

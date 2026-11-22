@@ -1299,7 +1299,6 @@ std::optional<PaymentResult> AdvanceClientQuoteCapacity(ClientQuoteOperation& op
         } else {
             const uint256 message_id = Hash(attempt.capacity_request);
             capacity_queued =
-                context.paymaster->HasOutboundDirectMessage(peer_id, message_id) ||
                 context.paymaster->QueueCapacityRequest(
                     peer_id, message_id, attempt.capacity_request.size(),
                     capacity_request, now);
@@ -1480,8 +1479,7 @@ void ExchangeClientQuoteRequest(ClientQuoteOperation& operation, const ClientQuo
                 }
             } else {
                 const uint256 message_id = Hash(request_bytes);
-                queued = context.paymaster->HasOutboundDirectMessage(peer_id, message_id) ||
-                         context.paymaster->QueueOutboundDirectMessage(
+                queued = context.paymaster->QueueOutboundDirectMessage(
                              peer_id, message_id, request_bytes.size(), DirectPayload{quote_request}, now);
                 if (!queued) throw ApplicationError(ErrorKind::NODE_CAPACITY,
                                                 "PAYMASTER_DIRECT_QUEUE_FULL");

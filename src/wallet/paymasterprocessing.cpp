@@ -703,8 +703,6 @@ bool QueueProviderRecoveryResult(const ProviderSubmitProcessingContext& processi
         SerializeRecoveryMessage(message);
     const uint256 message_id{Hash(encoded)};
     const bool queued =
-        context.paymaster->HasOutboundDirectMessage(
-            direct.peer_id, message_id) ||
         context.paymaster->QueueOutboundDirectMessage(
             direct.peer_id, message_id, encoded.size(),
             DirectPayload{message}, now);
@@ -1622,8 +1620,7 @@ std::optional<ProviderProcessingResult> ReplayProviderRequest(
         return std::vector<unsigned char>{bytes.begin(), bytes.end()};
     }, replay.payload);
     const auto message_id = Hash(encoded);
-    replay.result.queued = request.context.paymaster->HasOutboundDirectMessage(direct.peer_id, message_id) ||
-        request.context.paymaster->QueueOutboundDirectMessage(direct.peer_id, message_id,
+    replay.result.queued = request.context.paymaster->QueueOutboundDirectMessage(direct.peer_id, message_id,
             encoded.size(), replay.payload, request.now);
     replay.result.disposition = ProviderProcessingDisposition::PROCESSED;
     if (*replay.result.queued && request.node->connman) request.node->connman->WakeMessageHandler();
