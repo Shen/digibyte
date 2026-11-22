@@ -118,14 +118,14 @@ bool ValidateReliabilityRecord(const PaymasterReliabilityRecord& record)
 bool ApplyReliabilityOutcome(PaymasterReliabilityRecord& record,
                              ReliabilityOutcome outcome,
                              int64_t observed_at,
-                             int64_t successful_latency_ms,
+                             std::optional<int64_t> successful_latency_ms,
                              std::string& error)
 {
     if (!ValidateReliabilityRecord(record) ||
         static_cast<uint8_t>(outcome) > static_cast<uint8_t>(ReliabilityOutcome::AVAILABILITY_TIMEOUT) ||
         observed_at <= 0 || observed_at / 86400 > std::numeric_limits<int32_t>::max() ||
-        observed_at < record.last_observation_at || successful_latency_ms < 0 ||
-        (outcome != ReliabilityOutcome::SUCCESS && successful_latency_ms != 0)) {
+        observed_at < record.last_observation_at ||
+        (successful_latency_ms && (*successful_latency_ms <= 0 || outcome != ReliabilityOutcome::SUCCESS))) {
         error = "PAYMASTER_INVALID_RELIABILITY_OBSERVATION";
         return false;
     }
@@ -134,11 +134,12 @@ bool ApplyReliabilityOutcome(PaymasterReliabilityRecord& record,
     switch (outcome) {
     case ReliabilityOutcome::SUCCESS:
         SaturatingIncrement(bucket.successful_attempts);
-        SaturatingAdd(bucket.successful_latency_sum_ms, static_cast<uint64_t>(successful_latency_ms));
         record.consecutive_provider_failures = 0;
         record.cooldown_until = 0;
-        record.latency_ewma_ms = UpdateLatencyEwma(
-            record.latency_ewma_ms, successful_latency_ms);
+        if (successful_latency_ms) {
+            SaturatingAdd(bucket.successful_latency_sum_ms, static_cast<uint64_t>(*successful_latency_ms));
+            record.latency_ewma_ms = UpdateLatencyEwma(record.latency_ewma_ms, *successful_latency_ms);
+        }
         break;
     case ReliabilityOutcome::PROVIDER_FAILURE: {
         SaturatingIncrement(bucket.provider_failures);

@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -155,10 +156,12 @@ uint256 GetEquivocationEvidenceId(EquivocationKind kind,
                                   const uint256& second_artifact_hash);
 bool ValidateEquivocationEvidence(const PaymasterEquivocationEvidence& evidence);
 bool ValidateProviderBlock(const PaymasterProviderBlock& block);
+/** Missing latency records the outcome without changing latency statistics.
+ * Measurements must be positive milliseconds from the successful exchange. */
 bool ApplyReliabilityOutcome(PaymasterReliabilityRecord& record,
                              ReliabilityOutcome outcome,
                              int64_t observed_at,
-                             int64_t successful_latency_ms,
+                             std::optional<int64_t> successful_latency_ms,
                              std::string& error);
 ReliabilitySummary SummarizeReliability(const PaymasterReliabilityRecord& record,
                                         int64_t now);

@@ -4725,12 +4725,19 @@ BOOST_AUTO_TEST_CASE(unavailable_unsigned_provider_observation_is_idempotent)
         LOCK(m_wallet.cs_wallet);
         BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterAttempt(attempt));
     }
-    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::AVAILABILITY_TIMEOUT, 103, 0, error));
-    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::AVAILABILITY_TIMEOUT, 104, 0, error));
+    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::AVAILABILITY_TIMEOUT, 103, std::nullopt, error));
+    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::AVAILABILITY_TIMEOUT, 104, std::nullopt, error));
     PaymasterReliabilityRecord record;
     BOOST_REQUIRE(store.GetProviderReliability(attempt.provider_id, record));
     BOOST_CHECK_EQUAL(SummarizeReliability(record, 104).availability_timeouts, 1U);
     BOOST_CHECK_EQUAL(SummarizeReliability(record, 104).provider_failures, 0U);
+    // A prior measured EWMA can outlive its daily buckets. This completion
+    // has no exchange timing sample and must preserve that estimate.
+    record.latency_ewma_ms = 64;
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterReliability(record));
+    }
     attempt.state = AttemptState::MEMPOOL;
     attempt.updated_at = 105;
     {
@@ -4741,19 +4748,20 @@ BOOST_AUTO_TEST_CASE(unavailable_unsigned_provider_observation_is_idempotent)
     const MockableData before_success = database.m_records;
     for (size_t fail_at : {0U, 1U}) {
         database.FailWriteAt(fail_at);
-        BOOST_CHECK(!store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 105, 0, error));
+        BOOST_CHECK(!store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 105, std::nullopt, error));
         database.ClearFailureInjection();
         BOOST_CHECK(database.m_records == before_success);
     }
     database.FailCommit();
-    BOOST_CHECK(!store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 105, 0, error));
+    BOOST_CHECK(!store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 105, std::nullopt, error));
     database.ClearFailureInjection();
     BOOST_CHECK(database.m_records == before_success);
-    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 105, 0, error));
-    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 106, 0, error));
+    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 105, std::nullopt, error));
+    BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::SUCCESS, 106, std::nullopt, error));
     BOOST_REQUIRE(store.GetProviderReliability(attempt.provider_id, record));
     BOOST_CHECK_EQUAL(SummarizeReliability(record, 106).availability_timeouts, 0U);
     BOOST_CHECK_EQUAL(SummarizeReliability(record, 106).successful_attempts, 1U);
+    BOOST_CHECK_EQUAL(record.latency_ewma_ms, 64);
 }
 
 BOOST_AUTO_TEST_CASE(provider_outcome_is_recorded_once_without_payment_details)
@@ -4778,13 +4786,13 @@ BOOST_AUTO_TEST_CASE(provider_outcome_is_recorded_once_without_payment_details)
     }
     BOOST_REQUIRE(store.RecordProviderOutcome(attempt.attempt_id,
                                               ReliabilityOutcome::PROVIDER_FAILURE,
-                                              103, 0, error));
+                                              103, std::nullopt, error));
     BOOST_CHECK(store.RecordProviderOutcome(attempt.attempt_id,
                                             ReliabilityOutcome::PROVIDER_FAILURE,
-                                            104, 0, error));
+                                            104, std::nullopt, error));
     BOOST_CHECK(!store.RecordProviderOutcome(attempt.attempt_id,
                                              ReliabilityOutcome::NEUTRAL_FAILURE,
-                                             104, 0, error));
+                                             104, std::nullopt, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_OUTCOME_ALREADY_RECORDED");
     PaymasterReliabilityRecord record;
     BOOST_REQUIRE(store.GetProviderReliability(attempt.provider_id, record));
@@ -4794,7 +4802,7 @@ BOOST_AUTO_TEST_CASE(provider_outcome_is_recorded_once_without_payment_details)
     BOOST_CHECK(!store.GetProviderReliability(attempt.provider_id, record));
     BOOST_CHECK(store.RecordProviderOutcome(attempt.attempt_id,
                                             ReliabilityOutcome::PROVIDER_FAILURE,
-                                            106, 0, error));
+                                            106, std::nullopt, error));
     BOOST_CHECK(!store.GetProviderReliability(attempt.provider_id, record));
 
     PaymasterOutcomeMarker outdated_outcome;
@@ -4812,8 +4820,7 @@ BOOST_AUTO_TEST_CASE(provider_outcome_is_recorded_once_without_payment_details)
     const auto before_outdated_outcome =
         GetMockableDatabase(m_wallet).m_records;
     BOOST_CHECK(!store.RecordProviderOutcome(
-        attempt.attempt_id, ReliabilityOutcome::PROVIDER_FAILURE, 107, 0,
-        error));
+        attempt.attempt_id, ReliabilityOutcome::PROVIDER_FAILURE, 107, std::nullopt, error));
     BOOST_CHECK_EQUAL(
         error,
         "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION: record=PaymasterOutcomeMarker found=0 expected=1");
@@ -4838,8 +4845,7 @@ BOOST_AUTO_TEST_CASE(provider_outcome_is_recorded_once_without_payment_details)
     const auto before_outdated_reliability =
         GetMockableDatabase(m_wallet).m_records;
     BOOST_CHECK(!store.RecordProviderOutcome(
-        attempt.attempt_id, ReliabilityOutcome::PROVIDER_FAILURE, 108, 0,
-        error));
+        attempt.attempt_id, ReliabilityOutcome::PROVIDER_FAILURE, 108, std::nullopt, error));
     BOOST_CHECK_EQUAL(
         error,
         "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION: record=PaymasterReliabilityRecord found=0 expected=1");
@@ -4882,6 +4888,14 @@ BOOST_AUTO_TEST_CASE(provider_reputation_rpc_preserves_missing_and_unreadable_hi
     BOOST_CHECK(store.GetProviderReliabilityWithStatus(provider_id, record, error) ==
                 DatabaseReadStatus::FOUND);
     BOOST_CHECK_EQUAL(getpaymasterreputation().HandleRequest(request).size(), 1U);
+    BOOST_CHECK(!getpaymasterreputation().HandleRequest(request)[0].exists("latency_ewma_ms"));
+    record.latency_ewma_ms = 64;
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterReliability(record));
+    }
+    BOOST_CHECK_EQUAL(getpaymasterreputation().HandleRequest(request)[0]
+        .find_value("latency_ewma_ms").getInt<int64_t>(), 64);
 
     auto& database = GetMockableDatabase(m_wallet);
     const auto check_failure = [&](DatabaseReadStatus expected) {

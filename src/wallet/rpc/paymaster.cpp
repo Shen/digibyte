@@ -329,7 +329,7 @@ UniValue ReliabilityToJSON(const DigiDollar::Paymaster::PaymasterReliabilityReco
     result.pushKV("availability_timeouts", summary.availability_timeouts);
     result.pushKV("sufficient_data", summary.sufficient_data);
     if (summary.sufficient_data) result.pushKV("success_rate_basis_points", summary.success_rate_basis_points);
-    result.pushKV("latency_ewma_ms", record.latency_ewma_ms);
+    if (record.latency_ewma_ms > 0) result.pushKV("latency_ewma_ms", record.latency_ewma_ms);
     result.pushKV("consecutive_provider_failures", record.consecutive_provider_failures);
     result.pushKV("last_observation_at", record.last_observation_at);
     result.pushKV("cooldown_until", record.cooldown_until);

@@ -105,6 +105,13 @@ and provider/offer IDs. Fixed-total comparisons use lower fee then higher
 recipient amount. Unknown reliability/latency have explicit positions so sorting
 remains a strict order for every input permutation.
 
+Reliability outcomes carry an optional positive exchange-latency measurement.
+Success without a measurement changes the success counters and cooldown only;
+it leaves latency sums and EWMA unchanged. Current completion/reconciliation
+paths have no measured exchange latency and supply none. Persisted zero denotes
+unknown latency and is omitted from RPC results; existing positive estimates
+remain usable. Confirmation time is not a network-latency sample.
+
 ## Endpoint diagnostics
 
 `IsSupportedPaymasterEndpoint` defines the common IPv4/IPv6/Tor, nonzero-port

@@ -728,7 +728,7 @@ public:
     bool RecordProviderOutcome(const uint256& attempt_id,
                                DigiDollar::Paymaster::ReliabilityOutcome outcome,
                                int64_t observed_at,
-                               int64_t successful_latency_ms,
+                               std::optional<int64_t> successful_latency_ms,
                                std::string& error);
     bool GetProviderReliability(
         const DigiDollar::Paymaster::PaymasterId& provider_id,

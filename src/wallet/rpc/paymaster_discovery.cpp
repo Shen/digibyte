@@ -132,7 +132,7 @@ RPCHelpMan getpaymasteroffers()
                                                                                                                                           {RPCResult::Type::BOOL, "reputation_sufficient_data", "Whether enough local observations exist"},
                                                                                                                                           {RPCResult::Type::NUM, "success_rate_basis_points", /*optional=*/true, "Observed success rate when statistically meaningful"},
                                                                                                                                           {RPCResult::Type::BOOL, "recommendation_deprioritized", "A first failed local attempt lowers automatic preference while other eligible providers exist"},
-                                                                                                                                          {RPCResult::Type::NUM, "latency_ewma_ms", "Locally observed latency estimate"},
+                                                                                                                                          {RPCResult::Type::NUM, "latency_ewma_ms", /*optional=*/true, "Locally measured latency estimate; omitted when unknown"},
                                                                                                                                       }}}},
         RPCExamples{HelpExampleCli("getpaymasteroffers", "1000") +
                     HelpExampleCli("getpaymasteroffers", "5000 '{\"subtract_paymaster_fee_from_amount\":true}'")},
@@ -254,7 +254,7 @@ RPCHelpMan getpaymasteroffers()
                 if (candidate.reliability.sufficient_data) {
                     offer.pushKV("success_rate_basis_points", candidate.reliability.success_rate_basis_points);
                 }
-                offer.pushKV("latency_ewma_ms", candidate.latency_ewma_ms);
+                if (candidate.latency_ewma_ms > 0) offer.pushKV("latency_ewma_ms", candidate.latency_ewma_ms);
                 result.push_back(std::move(offer));
             }
             return result;
@@ -425,7 +425,7 @@ RPCHelpMan getpaymasterreputation()
                 {RPCResult::Type::NUM, "availability_timeouts", "Locally observed availability timeouts"},
                 {RPCResult::Type::BOOL, "sufficient_data", "Whether enough observations exist to report a success rate"},
                 {RPCResult::Type::NUM, "success_rate_basis_points", /*optional=*/true, "Success rate in basis points when sufficient data exists"},
-                {RPCResult::Type::NUM, "latency_ewma_ms", "Locally observed smoothed latency in milliseconds"},
+                {RPCResult::Type::NUM, "latency_ewma_ms", /*optional=*/true, "Locally measured smoothed latency in milliseconds; omitted when unknown"},
                 {RPCResult::Type::NUM, "consecutive_provider_failures", "Consecutive provider-attributable failures"},
                 {RPCResult::Type::NUM_TIME, "last_observation_at", "Last local observation time"},
                 {RPCResult::Type::NUM_TIME, "cooldown_until", "Local cooldown expiry time, or zero"},

@@ -41,7 +41,7 @@ using namespace paymaster_store::internal;
 bool PaymasterStore::RecordProviderOutcome(const uint256& attempt_id,
                                            ReliabilityOutcome outcome,
                                            int64_t observed_at,
-                                           int64_t successful_latency_ms,
+                                           std::optional<int64_t> successful_latency_ms,
                                            std::string& error)
 {
     error.clear();

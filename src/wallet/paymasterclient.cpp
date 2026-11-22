@@ -217,7 +217,7 @@ void RecordUnavailableClientProvider(PaymasterStore& store, const PaymentSession
     std::string error;
     if (!store.AbandonClientAttemptForFallback(session.request_id, attempt.attempt_id, now, error) ||
         !store.RecordProviderOutcome(attempt.attempt_id, ReliabilityOutcome::AVAILABILITY_TIMEOUT,
-                                     now, 0, error)) {
+                                     now, std::nullopt, error)) {
         LogPrint(BCLog::WALLETDB, "Paymaster availability observation could not be saved: %s\n", error);
     }
 }

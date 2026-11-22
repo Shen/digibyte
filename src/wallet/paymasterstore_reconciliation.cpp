@@ -874,7 +874,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 if (session.provider_side || state != SessionState::CONFIRMED || !observed_attempt) return;
                 std::string outcome_error;
                 if (!RecordProviderOutcome(observed_attempt->attempt_id, ReliabilityOutcome::SUCCESS,
-                                            now, 0, outcome_error)) {
+                                            now, std::nullopt, outcome_error)) {
                     LogPrint(BCLog::WALLETDB, "Paymaster confirmed outcome could not be saved: %s\n", outcome_error);
                 }
             };

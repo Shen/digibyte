@@ -1183,7 +1183,7 @@ bool PaymasterStore::StoreClientResult(const PaymasterResult& result,
     const auto record_rejection = [&] {
         if (!negative_result) return;
         std::string outcome_error;
-        if (!RecordProviderOutcome(attempt_id, ReliabilityOutcome::PROVIDER_FAILURE, now, 0, outcome_error)) {
+        if (!RecordProviderOutcome(attempt_id, ReliabilityOutcome::PROVIDER_FAILURE, now, std::nullopt, outcome_error)) {
             LogPrint(BCLog::WALLETDB, "Paymaster rejected outcome could not be saved: %s\n", outcome_error);
         }
     };
@@ -1617,7 +1617,7 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
     if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, true, error)) return false;
     completed = true;
     std::string outcome_error;
-    if (!RecordProviderOutcome(attempt_id, ReliabilityOutcome::SUCCESS, now, 0, outcome_error)) {
+    if (!RecordProviderOutcome(attempt_id, ReliabilityOutcome::SUCCESS, now, std::nullopt, outcome_error)) {
         LogPrint(BCLog::WALLETDB, "Paymaster confirmed outcome could not be saved: %s\n", outcome_error);
     }
     return true;

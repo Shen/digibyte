@@ -101,7 +101,7 @@ BOOST_AUTO_TEST_CASE(candidate_builders_share_public_eligibility_and_reputation_
     std::string error;
     PaymasterReliabilityRecord cooling;
     cooling.provider_id = GetPaymasterId(cooldown.identity_key);
-    BOOST_REQUIRE(ApplyReliabilityOutcome(cooling, ReliabilityOutcome::PROVIDER_FAILURE, now - 1, 0, error));
+    BOOST_REQUIRE(ApplyReliabilityOutcome(cooling, ReliabilityOutcome::PROVIDER_FAILURE, now - 1, std::nullopt, error));
     PaymasterReliabilityRecord unreadable;
     unreadable.provider_id = GetPaymasterId(corrupt.identity_key);
     ++unreadable.version;
@@ -425,7 +425,7 @@ BOOST_AUTO_TEST_CASE(cooldown_filters_and_reputation_only_breaks_cost_ties)
         BOOST_REQUIRE(ApplyReliabilityOutcome(reliable_record, ReliabilityOutcome::SUCCESS,
                                               now - 10 + i, 100, error));
         BOOST_REQUIRE(ApplyReliabilityOutcome(failing_record, ReliabilityOutcome::PROVIDER_FAILURE,
-                                              now - 10 + i, 0, error));
+                                              now - 10 + i, std::nullopt, error));
     }
     failing_record.cooldown_until = 0;
     std::map<PaymasterId, PaymasterReliabilityRecord> reputation{
@@ -458,7 +458,7 @@ BOOST_AUTO_TEST_CASE(first_unavailable_attempt_demotes_without_five_samples)
         PaymasterReliabilityRecord record;
         record.provider_id = GetPaymasterId(cheap.identity_key);
         std::string error;
-        BOOST_REQUIRE(ApplyReliabilityOutcome(record, outcome, now - 90, 0, error));
+        BOOST_REQUIRE(ApplyReliabilityOutcome(record, outcome, now - 90, std::nullopt, error));
         BOOST_CHECK(!SummarizeReliability(record, now).sufficient_data);
         std::map<PaymasterId, PaymasterReliabilityRecord> history{{record.provider_id, record}};
         auto offers = BuildOfferCandidates({cheap, other}, DDCents{1000}, FUNDING_MODEL_USER_PAID,
