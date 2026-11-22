@@ -1405,7 +1405,7 @@ RPCHelpMan getpaymasteroperatorinfo()
             provider.pushKV("liquidity", liquidity);
             UniValue prerequisites{UniValue::VOBJ};
             prerequisites.pushKV("chain_height", wallet->chain().getHeight().value_or(-1));
-            prerequisites.pushKV("txindex_enabled", context.args && context.args->GetBoolArg("-txindex", false));
+            prerequisites.pushKV("txindex_enabled", context.args && context.args->GetBoolArg("-txindex", DEFAULT_TXINDEX));
             if (g_txindex) {
                 const auto index = g_txindex->GetSummary();
                 prerequisites.pushKV("txindex_synced", index.synced);
@@ -1480,8 +1480,10 @@ RPCHelpMan getpaymasteroperatorinfo()
             provider.pushKV("budget_errors", budget_errors);
             UniValue startup{UniValue::VOBJ};
             if (context.args) {
-                for (const auto& key : {"digidollar", "paymaster", "txindex", "v2transport"})
-                    startup.pushKV(key, int(context.args->GetBoolArg("-" + std::string{key}, std::string{key} == "paymaster")));
+                startup.pushKV("digidollar", int(context.args->GetBoolArg("-digidollar", false)));
+                startup.pushKV("paymaster", int(context.args->GetBoolArg("-paymaster", true)));
+                startup.pushKV("txindex", int(context.args->GetBoolArg("-txindex", DEFAULT_TXINDEX)));
+                startup.pushKV("v2transport", int(context.args->GetBoolArg("-v2transport", DEFAULT_V2_TRANSPORT)));
                 startup.pushKV("prune", context.args->GetIntArg("-prune", 0));
                 startup.pushKV("maxconnections", context.args->GetIntArg("-maxconnections", DEFAULT_MAX_PEER_CONNECTIONS));
                 startup.pushKV("paymastermaxoutbound", context.args->GetIntArg("-paymastermaxoutbound", DEFAULT_DIRECT_OUTBOUND));

@@ -8,6 +8,7 @@
 #include <common/settings.h>
 #include <fstream>
 #include <hash.h>
+#include <index/txindex.h>
 #include <logging.h>
 #include <map>
 #include <mutex>
@@ -400,7 +401,7 @@ RPCHelpMan getpaymasternodeconfig()
                 else if (key == "paymastermaxoutbound") current = UniValue{args.GetIntArg("-" + key, DigiDollar::Paymaster::DEFAULT_DIRECT_OUTBOUND)};
                 else if (key == "paymastermaxinbound") current = UniValue{args.GetIntArg("-" + key, DigiDollar::Paymaster::MAX_DIRECT_INBOUND)};
                 else if (key == "prune") current = UniValue{args.GetIntArg("-prune", 0)};
-                else current = UniValue{int(args.GetBoolArg("-" + key, key == "paymaster" || (key == "v2transport" && DEFAULT_V2_TRANSPORT)))};
+                else current = UniValue{int(args.GetBoolArg("-" + key, key == "paymaster" || (key == "txindex" && DEFAULT_TXINDEX) || (key == "v2transport" && DEFAULT_V2_TRANSPORT)))};
                 std::string source{"default"};
                 if (loaded.forced_settings.count(key)) source = "forced";
                 else if (loaded.command_line_options.count(key)) source = "command_line";
@@ -428,7 +429,10 @@ RPCHelpMan getpaymasternodeconfig()
                 else if (key == "paymastermaxoutbound") configured = UniValue{DigiDollar::Paymaster::DEFAULT_DIRECT_OUTBOUND};
                 else if (key == "paymastermaxinbound") configured = UniValue{DigiDollar::Paymaster::MAX_DIRECT_INBOUND};
                 else if (key == "prune") configured = UniValue{0};
-                else configured = UniValue{int(key == "paymaster" || (key == "v2transport" && DEFAULT_V2_TRANSPORT))};
+                else if (key == "txindex") {
+                    const auto& prune = fields.find_value("prune").find_value("configured_value");
+                    configured = UniValue{int(DEFAULT_TXINDEX && prune.isNum() && prune.getValStr() == "0")};
+                } else configured = UniValue{int(key == "paymaster" || (key == "v2transport" && DEFAULT_V2_TRANSPORT))};
                 if (!selected.empty()) {
                     if (key == "paymasterbind") {
                         configured.setArray();
