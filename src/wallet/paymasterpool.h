@@ -9,6 +9,15 @@ class CWallet;
 struct WalletContext;
 void RunPaymasterPoolPreparation(WalletContext& context, CWallet& wallet);
 namespace paymaster_app {
+/** One read-only wallet observation. Missing amounts mean unavailable, not
+ * zero. Selection and every spending authorization remain separate. */
+struct ProviderFundingSnapshot {
+    std::optional<CAmount> confirmed_dgb;
+    std::optional<CAmount> available_dgb;
+    std::optional<DigiDollar::Paymaster::DDCents> confirmed_dd;
+    std::optional<DigiDollar::Paymaster::DDCents> pending_dd;
+};
+ProviderFundingSnapshot CaptureProviderFunding(CWallet& wallet);
 DigiDollar::Paymaster::ProviderMaintenanceLedger ReadPreparationLedger(CWallet& wallet);
 void WritePreparationLedger(CWallet& wallet, const DigiDollar::Paymaster::ProviderMaintenanceLedger& ledger);
 void CommitPoolPreparation(CWallet& wallet,

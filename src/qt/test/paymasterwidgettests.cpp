@@ -7396,6 +7396,7 @@ void PaymasterWidgetTests::paymasterPoolPreparationDiagnostics_data()
     QTest::newRow("funding_pending") << QStringLiteral("pending_creation") << QStringLiteral("PAYMASTER_POOL_WAITING_FUNDS: old error") << QStringLiteral("review_liquidity") << QStringLiteral("mine a block to confirm incoming");
     QTest::newRow("funding_received") << QStringLiteral("pending_creation") << QStringLiteral("PAYMASTER_POOL_WAITING_FUNDS: old error") << QStringLiteral("review_liquidity") << QStringLiteral("Reserve capital is covered");
     QTest::newRow("funding_invalid") << QStringLiteral("pending_creation") << QStringLiteral("PAYMASTER_POOL_WAITING_FUNDS: old error") << QStringLiteral("review_liquidity") << QStringLiteral("Current funding amounts are unavailable");
+    QTest::newRow("funding_unknown") << QStringLiteral("pending_creation") << QStringLiteral("PAYMASTER_POOL_WAITING_FUNDS: old error") << QStringLiteral("review_liquidity") << QStringLiteral("Current funding amounts are unavailable");
     QTest::newRow("parent_confirmation") << QStringLiteral("pending_creation") << QStringLiteral("PAYMASTER_POOL_WAITING_CONFIRMATION") << QStringLiteral("wait") << QStringLiteral("funding inputs to confirm");
     QTest::newRow("saved_transaction") << QStringLiteral("pending_confirmation") << QStringLiteral("PAYMASTER_POOL_WAITING_CONFIRMATION") << QStringLiteral("wait") << QStringLiteral("saved transaction is waiting");
     QTest::newRow("queued") << QStringLiteral("pending_creation") << QStringLiteral("") << QStringLiteral("wait") << QStringLiteral("30 seconds");
@@ -7422,7 +7423,7 @@ void PaymasterWidgetTests::paymasterPoolPreparationDiagnostics()
     step.pushKV("asset", "dd_carrier");
     step.pushKV("maximum_fee_satoshis", 20000000);
     const QString test_case = QString::fromLatin1(QTest::currentDataTag());
-    if (test_case.startsWith(QLatin1String("funding_"))) {
+    if (test_case.startsWith(QLatin1String("funding_")) && test_case != QLatin1String("funding_unknown")) {
         step.pushKV("required_output_cents", 900);
         step.pushKV("confirmed_available_cents", test_case == QLatin1String("funding_received") ? 900 : 600);
         step.pushKV("capital_shortfall_cents", test_case == QLatin1String("funding_received") ? 0 :
@@ -7494,6 +7495,10 @@ void PaymasterWidgetTests::paymasterPoolPreparationDiagnostics()
     }
     QCOMPARE(!cancel->isHidden(), state == QLatin1String("pending_creation"));
     QCOMPARE(mutations, 0);
+    if (test_case == QLatin1String("funding_unknown")) {
+        QVERIFY(!hint->text().contains(QStringLiteral("confirmed available: 0")));
+        QVERIFY(!hint->text().contains(QStringLiteral("Receive the missing")));
+    }
     if (test_case == QLatin1String("funding_both")) {
         QVERIFY(hint->text().contains(QStringLiteral("missing capital: 3.00 DD")));
         QVERIFY(hint->text().contains(QStringLiteral("not an estimate")));

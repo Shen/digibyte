@@ -525,19 +525,29 @@ ProviderReadiness GetProviderReadiness(CWallet& wallet, WalletContext& context,
     result.wallet_eligible = CheckPaymasterProviderWallet(wallet, eligibility_error);
     std::string restore_error;
     const bool restore_safe = CheckPaymasterProviderRestoreGuard(wallet, restore_error);
-    result.have_settings = GetPaymasterProviderSettings(wallet, result.settings);
-    result.have_identity = GetPaymasterIdentity(wallet, result.identity);
-    result.have_policy = GetPaymasterProviderPolicy(wallet, result.policy);
-    result.have_safety_policy = GetPaymasterProviderSafetyPolicy(wallet, result.safety_policy);
-    result.have_budget_ledger = GetPaymasterProviderBudgetLedger(wallet, result.budget_ledger);
-    result.have_liquidity_policy = GetPaymasterProviderLiquidityPolicy(
-        wallet, result.liquidity_policy);
-    result.have_maintenance_ledger = GetPaymasterProviderMaintenanceLedger(
-        wallet, result.maintenance_ledger);
-    result.have_pool = GetPaymasterProviderPoolEntries(wallet, result.pool_entries);
     int32_t tip_height;
     {
         LOCK(wallet.cs_wallet);
+        WalletBatch records{wallet.GetDatabase()};
+        const auto present = [](DatabaseReadStatus status, const char* record) {
+            if (status == DatabaseReadStatus::FOUND) return true;
+            if (status == DatabaseReadStatus::NOT_FOUND) return false;
+            // Do not publish default policy, pool or budget values after a
+            // failed read. The caller must invalidate the entire observation.
+            const char* code = status == DatabaseReadStatus::UNSUPPORTED_VERSION
+                ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION"
+                : "PAYMASTER_PROVIDER_OBSERVATION_UNAVAILABLE";
+            throw DigiDollar::Paymaster::ApplicationError(DigiDollar::Paymaster::ErrorKind::WALLET,
+                code, strprintf("%s: record=%s", code, record), DigiDollar::Paymaster::ErrorDisposition::RECONCILE);
+        };
+        result.have_settings = present(records.ReadPaymasterSettingsWithStatus(result.settings), "ProviderSettings");
+        result.have_identity = present(records.ReadPaymasterIdentityWithStatus(result.identity), "ProviderIdentityRecord");
+        result.have_policy = present(records.ReadPaymasterPolicyWithStatus(result.policy), "ProviderPolicy");
+        result.have_safety_policy = present(records.ReadPaymasterProviderSafetyPolicyWithStatus(result.safety_policy), "ProviderSafetyPolicy");
+        result.have_budget_ledger = present(records.ReadPaymasterProviderBudgetLedgerWithStatus(result.budget_ledger), "ProviderBudgetLedger");
+        result.have_liquidity_policy = present(records.ReadPaymasterLiquidityPolicyWithStatus(result.liquidity_policy), "ProviderLiquidityPolicy");
+        result.have_maintenance_ledger = present(records.ReadPaymasterMaintenanceLedgerWithStatus(result.maintenance_ledger), "ProviderMaintenanceLedger");
+        result.have_pool = present(records.ReadPaymasterProviderPoolWithStatus(result.pool_entries), "ProviderPoolEntry");
         tip_height = wallet.GetLastBlockHeight();
     }
     std::string refresh_error;

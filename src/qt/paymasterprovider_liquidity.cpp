@@ -1076,9 +1076,7 @@ QString ProviderLiquidity::refillFundingExplanation(const QString& error) const
                   .arg(PaymasterFormatDD(required)).arg(PaymasterFormatDD(available)).arg(PaymasterFormatDD(shortfall));
         return amounts + QStringLiteral("\n") + tr("Automatic refill creates fewer complete reserve slots when funds cannot cover all missing slots and their fees. It waits for confirmation before continuing toward the unchanged target. Individual slots are never funded with partial amounts. The saved fee limits still apply. No transaction has been created for the remaining refill.");
     }
-    return dgb
-        ? tr("Not enough confirmed, spendable DGB outside the protected reserves to refill them. Add DGB for the missing reserve capital and its network fee. Smaller refills are attempted within the saved limits; no refill transaction has been created.")
-        : tr("Not enough spendable DD outside the protected reserves to refill them. Add DD for the missing reserves and DGB for the network fee. Smaller refills are attempted within the saved limits; no refill transaction has been created.");
+    return tr("Current refill funding amounts are unavailable. Refresh the wallet and inspect the technical details before changing its funding or reserve targets. No new spending is authorized by this status.");
 }
 
 void ProviderLiquidity::addQuickRefill(QVBoxLayout* layout, QWidget* parent, bool overview)

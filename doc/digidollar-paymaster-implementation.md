@@ -284,6 +284,13 @@ on unrelated finance, session or setup maintenance. A failed scan preserves
 Capacity/quote candidates for retry while unrelated expired transport data is
 still removed. Leased and retained final results remain protected in both modes.
 
+Pool preparation and refill diagnostics share one read-only funding observation.
+Unreadable reservation/pool authority leaves DGB availability and its deficit
+unknown; DD availability follows the canonical DD balance summary. Unknown
+amounts are omitted, while known zero remains explicit. Unreadable provider
+configuration or accounting invalidates the readiness snapshot instead of
+publishing default policies, balances or readiness.
+
 Client unsigned cancellation closes only work proven unsigned. Late responses
 cannot revive approval after closure. Signed or ambiguous client work remains
 protected and exposes only Core-permitted actions. Cancel-to-self is an on-chain

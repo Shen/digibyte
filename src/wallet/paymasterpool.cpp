@@ -222,6 +222,45 @@ bool HasPendingPoolPreparation(CWallet& wallet)
     });
 }
 
+ProviderFundingSnapshot CaptureProviderFunding(CWallet& wallet)
+{
+    LOCK(wallet.cs_wallet);
+    ProviderFundingSnapshot result;
+    PaymasterInputReservations reservations{&wallet};
+    std::set<COutPoint> protected_inputs;
+    const auto status = reservations.GetProtectedPoolInputs(wallet, protected_inputs);
+    if (status == DatabaseReadStatus::FOUND || status == DatabaseReadStatus::NOT_FOUND) {
+        CCoinControl control;
+        control.m_min_depth = 0;
+        CAmount confirmed{0}, available{0};
+        bool known{true};
+        for (const auto& coin : AvailableCoins(wallet, &control, std::nullopt, {}, reservations).All()) {
+            const auto reserved = reservations.GetReservationStatus(coin.outpoint);
+            if (reserved != DatabaseReadStatus::FOUND && reserved != DatabaseReadStatus::NOT_FOUND) {
+                known = false;
+                break;
+            }
+            if (reserved == DatabaseReadStatus::FOUND) continue;
+            if (!MoneyRange(coin.txout.nValue) || coin.txout.nValue > MAX_MONEY - available) {
+                known = false;
+                break;
+            }
+            available += coin.txout.nValue;
+            if (coin.depth >= 1) confirmed += coin.txout.nValue;
+        }
+        if (known) {
+            result.confirmed_dgb = confirmed;
+            result.available_dgb = available;
+        }
+    }
+    if (const auto* dd_wallet = wallet.GetDDWallet()) {
+        const auto balance = dd_wallet->GetDDBalanceSummary();
+        result.pending_dd = DDCents{balance.pending};
+        if (balance.availability_known) result.confirmed_dd = DDCents{balance.spendable};
+    }
+    return result;
+}
+
 // Current funding observations, not a fee quote or a new spending approval.
 // Share these between pool and operator RPCs; a saved execution error can be
 // older than an incoming payment. No transaction or change key is created here.
@@ -235,29 +274,26 @@ PreparationFunding CapturePreparationFunding(CWallet& wallet, const ProviderMain
     LOCK(wallet.cs_wallet);
     CAmount required_dgb{0}, required_dd{0};
     for (const auto& output : record.outputs) {
-        required_dgb += record.kind == ProviderMaintenanceKind::PREPARE_DGB ? output.dgb_value.value : 0;
-        required_dd += record.kind == ProviderMaintenanceKind::PREPARE_CARRIER ? output.carrier_value.value : 0;
+        const auto dgb = CheckedAdd(required_dgb, record.kind == ProviderMaintenanceKind::PREPARE_DGB ? output.dgb_value.value : int64_t{0});
+        const auto dd = CheckedAdd(required_dd, record.kind == ProviderMaintenanceKind::PREPARE_CARRIER ? output.carrier_value.value : int64_t{0});
+        if (!dgb || !MoneyRange(*dgb) || !dd || *dd < 0) return result;
+        required_dgb = *dgb;
+        required_dd = *dd;
     }
-    CCoinControl control;
-    control.m_min_depth = 1;
-    const CAmount confirmed = AvailableCoins(wallet, &control).GetTotalAmount();
-    control.m_min_depth = 0;
-    const CAmount available = AvailableCoins(wallet, &control).GetTotalAmount();
+    const auto funding = CaptureProviderFunding(wallet);
     result.required_output_satoshis = required_dgb;
-    result.confirmed_available_satoshis = confirmed;
-    result.available_including_unconfirmed_satoshis = available;
-    result.capital_shortfall_satoshis = std::max<CAmount>(0, required_dgb - confirmed);
-    result.funding_shortfall_upper_bound_satoshis = std::max<CAmount>(0, required_dgb + record.maximum_fee.value - available);
+    result.confirmed_available_satoshis = funding.confirmed_dgb;
+    result.available_including_unconfirmed_satoshis = funding.available_dgb;
+    if (funding.confirmed_dgb) result.capital_shortfall_satoshis = std::max<CAmount>(0, required_dgb - *funding.confirmed_dgb);
+    const auto maximum_total = CheckedAdd(required_dgb, record.maximum_fee.value);
+    if (funding.available_dgb && MoneyRange(record.maximum_fee.value) && maximum_total) {
+        result.funding_shortfall_upper_bound_satoshis = std::max<CAmount>(0, *maximum_total - *funding.available_dgb);
+    }
     if (record.kind == ProviderMaintenanceKind::PREPARE_CARRIER) {
         result.required_output_cents = DDCents{required_dd};
-        if (const auto* dd_wallet = wallet.GetDDWallet()) {
-            const auto balance = dd_wallet->GetDDBalanceSummary();
-            result.pending_cents = DDCents{balance.pending};
-            if (balance.availability_known) {
-                result.confirmed_available_cents = DDCents{balance.spendable};
-                result.capital_shortfall_cents = DDCents{std::max<CAmount>(0, required_dd - balance.spendable)};
-            }
-        }
+        result.pending_cents = funding.pending_dd;
+        result.confirmed_available_cents = funding.confirmed_dd;
+        if (funding.confirmed_dd) result.capital_shortfall_cents = DDCents{std::max<CAmount>(0, required_dd - funding.confirmed_dd->value)};
     }
     return result;
 }

@@ -41,6 +41,7 @@
 #include <wallet/paymasterstore.h>
 #include <wallet/rpc/paymaster.h>
 #include <wallet/rpc/paymaster_internal.h>
+#include <wallet/rpc/paymaster_results.h>
 #include <wallet/test/paymaster_chain.h>
 #include <wallet/test/paymaster_checkpoint.h>
 #include <wallet/test/util.h>
@@ -533,6 +534,107 @@ BOOST_AUTO_TEST_CASE(periodic_transport_expiry_depends_only_on_evidence_scans)
     faulty.unreadable.clear();
     RunPeriodicPaymasterMaintenance(context, later + 1);
     BOOST_CHECK_EQUAL(manager.DirectMessageCount(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(provider_funding_preserves_unknown_amounts_and_readiness)
+{
+    SyncWithValidationInterfaceQueue();
+    auto database = std::make_unique<UnreadablePaymasterDatabase>();
+    auto& faulty = *database;
+    CWallet wallet{m_node.chain.get(), "funding-observation", std::move(database)};
+    LOCK(wallet.cs_wallet);
+    wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet.SetupDescriptorScriptPubKeyMans();
+    wallet.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
+    wallet.EnsureDDWallet();
+    const auto destination = wallet.GetNewDestination(OutputType::BECH32M, "Funding observation");
+    BOOST_REQUIRE(destination);
+    const auto script = GetScriptForDestination(*destination);
+    CMutableTransaction funding;
+    funding.vin.emplace_back(COutPoint{uint256::ONE, 0});
+    funding.vout.emplace_back(2 * COIN, script);
+    funding.vout.emplace_back(0, script);
+    BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding),
+        TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+    wallet.GetDDWallet()->AddDDUTXO({funding.GetHash(), 1}, 250);
+    ProviderMaintenanceRecord preparation;
+    preparation.kind = ProviderMaintenanceKind::PREPARE_DGB;
+    preparation.maximum_fee = DGBSatoshis{COIN / 10};
+    ProviderMaintenanceOutput output;
+    output.script_pub_key = script;
+    output.dgb_value = DGBSatoshis{3 * COIN};
+    preparation.outputs.push_back(output);
+    const auto inspect = [&] {
+        const auto value = paymaster_app::CapturePreparationFunding(wallet, preparation);
+        UniValue encoded{UniValue::VOBJ};
+        paymaster_rpc::internal::AddPreparationFunding(encoded, wallet, preparation);
+        BOOST_CHECK_EQUAL(encoded.find_value("required_output_satoshis").getInt<int64_t>(), 3 * COIN);
+        return std::make_pair(value, encoded);
+    };
+    const auto known = inspect();
+    BOOST_REQUIRE(known.first.confirmed_available_satoshis);
+    BOOST_CHECK_EQUAL(*known.first.confirmed_available_satoshis, 2 * COIN);
+    BOOST_CHECK_EQUAL(*known.first.capital_shortfall_satoshis, COIN);
+
+    paymaster_app::ProviderReadiness readiness;
+    readiness.have_policy = true;
+    readiness.have_liquidity_policy = true;
+    readiness.liquidity_policy.updated_at = 1000;
+    const auto liquidity = [&] {
+        return paymaster_rpc::internal::ProviderLiquidityStatusToJSON(readiness, 1000, &wallet).find_value("refill_funding");
+    };
+    BOOST_CHECK_EQUAL(liquidity().find_value("available_dgb_satoshis").getInt<int64_t>(), 2 * COIN);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+
+    const auto original = faulty.m_records;
+    for (const bool unsupported : {false, true}) {
+        DataStream key, value;
+        key << std::string{"pmpool"};
+        if (unsupported) {
+            ProviderPoolEntry future;
+            future.version = 0xffff;
+            value << std::vector<ProviderPoolEntry>{future};
+            faulty.m_records[SerializeData{key.begin(), key.end()}] = SerializeData{value.begin(), value.end()};
+        } else {
+            faulty.unreadable = "pmpool";
+        }
+        const auto unknown = inspect();
+        BOOST_CHECK(!unknown.first.confirmed_available_satoshis);
+        BOOST_CHECK(!unknown.first.available_including_unconfirmed_satoshis);
+        BOOST_CHECK(!unknown.first.capital_shortfall_satoshis);
+        BOOST_CHECK(!unknown.first.funding_shortfall_upper_bound_satoshis);
+        BOOST_CHECK(unknown.second.find_value("confirmed_available_satoshis").isNull());
+        BOOST_CHECK(liquidity().find_value("available_dgb_satoshis").isNull());
+        BOOST_CHECK(liquidity().find_value("shortfall_dgb_satoshis").isNull());
+        BOOST_CHECK(liquidity().find_value("available_dd_cents").isNull());
+        BOOST_CHECK_EXCEPTION(paymaster_app::GetProviderReadiness(wallet, context, false, false), ApplicationError,
+            [&](const ApplicationError& failure) {
+                return failure.code.find(unsupported ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_PROVIDER_OBSERVATION_UNAVAILABLE") == 0;
+            });
+        faulty.unreadable.clear();
+        faulty.m_records = original;
+    }
+    // Missing safety records establish absence, while a real manual lock
+    // establishes a known zero. Neither read-only operation allocates keys.
+    BOOST_CHECK_EQUAL(*inspect().first.confirmed_available_satoshis, 2 * COIN);
+    BOOST_REQUIRE(wallet.LockCoin({funding.GetHash(), 0}));
+    BOOST_CHECK_EQUAL(*inspect().first.confirmed_available_satoshis, 0);
+    BOOST_REQUIRE(wallet.UnlockCoin({funding.GetHash(), 0}));
+    BOOST_CHECK(faulty.m_records == original);
+
+    DataStream reservation_key, reservation_value;
+    reservation_key << std::make_pair(std::string{"pmreserve"}, COutPoint{funding.GetHash(), 0});
+    reservation_value << uint16_t{0xffff};
+    faulty.m_records[SerializeData{reservation_key.begin(), reservation_key.end()}] = SerializeData{reservation_value.begin(), reservation_value.end()};
+    const auto mixed = paymaster_app::CaptureProviderFunding(wallet);
+    BOOST_CHECK(!mixed.confirmed_dgb);
+    BOOST_REQUIRE(mixed.confirmed_dd);
+    BOOST_CHECK_EQUAL(mixed.confirmed_dd->value, 250);
+    BOOST_CHECK(liquidity().find_value("shortfall_dgb_satoshis").isNull());
+    BOOST_CHECK_EQUAL(liquidity().find_value("available_dd_cents").getInt<int64_t>(), 250);
+    faulty.m_records = original;
 }
 
 BOOST_AUTO_TEST_CASE(legacy_client_limits_upgrade_without_resetting_usage)

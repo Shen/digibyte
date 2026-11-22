@@ -286,19 +286,18 @@ UniValue ProviderLiquidityStatusToJSON(const ProviderReadiness& readiness,
             checked_add(required_dgb, std::max<int64_t>(MIN_ADMISSION_DGB_SATOSHIS, operational_dgb_minimum));
         }
         const int64_t required_dd = 100 * (admission_carriers.missing + operational_carriers.missing);
-        LOCK(wallet->cs_wallet);
-        CCoinControl control;
-        control.m_min_depth = 1;
-        const CAmount available_dgb = AvailableCoins(*wallet, &control).GetTotalAmount();
-        const auto* dd_wallet = wallet->GetDDWallet();
-        const CAmount available_dd = dd_wallet ? dd_wallet->GetSpendableDDBalance() : 0;
+        const auto observed = CaptureProviderFunding(*wallet);
         UniValue funding{UniValue::VOBJ};
         funding.pushKV("required_dgb_satoshis", required_dgb);
-        funding.pushKV("available_dgb_satoshis", available_dgb);
-        funding.pushKV("shortfall_dgb_satoshis", std::max<int64_t>(0, required_dgb - available_dgb));
+        if (observed.confirmed_dgb) {
+            funding.pushKV("available_dgb_satoshis", *observed.confirmed_dgb);
+            funding.pushKV("shortfall_dgb_satoshis", std::max<int64_t>(0, required_dgb - *observed.confirmed_dgb));
+        }
         funding.pushKV("required_dd_cents", required_dd);
-        funding.pushKV("available_dd_cents", available_dd);
-        funding.pushKV("shortfall_dd_cents", std::max<int64_t>(0, required_dd - available_dd));
+        if (observed.confirmed_dd) {
+            funding.pushKV("available_dd_cents", observed.confirmed_dd->value);
+            funding.pushKV("shortfall_dd_cents", std::max<int64_t>(0, required_dd - observed.confirmed_dd->value));
+        }
         result.pushKV("refill_funding", std::move(funding));
     }
     result.pushKV("readiness_errors", ReadinessErrorsToJSON(readiness.errors));
@@ -679,11 +678,11 @@ std::vector<RPCResult> ProviderLiquidityStatusResults()
         {RPCResult::Type::NUM, "carrier_withdrawable_excess_cents", "DigiDollar carrier value available for excess withdrawal"},
         {RPCResult::Type::OBJ, "refill_funding", /*optional=*/true, "Capital still needed to reach saved targets; network fees are additional. Smaller refills may proceed within existing approvals.", {
             {RPCResult::Type::NUM, "required_dgb_satoshis", "DGB capital for missing reserves, excluding pending replacements and network fees"},
-            {RPCResult::Type::NUM, "available_dgb_satoshis", "Confirmed ordinary DGB eligible for refill; protected reserves and locked coins excluded"},
-            {RPCResult::Type::NUM, "shortfall_dgb_satoshis", "Missing DGB capital before additional network fees"},
+            {RPCResult::Type::NUM, "available_dgb_satoshis", /*optional=*/true, "Confirmed eligible DGB; omitted when availability cannot be established"},
+            {RPCResult::Type::NUM, "shortfall_dgb_satoshis", /*optional=*/true, "Missing DGB capital before additional network fees; omitted when availability is unknown"},
             {RPCResult::Type::NUM, "required_dd_cents", "DD capital for missing carriers, excluding pending replacements"},
-            {RPCResult::Type::NUM, "available_dd_cents", "Ordinary spendable DD outside protected reserves"},
-            {RPCResult::Type::NUM, "shortfall_dd_cents", "Missing DD capital"},
+            {RPCResult::Type::NUM, "available_dd_cents", /*optional=*/true, "Ordinary spendable DD outside protected reserves; omitted when unavailable"},
+            {RPCResult::Type::NUM, "shortfall_dd_cents", /*optional=*/true, "Missing DD capital; omitted when availability is unknown"},
         }},
         {RPCResult::Type::ARR, "readiness_errors", "Outstanding liquidity readiness gates",
          {{RPCResult::Type::STR, "", "Stable Paymaster readiness error"}}},
