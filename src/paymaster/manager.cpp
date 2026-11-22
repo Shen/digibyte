@@ -1688,10 +1688,15 @@ std::vector<OutboundDirectMessage> Manager::TakeOutboundDirectMessages(
 
 void Manager::PruneDirectMessages(int64_t now)
 {
+    PruneDirectMessages(now, /*retain_equivocation_candidates=*/false);
+}
+
+void Manager::PruneDirectMessages(int64_t now, bool retain_equivocation_candidates)
+{
     if (now <= 0) return;
     LOCK(m_direct_mutex);
-    PruneReplays(now, /*retain_equivocation_candidates=*/false);
-    PruneInboundMessages(now, /*retain_equivocation_candidates=*/false);
+    PruneReplays(now, retain_equivocation_candidates);
+    PruneInboundMessages(now, retain_equivocation_candidates);
     PruneOutboundMessages(now);
 }
 

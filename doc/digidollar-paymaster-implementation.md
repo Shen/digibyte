@@ -279,6 +279,11 @@ completion retires the leased response without accepting its remote status.
 Subsequent polls repeat the canonical durable-artifact and current-confirmation
 proof before retiring another obsolete response; a terminal state alone is insufficient.
 
+Periodic transport expiry depends on each loaded wallet's evidence scan, not
+on unrelated finance, session or setup maintenance. A failed scan preserves
+Capacity/quote candidates for retry while unrelated expired transport data is
+still removed. Leased and retained final results remain protected in both modes.
+
 Client unsigned cancellation closes only work proven unsigned. Late responses
 cannot revive approval after closure. Signed or ambiguous client work remains
 protected and exposes only Core-permitted actions. Cancel-to-self is an on-chain

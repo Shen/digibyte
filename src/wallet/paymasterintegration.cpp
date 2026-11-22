@@ -133,26 +133,32 @@ void RunPeriodicPaymasterMaintenance(WalletContext& context, int64_t now)
     // ambiguous reservation, or exceeding an approved fee limit.
     bool all_equivocation_scans_succeeded{true};
     for (const std::shared_ptr<CWallet>& wallet : GetWallets(context)) {
-        const bool succeeded = RunPaymasterBackgroundWork(context, *wallet, [&] {
+        const bool inbox_ok = RunPaymasterBackgroundWork(context, *wallet, [&] {
+            std::string error;
+            if (!DrainPaymasterEquivocationInbox(context, *wallet, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+        });
+        all_equivocation_scans_succeeded &= inbox_ok;
+        RunPaymasterBackgroundWork(context, *wallet, [&] {
             std::string error;
             size_t recovered_maintenance{0};
             const bool maintenance_ok = ReconcilePaymasterProviderMaintenance(*wallet, recovered_maintenance, error);
             std::string first_error = error;
-            const bool inbox_ok = DrainPaymasterEquivocationInbox(context, *wallet, error);
-            if (first_error.empty() && !inbox_ok) first_error = error;
             const bool sessions_ok = ReconcilePaymasterSessionsAtTip(*wallet, now, error);
             if (first_error.empty() && !sessions_ok) first_error = error;
-            if (!maintenance_ok || !inbox_ok || !sessions_ok) throw ApplicationError(ErrorKind::WALLET, first_error);
+            if (!maintenance_ok || !sessions_ok) throw ApplicationError(ErrorKind::WALLET, first_error);
+            if (!inbox_ok) return; // No new setup work after a failed evidence scan.
             RunPaymasterPoolPreparation(context, *wallet);
         });
-        all_equivocation_scans_succeeded &= succeeded;
     }
     // The manager is shared by all wallets. Expired signed artifacts can be
     // discarded only after every loaded wallet had an opportunity to persist
     // evidence; pruning inside the per-wallet loop could lose a conflict that
     // belongs to a later wallet.
-    if (all_equivocation_scans_succeeded && context.paymaster) {
-        context.paymaster->PruneDirectMessages(now);
+    if (context.paymaster) {
+        context.paymaster->PruneDirectMessages(now,
+            /*retain_equivocation_candidates=*/!all_equivocation_scans_succeeded);
     }
 }
 

@@ -467,6 +467,74 @@ BOOST_AUTO_TEST_CASE(background_failure_isolates_wallets_and_scheduler)
     BOOST_CHECK(manager.GetProviderServiceStatus(broken.GetName()).state == ProviderServiceState::DRAIN_ONLY);
 }
 
+BOOST_AUTO_TEST_CASE(periodic_transport_expiry_depends_only_on_evidence_scans)
+{
+    SyncWithValidationInterfaceQueue();
+    auto database = std::make_unique<UnreadablePaymasterDatabase>();
+    auto& faulty = *database;
+    CWallet broken{m_node.chain.get(), "expiry-maintenance", std::move(database)};
+    CWallet healthy{m_node.chain.get(), "expiry-healthy", CreateMockableWalletDatabase()};
+    Manager manager{true};
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    context.paymaster = &manager;
+    ProviderIdentityRecord identity;
+    std::string error;
+    {
+        LOCK(broken.cs_wallet);
+        broken.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        broken.SetupDescriptorScriptPubKeyMans();
+        BOOST_REQUIRE(CreatePaymasterIdentity(broken, "Expiry", 100, identity, error));
+    }
+    context.wallets.emplace_back(&broken, [](CWallet*) {});
+    context.wallets.emplace_back(&healthy, [](CWallet*) {});
+
+    constexpr int64_t now{1000};
+    PaymasterQuoteRequest request;
+    request.intent.provider_id = identity.provider_id;
+    request.intent.request_id = "550e8400-e29b-41d4-a716-446655440091";
+    request.intent.session_id = uint256S("a001");
+    BOOST_REQUIRE(manager.QueueOutboundDirectMessage(1, uint256S("a002"), 100,
+        DirectPayload{request}, now));
+    PaymasterQuoteResponse response;
+    response.request_id = request.intent.request_id;
+    response.session_id = request.intent.session_id;
+    response.quote.provider_id = identity.provider_id;
+    response.quote.intent_hash = uint256S("a003"); // Does not match the local request.
+    BOOST_REQUIRE(manager.EnqueueNetworkDirectMessage(1, uint256S("a004"), 100,
+        DirectPayload{response}, now, 1, {}, DirectAdmissionClass::RESPONSE) == DirectEnqueueResult::ACCEPTED);
+    BOOST_CHECK(manager.LeaseQuoteResponses(response.request_id, response.session_id,
+        identity.provider_id, GetPaymentIntentHash(request.intent), 2).Messages().empty());
+
+    faulty.unreadable = "pmmaintenance";
+    const int64_t after{now + DIRECT_REPLAY_TTL_SECONDS + MAX_DIRECT_MESSAGE_TTL_SECONDS + 1};
+    RunPeriodicPaymasterMaintenance(context, after);
+    BOOST_CHECK_GT(faulty.failed_reads, 0U);
+    BOOST_CHECK_EQUAL(manager.DirectMessageCount(), 0U);
+    BOOST_CHECK_EQUAL(manager.OutboundDirectMessageCount(), 0U);
+
+    // An actual evidence-read failure keeps candidates, but not unrelated
+    // expired requests. Repair permits the next pass to finish the cleanup.
+    BOOST_REQUIRE(manager.EnqueueDirectMessage(2, uint256S("a005"), 100,
+        DirectPayload{response}, after));
+    BOOST_REQUIRE(manager.EnqueueDirectMessage(3, uint256S("a006"), 100,
+        DirectPayload{request}, after));
+    faulty.unreadable.clear();
+    // A corrupt authoritative session inventory prevents an evidence scan.
+    DataStream key, value;
+    key << std::make_pair(std::string{"pmsession"}, request.intent.request_id);
+    value << uint16_t{0xffff};
+    faulty.m_records[SerializeData{key.begin(), key.end()}] = SerializeData{value.begin(), value.end()};
+    const int64_t later{after + DIRECT_REPLAY_TTL_SECONDS + MAX_DIRECT_MESSAGE_TTL_SECONDS + 1};
+    RunPeriodicPaymasterMaintenance(context, later);
+    BOOST_CHECK_EQUAL(manager.DirectMessageCount(), 1U);
+    faulty.m_records.erase(SerializeData{key.begin(), key.end()});
+    faulty.unreadable.clear();
+    RunPeriodicPaymasterMaintenance(context, later + 1);
+    BOOST_CHECK_EQUAL(manager.DirectMessageCount(), 0U);
+}
+
 BOOST_AUTO_TEST_CASE(legacy_client_limits_upgrade_without_resetting_usage)
 {
     ClientSafetyPolicyV1 legacy;

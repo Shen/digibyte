@@ -468,6 +468,10 @@ public:
      * signed evidence candidates. Queue byte accounting, replay state and
      * fairness cursors are updated under the direct-message lock. */
     void PruneDirectMessages(int64_t now);
+    /** On an incomplete evidence scan, expire unrelated transport data while
+     * retaining signed candidates for the next wallet pass. Leased and retained
+     * final results remain protected in either mode. */
+    void PruneDirectMessages(int64_t now, bool retain_equivocation_candidates);
     void ClearDirectMessages();
     /** Atomically remove exactly the currently queued inbound messages whose
      * content hashes are listed. If any id is null, duplicated, or absent, no
