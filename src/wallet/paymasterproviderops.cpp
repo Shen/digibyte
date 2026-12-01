@@ -1167,6 +1167,17 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
             saved.target_admission_dgb != admission || saved.target_operational_dgb != operational ||
             saved.target_admission_carriers != admission_carriers || saved.target_operational_carriers != operational_carriers)
             throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_LIQUIDITY_POLICY_CHANGED");
+    } else {
+        // Approved recurring refill restores the saved targets. Retiring below
+        // them without binding the reviewed revision would only pay retirement
+        // and refill fees for the same slots; lower the saved targets first.
+        ProviderLiquidityPolicy saved;
+        if (GetPaymasterProviderLiquidityPolicy(*wallet, saved) &&
+            saved.automatic_replenishment && saved.paid_maintenance_approved &&
+            (admission < saved.target_admission_dgb || operational < saved.target_operational_dgb ||
+             (!parameters.dgb_only && (admission_carriers < saved.target_admission_carriers ||
+                                       operational_carriers < saved.target_operational_carriers))))
+            throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_REBALANCE_BELOW_REFILL_TARGETS");
     }
     const ProviderPoolTargets targets{admission, operational, admission_carriers, operational_carriers};
     std::string target_error;

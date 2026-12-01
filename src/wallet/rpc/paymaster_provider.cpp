@@ -875,7 +875,9 @@ RPCHelpMan rebalancepaymasterpool()
         "rebalancepaymasterpool",
         "Preview or retire excess available Paymaster pool entries.\n"
         "The default is side-effect-free. Execution requires the unchanged plan_id returned by that preview.\n"
-        "Active reservations are never touched. Increasing a target remains an additive preparepaymasterpool operation.\n" +
+        "Active reservations are never touched. Increasing a target remains an additive preparepaymasterpool operation.\n"
+        "While paid automatic refill is approved, retiring below the saved liquidity targets requires lowering those targets first\n"
+        "and passing their expected_revision; otherwise PAYMASTER_REBALANCE_BELOW_REFILL_TARGETS is returned.\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
             {"options", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Pool target and explicit execution approval", {
