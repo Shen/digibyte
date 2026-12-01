@@ -500,12 +500,16 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
             BackgroundFailure(context, wallet, failure);
             return;
         }
-        // Do not replenish the same outputs twice. Existing signed payment
-        // submissions below can still finish while setup waits for funding.
+        // Do not replenish the same outputs twice while finite setup is
+        // pending. Confirmed usable slots still serve new requests, exactly
+        // as below the refill target; setup-bound inputs stay excluded by
+        // the journal checks in readiness and slot selection.
         if (setup_pending) {
-            accept_new_requests = false;
-            state = ProviderServiceState::WAITING_FOR_READINESS;
             first_error = "PAYMASTER_POOL_PREPARATION_PENDING";
+            if (!GetProviderReadiness(wallet, context, /*wait_for_sync=*/false).ready) {
+                accept_new_requests = false;
+                state = ProviderServiceState::WAITING_FOR_READINESS;
+            }
         } else {
             ProviderReadiness liquidity = GetProviderReadiness(
                 wallet, context, /*wait_for_sync=*/false);

@@ -898,8 +898,9 @@ deferral; the next call can advance a different type. Dispatch and acknowledgeme
 never change reservations or authorize a payment.
 
 Service scheduling distinguishes new capacity, admitted request continuations
-and submissions. Pending finite pool preparation suppresses new capacity while
-allowing admitted work to reach its ordinary execution checks. Synchronization,
+and submissions. Pending finite pool preparation suppresses automatic refill.
+New capacity continues from confirmed usable slots when readiness permits;
+otherwise only admitted work reaches its ordinary execution checks. Synchronization,
 unlock, restore and exact signing authority are still checked at execution.
 
 `GetAlternativeRecoveryByIdWithStatus` preserves the database read status;
