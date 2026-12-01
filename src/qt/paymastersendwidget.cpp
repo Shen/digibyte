@@ -1408,7 +1408,6 @@ void PaymasterSendWidget::clearCompletedPaymasterSession()
 {
     if (!m_send.clearAfterClosure()) return;
     stopPaymasterPolling();
-    m_paymasterInitialAvailableBalance = 0.0;
     m_composeInputIntent = ComposeInputIntent::AMOUNT;
     if (m_subtractPaymasterFeeCheck) m_subtractPaymasterFeeCheck->setChecked(false);
     m_paymasterMoreButton->setChecked(false);
@@ -2897,6 +2896,18 @@ void PaymasterSendWidget::requestPaymasterOffers(bool background)
         });
 }
 
+std::optional<qint64> PaymasterSendWidget::orderFeeCap() const
+{
+    const UniValue& original = m_send.view().sendTemplate.isArray()
+        ? m_send.view().sendTemplate : m_send.view().restoredSendParams;
+    if (!original.isArray() || original.size() != 7) return std::nullopt;
+    const UniValue& options = original[6];
+    if (!options.find_value("request_id").isStr() ||
+        options.find_value("request_id").get_str() != m_send.view().requestId.toStdString() ||
+        !options.find_value("maximum_paymaster_fee_cents").isNum()) return std::nullopt;
+    return options.find_value("maximum_paymaster_fee_cents").getInt<qint64>();
+}
+
 UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, CAmount amount_cents) const
 {
     // Keep the exact original order through review, unlock, retries and
@@ -3411,7 +3422,7 @@ bool PaymasterSendWidget::updatePaymasterSessionView(
             .arg(formatCents(snapshot.payment_cents),
                  DigiDollarSendWidget::tr("%1 (≈ %2%)").arg(formatCents(snapshot.service_fee_cents), PaymasterEffectivePercent(snapshot.service_fee_cents, snapshot.payment_cents)),
                  formatCents(snapshot.total_cents),
-                 formatCents(m_feeCapSpin->value())));
+                 orderFeeCap() ? formatCents(*orderFeeCap()) : DigiDollarSendWidget::tr("unavailable")));
     } else {
         m_paymasterCostValue->setText(DigiDollarSendWidget::tr("Exact service fee not available in this status snapshot"));
     }
@@ -3612,17 +3623,13 @@ PaymasterSendWidget::OfferReviewResult PaymasterSendWidget::confirmPaymasterSele
     const QString prompt = DigiDollarSendWidget::tr(
                                "Review the exact Paymaster offer before your wallet signs:\n\n"
                                "Provider: %1\nPayment model: %2\nRecipient: %3\n\n"
-                               "Total $DD outflow: %6\nRecipient receives: %4\nProvider receives: %5\n"
-                               "Spendable $DD remaining after this transfer: %7\n\n"
-                               "Valid until: %8\n\nContinue to wallet unlock and signature?\n"
+                               "Total $DD outflow: %6\nRecipient receives: %4\nProvider receives: %5\n\n"
+                               "Valid until: %7\n\nContinue to wallet unlock and signature?\n"
                                "Cancel closes this unsigned request and returns to payment settings after Core confirms that cancellation is safe.")
                                .arg(selection.provider_id, friendlyFundingModel(selection.funding_model), selection.recipient)
                                .arg(formatCents(selection.payment_cents))
                                .arg(DigiDollarSendWidget::tr("%1 (≈ %2%)").arg(formatCents(selection.service_fee_cents), PaymasterEffectivePercent(selection.service_fee_cents, selection.payment_cents)))
                                .arg(formatCents(selection.user_total_cents))
-                               .arg(m_form.formatDDAmount(std::max(
-                                   0.0, m_paymasterInitialAvailableBalance -
-                                            selection.user_total_cents / 100.0)))
                                .arg(QDateTime::fromSecsSinceEpoch(selection.expires_at)
                                         .toLocalTime()
                                         .toString(Qt::ISODate));
@@ -4144,7 +4151,11 @@ void PaymasterSendWidget::recoverPaymasterSessionToSelf()
             }
 
             guard->stopPaymasterPolling();
-            if (!guard->m_send.beginRecovery(guard->m_feeCapSpin->value())) {
+            // The order's own fee ceiling bounds recovery; the compose field
+            // is editable and hidden for an active session. Legacy sessions
+            // without a saved order keep the field; the exact recovery review
+            // still shows the maximum and actual fee before any signature.
+            if (!guard->m_send.beginRecovery(guard->orderFeeCap().value_or(guard->m_feeCapSpin->value()))) {
                 guard->setPaymasterBusy(false);
                 return;
             }
@@ -5272,7 +5283,6 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
         m_offersStatus->setAccessibleDescription(m_offersStatus->text());
         DigiDollarStatus::SetText(m_offersStatus, DigiDollarStatus::Kind::INFO);
         stopPaymasterPolling();
-        m_paymasterInitialAvailableBalance = 0.0;
         m_paymasterPreviewRecipientCents = -1;
         m_paymasterPreviewServiceFeeCents = -1;
         m_paymasterPreviewTotalCents = -1;
@@ -5401,7 +5411,6 @@ void PaymasterSendWidget::send(const QString& address, CAmount amount_cents)
         if (new_request) {
             if (!m_send.beginTransfer(QUuid::createUuid().toString(QUuid::WithoutBraces).toLower(),
                                      m_privacyCombo->currentData().toString())) return;
-            m_paymasterInitialAvailableBalance = m_form.paymentInput().available_balance;
             m_paymasterStateValue->setText(DigiDollarSendWidget::tr("Preparing a new Paymaster request…"));
             m_paymasterIdentityValue->setText(DigiDollarSendWidget::tr("No provider selected yet"));
             m_paymasterCostValue->setText(DigiDollarSendWidget::tr("No service fee authorized yet"));
@@ -5418,7 +5427,6 @@ void PaymasterSendWidget::resetEntry()
     m_paymasterClosureReason.clear();
     setPaymasterNotice(QString{});
     m_composeInputIntent = ComposeInputIntent::AMOUNT;
-    m_paymasterInitialAvailableBalance = 0.0;
     m_paymasterPreviewRecipientCents = -1;
     m_paymasterPreviewServiceFeeCents = -1;
     m_paymasterPreviewTotalCents = -1;

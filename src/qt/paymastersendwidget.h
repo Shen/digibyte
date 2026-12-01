@@ -147,6 +147,9 @@ private:
     Q_SLOT void expirePaymasterOfferPreview();
     Q_SLOT void refreshPaymasterOffers();
     UniValue buildPaymasterSendParams(const QString& address, CAmount amount_cents) const;
+    /** Fee ceiling bound to the active order template; never the editable
+     * compose field. Empty when no matching order template exists. */
+    std::optional<qint64> orderFeeCap() const;
     void executePaymasterRpcAsync(
         std::string command, UniValue params, WalletModel::RpcCallback callback, bool needs_unlock = false);
     void executePaymasterRpcAsyncDetailed(
@@ -307,7 +310,6 @@ private:
     QFrame* m_paymasterSecondaryActions{nullptr};
     QFrame* m_paymasterTechnicalDetails{nullptr};
 
-    double m_paymasterInitialAvailableBalance{0.0};
     qint64 m_paymasterPreviewRecipientCents{-1};
     qint64 m_paymasterPreviewServiceFeeCents{-1};
     qint64 m_paymasterPreviewTotalCents{-1};
