@@ -1606,7 +1606,12 @@ bool ReserveProviderMaintenanceBudget(ProviderMaintenanceLedger& ledger,
         !ValidateProviderMaintenanceLedger(ledger, error)) {
         return false;
     }
-    if (record.IsPreparation() || !policy.paid_maintenance_approved ||
+    // A carrier withdrawal carries its own exact plan approval. It must not
+    // require recurring paid refill approval, which would force operators to
+    // enable refill to withdraw earned DD. Its fee still counts against the
+    // shared maintenance fee limits, including unresolved signed exposure.
+    const bool approved{policy.paid_maintenance_approved || record.IsCarrierWithdrawal()};
+    if (record.IsPreparation() || !approved ||
         record.version != ProviderMaintenanceRecord::CURRENT_VERSION ||
         record.maximum_fee.value <= 0 ||
         record.maximum_fee.value >
@@ -1614,7 +1619,7 @@ bool ReserveProviderMaintenanceBudget(ProviderMaintenanceLedger& ledger,
         record.state != ProviderMaintenanceState::PLANNED ||
         !record.transaction_id.IsNull() || record.actual_fee.value != 0 ||
         now <= 0) {
-        error = policy.paid_maintenance_approved
+        error = approved
             ? "PAYMASTER_INVALID_MAINTENANCE_RESERVATION"
             : "PAYMASTER_MAINTENANCE_APPROVAL_REQUIRED";
         return false;

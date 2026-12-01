@@ -612,6 +612,12 @@ struct ProviderMaintenanceRecord {
                kind == ProviderMaintenanceKind::PREPARE_CARRIER;
     }
 
+    /** A separately reviewed one-off operator action, not recurring refill. */
+    bool IsCarrierWithdrawal() const
+    {
+        return kind == ProviderMaintenanceKind::WITHDRAW_CARRIER_EXCESS;
+    }
+
     bool IsClosed() const
     {
         return state == ProviderMaintenanceState::CONFIRMED || state == ProviderMaintenanceState::RELEASED ||

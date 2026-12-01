@@ -816,6 +816,20 @@ BOOST_AUTO_TEST_CASE(provider_maintenance_budget_enforces_every_operator_gate)
     BOOST_CHECK_EQUAL(error, "PAYMASTER_MAINTENANCE_APPROVAL_REQUIRED");
     BOOST_CHECK_EQUAL(SerializedPaymasterHash(ledger),
                       before_approval_failure);
+    {
+        // A separately reviewed carrier withdrawal needs no recurring refill
+        // approval; it still uses the shared maintenance fee limits.
+        auto withdrawal = MaintenanceRecord(uint256S("362"), uint256S("a62"), 62,
+            policy.maximum_maintenance_fee_per_transaction.value);
+        withdrawal.kind = ProviderMaintenanceKind::WITHDRAW_CARRIER_EXCESS;
+        withdrawal.outputs.front() = MaintenanceOutput(62, PoolPurpose::OPERATIONAL, PoolAsset::DD_CARRIER);
+        withdrawal.source_inputs = {COutPoint{uint256S("b62"), 0}};
+        withdrawal.withdrawal_excess_script_pub_key = MaintenanceOutput(63).script_pub_key;
+        withdrawal.withdrawal_excess_amount = DDCents{100};
+        ProviderMaintenanceLedger withdrawal_ledger{ledger};
+        BOOST_CHECK_MESSAGE(ReserveProviderMaintenanceBudget(
+            withdrawal_ledger, policy, withdrawal, /*now=*/1000, error), error);
+    }
 
     policy.paid_maintenance_approved = true;
     BOOST_REQUIRE(ReserveProviderMaintenanceBudget(
