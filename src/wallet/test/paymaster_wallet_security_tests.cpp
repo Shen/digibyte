@@ -50,6 +50,8 @@
 #include <wallet/paymasteridentity.h>
 #include <wallet/paymasterfinance.h>
 #include <wallet/paymastercheckpoint.h>
+#include <wallet/paymasterpool.h>
+#include <wallet/paymasterproviderops.h>
 #include <wallet/paymasterconflicts.h>
 #include <wallet/paymasterprovider.h>
 #include <wallet/paymasterpsbt.h>
@@ -7715,6 +7717,69 @@ BOOST_FIXTURE_TEST_CASE(identical_quote_retry_reuses_signed_response,
 struct QuoteServiceProcessingSetup : QuoteRequestProcessingSetup {
     QuoteServiceProcessingSetup() : QuoteRequestProcessingSetup{0, DGBSatoshis{500}, true, COIN} {}
 };
+
+BOOST_FIXTURE_TEST_CASE(cancelling_setup_funding_turns_off_automatic_refill,
+                        QuoteServiceProcessingSetup)
+{
+    std::string error;
+    auto liquidity = paymaster_app::SuggestedLiquidityPolicy(
+        paymaster_app::GetProviderReadiness(wallet, context), GetTime());
+    liquidity.automatic_replenishment = true;
+    liquidity.paid_maintenance_approved = true;
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(wallet, liquidity, GetTime(), error), error);
+    ProviderLiquidityPolicy before;
+    ProviderMaintenanceLedger ledger;
+    {
+        LOCK(wallet.cs_wallet);
+        WalletBatch batch{wallet.GetDatabase()};
+        const auto status = ReadPaymasterMaintenanceState(batch, before, ledger);
+        BOOST_REQUIRE_MESSAGE(status == DatabaseReadStatus::FOUND, "maintenance state " << static_cast<int>(status));
+    }
+    BOOST_REQUIRE(before.automatic_replenishment);
+    // Cancelling finite setup funding must not leave refill free to recreate
+    // the cancelled capital, exactly as maintenance cancellation behaves.
+    paymaster_app::CommitPreparationCancellation(wallet, ledger, GetTime() + 1);
+    ProviderLiquidityPolicy after;
+    BOOST_REQUIRE(GetPaymasterProviderLiquidityPolicy(wallet, after));
+    BOOST_CHECK(!after.automatic_replenishment);
+    BOOST_CHECK(after.paid_maintenance_approved);
+    BOOST_CHECK(after.updated_at > before.updated_at);
+    // Repeating the cancellation write is harmless once refill is off.
+    paymaster_app::CommitPreparationCancellation(wallet, ledger, GetTime() + 2);
+    BOOST_REQUIRE(GetPaymasterProviderLiquidityPolicy(wallet, after));
+    BOOST_CHECK(!after.automatic_replenishment);
+}
+
+BOOST_FIXTURE_TEST_CASE(retirement_below_approved_refill_targets_is_refused,
+                        QuoteServiceProcessingSetup)
+{
+    std::string error;
+    auto liquidity = paymaster_app::SuggestedLiquidityPolicy(
+        paymaster_app::GetProviderReadiness(wallet, context), GetTime());
+    liquidity.automatic_replenishment = true;
+    liquidity.paid_maintenance_approved = true;
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(wallet, liquidity, GetTime(), error), error);
+    paymaster_app::PoolRebalanceParameters below;
+    below.admission = liquidity.target_admission_dgb;
+    below.operational = liquidity.target_operational_dgb - 1;
+    below.admission_carriers = liquidity.target_admission_carriers;
+    below.operational_carriers = liquidity.target_operational_carriers;
+    // Approved refill would recreate retired slots, paying fees twice.
+    const auto below_refill_targets = [](const ApplicationError& failure) {
+        return failure.code == "PAYMASTER_REBALANCE_BELOW_REFILL_TARGETS";
+    };
+    BOOST_CHECK_EXCEPTION(paymaster_app::RebalancePaymasterPool(context, wallet, below),
+                          ApplicationError, below_refill_targets);
+
+    // Without paid refill approval the guard does not apply.
+    liquidity.paid_maintenance_approved = false;
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(wallet, liquidity, GetTime() + 1, error), error);
+    try {
+        paymaster_app::RebalancePaymasterPool(context, wallet, below);
+    } catch (const ApplicationError& failure) {
+        BOOST_CHECK(!below_refill_targets(failure));
+    }
+}
 
 BOOST_FIXTURE_TEST_CASE(automatic_quote_rejection_allows_following_work,
                         QuoteServiceProcessingSetup)
