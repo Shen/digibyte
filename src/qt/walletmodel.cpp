@@ -1421,6 +1421,11 @@ void WalletModel::getDigiDollarOverviewAsync(DigiDollarOverviewCallback callback
                 balances.paymaster_reserved = summary.paymaster_reserved;
                 balances.pending = summary.pending;
                 balances.availability_known = summary.availability_known;
+            } else if (!dd_wallet && !wallet->privateKeysDisabled()) {
+                // The DigiDollar wallet is not attached yet (startup race);
+                // this is unknown, not a known zero balance, as in the
+                // synchronous summary.
+                balances.availability_known = false;
             }
             if (dd_wallet) collateral = dd_wallet->GetLockedCollateral();
             const auto* core_wallet = wallet->wallet();
