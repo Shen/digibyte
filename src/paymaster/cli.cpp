@@ -719,6 +719,16 @@ public:
                 if (effect.kind == SetupWorkflow::EffectKind::PREVIEW_FUNDING) workflow.AcceptFundingPreview(result);
                 else workflow.AcceptReply(result);
                 if (relock) OperatorCall("walletlock", empty, wallet);
+            } catch (const std::exception& failure) {
+                if (relock) {
+                    try { OperatorCall("walletlock", empty, wallet); } catch (...) {}
+                }
+                std::cout << "Step failed: " << failure.what() << '\n';
+                // Same recovery as the GUI: Retry reconciles the saved state
+                // first, and a lost funding reply never approves another plan.
+                if (!OperatorConfirm("Reconcile the saved state and retry this step?")) throw;
+                workflow.Retry();
+                continue;
             } catch (...) {
                 if (relock) {
                     try { OperatorCall("walletlock", empty, wallet); } catch (...) {}
