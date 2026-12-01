@@ -2720,6 +2720,14 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
                             store, session, attempt, GetTime(), persistence_error)) {
                         throw ApplicationError(ErrorKind::WALLET, persistence_error);
                     }
+                    // The durable recoverable marker now owns this outcome. Like
+                    // a template failure, consume the message: retaining it made
+                    // every later refresh, retry and resume rethrow this error and
+                    // hid the permitted recovery actions. Exact provider replay
+                    // can still return the same final on request.
+                    if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), persistence_error)) {
+                        throw ApplicationError(ErrorKind::WALLET, persistence_error);
+                    }
                 }
                 throw ApplicationError(
                     transient ? ErrorKind::WALLET : ErrorKind::REJECTED,
