@@ -1382,7 +1382,7 @@ BOOST_AUTO_TEST_CASE(pool_history_queries_follow_protected_sources_not_wallet_si
     BOOST_REQUIRE(snapshot.GetProtectedPoolInputs(wallet, inputs) == DatabaseReadStatus::FOUND);
     const auto reads = database.history_reads;
     BOOST_CHECK_EQUAL(reads, 1U);
-    AvailableCoins(wallet, nullptr, std::nullopt, {}, snapshot);
+    BOOST_CHECK(!AvailableCoins(wallet, nullptr, std::nullopt, {}, snapshot).paymaster_safety_unavailable);
     BOOST_CHECK_EQUAL(database.history_reads, reads);
     BOOST_REQUIRE(batch.TxnBegin());
     BOOST_REQUIRE(batch.WritePaymasterProviderPool({source}));
@@ -1392,6 +1392,11 @@ BOOST_AUTO_TEST_CASE(pool_history_queries_follow_protected_sources_not_wallet_si
     auto raw = database.MakeBatch();
     BOOST_REQUIRE(raw->Write(std::string{"pmpoolhistoryversion"}, uint16_t{65535}));
     BOOST_CHECK(GetPaymasterProviderPoolInputs(wallet, inputs) == DatabaseReadStatus::UNSUPPORTED_VERSION);
+    // Ordinary coin listing stays fail-closed but reports unknown availability
+    // rather than an empty wallet.
+    const auto unknown = AvailableCoins(wallet);
+    BOOST_CHECK(unknown.paymaster_safety_unavailable);
+    BOOST_CHECK_EQUAL(unknown.Size(), 0U);
 }
 
 BOOST_AUTO_TEST_CASE(announcement_builder_rejects_large_admission_parents_before_publication)

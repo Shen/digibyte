@@ -52,6 +52,37 @@ using namespace paymaster_rpc::internal;
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_application_tests, BasicTestingSetup)
 
+BOOST_FIXTURE_TEST_CASE(recovery_and_payment_offers_share_client_fee_eligibility, WalletTestingSetup)
+{
+    const int64_t now = GetTime();
+    std::string error, refusal;
+    std::vector<OfferCandidate> candidates(1);
+    // Without a saved policy and ledger no offer is eligible at all.
+    BOOST_CHECK(!FilterClientFeeEligibleOffers(m_wallet, now, candidates, refusal, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_SAFETY_POLICY_REQUIRED");
+
+    ClientSafetyPolicy policy;
+    policy.maximum_service_fee_per_transaction = DDCents{1000};
+    policy.maximum_service_fee_per_day = DDCents{1000};
+    policy.maximum_service_fee_bps = 100;
+    policy.updated_at = now;
+    BOOST_REQUIRE(SetPaymasterClientSafetyPolicy(m_wallet, policy, now, error));
+    // A recovery priced at 100 bps of a 10,000-cent input total charges 100
+    // cents on 9,900 returned cents, above 100 bps of the amount received.
+    // Selection must refuse it before any capacity request, as acceptance does.
+    candidates.front().payment = DDCents{9900};
+    candidates.front().service_fee = DDCents{100};
+    // A 9,900-cent payment at the same rate charges 99 cents and stays eligible.
+    OfferCandidate payment;
+    payment.payment = DDCents{9900};
+    payment.service_fee = DDCents{99};
+    candidates.push_back(payment);
+    BOOST_REQUIRE_MESSAGE(FilterClientFeeEligibleOffers(m_wallet, now, candidates, refusal, error), error);
+    BOOST_REQUIRE_EQUAL(candidates.size(), 1U);
+    BOOST_CHECK_EQUAL(candidates.front().service_fee.value, 99);
+    BOOST_CHECK_EQUAL(refusal, "PAYMASTER_CLIENT_PERCENTAGE_FEE_LIMIT_EXCEEDED");
+}
+
 BOOST_FIXTURE_TEST_CASE(client_fee_observation_and_rpc_reject_free_offer_above_daily_limit, WalletTestingSetup)
 {
     const int64_t now = GetTime();
