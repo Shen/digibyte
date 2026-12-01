@@ -1923,20 +1923,10 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
                   reputation, now, error, Params().GetChainType() == ChainType::REGTEST);
         if (!error.empty()) throw ApplicationError(ErrorKind::INVALID_INPUT, error);
     }
-    ClientFeeBudgetSnapshot safety;
-    if (!CaptureClientFeeBudget(*wallet, now, safety, error)) throw ApplicationError(ErrorKind::WALLET, error);
-    if (!safety.have_policy || !safety.have_ledger) {
-        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_CLIENT_SAFETY_POLICY_REQUIRED");
-    }
     std::string fee_error;
-    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-        [&](const OfferCandidate& candidate) {
-            std::string candidate_error;
-            if (CheckClientServiceFee(safety.policy, candidate.payment, candidate.service_fee, candidate_error) &&
-                CheckNewClientFeeBudget(safety.budget, candidate.service_fee, candidate_error)) return false;
-            fee_error = candidate_error;
-            return true;
-        }), candidates.end());
+    if (!FilterClientFeeEligibleOffers(*wallet, now, candidates, fee_error, error)) {
+        throw ApplicationError(ErrorKind::WALLET, error);
+    }
     if (candidates.empty() && !fee_error.empty()) throw ApplicationError(ErrorKind::WALLET, fee_error);
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                     [&](const OfferCandidate& candidate) {

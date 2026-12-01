@@ -286,12 +286,19 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
         for (auto& record : reliability_records) {
             reliability.emplace(record.provider_id, std::move(record));
         }
-        const auto candidates = BuildRecoveryOfferCandidates(
+        auto candidates = BuildRecoveryOfferCandidates(
             context.paymaster->GetDirectory().List(now), DDCents{total_dd},
             effective_maximum, reliability, now,
             error, Params().GetChainType() == ChainType::REGTEST);
         if (!error.empty()) {
             throw ApplicationError(ErrorKind::INVALID_INPUT, error);
+        }
+        // Apply the acceptance-time fee policy before any capacity request,
+        // signed recovery request or provider reservation. The percentage
+        // limit uses the returned amount, exactly as acceptance checks it.
+        std::string fee_error;
+        if (!FilterClientFeeEligibleOffers(wallet, now, candidates, fee_error, error)) {
+            throw ApplicationError(ErrorKind::WALLET, error);
         }
         const auto selected = std::find_if(
             candidates.begin(), candidates.end(),
@@ -312,7 +319,8 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
         if (selected == candidates.end()) {
             throw ApplicationError(
                 ErrorKind::WALLET,
-                "PAYMASTER_NO_ELIGIBLE_RECOVERY_PROVIDER");
+                candidates.empty() && !fee_error.empty()
+                    ? fee_error : "PAYMASTER_NO_ELIGIBLE_RECOVERY_PROVIDER");
         }
 
         do {

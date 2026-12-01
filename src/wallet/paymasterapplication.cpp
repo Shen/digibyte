@@ -357,6 +357,31 @@ DigiDollar::Paymaster::DDCents EffectiveClientServiceFeeCap(
                             policy.maximum_service_fee_per_transaction.value)};
 }
 
+bool FilterClientFeeEligibleOffers(
+    CWallet& wallet, int64_t now,
+    std::vector<DigiDollar::Paymaster::OfferCandidate>& candidates,
+    std::string& refusal_error, std::string& error)
+{
+    using namespace DigiDollar::Paymaster;
+    refusal_error.clear();
+    ClientFeeBudgetSnapshot safety;
+    if (!CaptureClientFeeBudget(wallet, now, safety, error)) return false;
+    if (!safety.have_policy || !safety.have_ledger) {
+        error = "PAYMASTER_CLIENT_SAFETY_POLICY_REQUIRED";
+        return false;
+    }
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+        [&](const OfferCandidate& candidate) {
+            std::string candidate_error;
+            if (CheckClientServiceFee(safety.policy, candidate.payment, candidate.service_fee, candidate_error) &&
+                CheckNewClientFeeBudget(safety.budget, candidate.service_fee, candidate_error)) return false;
+            refusal_error = candidate_error;
+            return true;
+        }), candidates.end());
+    error.clear();
+    return true;
+}
+
 bool CheckPaymasterPrivacyReadiness(DigiDollar::Paymaster::PrivacyProfile privacy,
                                     WalletContext& context, std::string& error)
 {

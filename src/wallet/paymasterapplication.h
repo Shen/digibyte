@@ -17,6 +17,10 @@
 #include <vector>
 #include <variant>
 
+namespace DigiDollar::Paymaster {
+struct OfferCandidate;
+} // namespace DigiDollar::Paymaster
+
 namespace wallet {
 class CWallet;
 class WalletBatch;
@@ -210,6 +214,16 @@ DigiDollar::Paymaster::DDCents EffectiveClientServiceFeeCap(
     CWallet& wallet,
     DigiDollar::Paymaster::DDCents requested,
     std::string& error);
+/** Remove offers that the wallet's current fee policy (absolute and
+ * percentage limit of the amount actually received) or rolling fee budget
+ * would refuse at acceptance. Payment and recovery selection share this
+ * predicate so no provider is contacted for an offer the wallet cannot
+ * accept. False with error when the policy or ledger cannot be read;
+ * refusal_error keeps the last refusal when offers were removed. */
+bool FilterClientFeeEligibleOffers(
+    CWallet& wallet, int64_t now,
+    std::vector<DigiDollar::Paymaster::OfferCandidate>& candidates,
+    std::string& refusal_error, std::string& error);
 bool CheckPaymasterPrivacyReadiness(
     DigiDollar::Paymaster::PrivacyProfile privacy,
     WalletContext& context,
