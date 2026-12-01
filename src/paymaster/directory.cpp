@@ -220,7 +220,11 @@ bool Directory::AddValidated(Announcement announcement, int64_t now)
     if (m_announcements.size() > MAX_DIRECTORY_ENTRIES) {
         const auto oldest = std::min_element(m_announcements.begin(), m_announcements.end(),
             [](const auto& a, const auto& b) { return a.second.expires_at < b.second.expires_at; });
+        // A full directory can evict the entry just inserted. Report that as
+        // not stored so callers neither relay nor treat it as accepted.
+        const bool evicted_new{oldest->first == id};
         m_announcements.erase(oldest);
+        if (evicted_new) return false;
     }
     return true;
 }
