@@ -39,6 +39,9 @@ TxSize CalculateMaximumSignedTxSize(const CTransaction& tx, const CWallet* walle
  */
 struct CoinsResult {
     std::map<OutputType, std::vector<COutput>> coins;
+    /** Set when protected Paymaster reserves could not be read. The result is
+     * then deliberately empty: availability is unknown, not zero. */
+    bool paymaster_safety_unavailable{false};
 
     /** Concatenate and return all COutputs as one vector */
     std::vector<COutput> All() const;

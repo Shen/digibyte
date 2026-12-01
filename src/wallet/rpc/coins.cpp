@@ -665,7 +665,12 @@ RPCHelpMan listunspent()
         cctl.m_max_depth = nMaxDepth;
         cctl.m_include_unsafe_inputs = include_unsafe;
         LOCK(pwallet->cs_wallet);
-        vecOutputs = AvailableCoinsListUnspent(*pwallet, &cctl, filter_coins).All();
+        const CoinsResult available = AvailableCoinsListUnspent(*pwallet, &cctl, filter_coins);
+        if (available.paymaster_safety_unavailable) {
+            // Unknown availability must not be reported as an empty wallet.
+            throw JSONRPCError(RPC_WALLET_ERROR, "Coin availability is unknown: protected Paymaster reserve records are unreadable");
+        }
+        vecOutputs = available.All();
     }
 
     LOCK(pwallet->cs_wallet);

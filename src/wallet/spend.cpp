@@ -366,8 +366,9 @@ CoinsResult AvailableCoins(const CWallet& wallet, const CCoinControl* coinContro
     if (paymaster_pool_status != DatabaseReadStatus::FOUND &&
         paymaster_pool_status != DatabaseReadStatus::NOT_FOUND) {
         // An unreadable safety record cannot safely be interpreted as an empty
-        // pool. Return no automatically selectable coins; explicit recovery of
-        // the Paymaster data remains an operator action.
+        // pool. Return no automatically selectable coins and mark the result
+        // unknown; explicit recovery of the Paymaster data remains an operator action.
+        result.paymaster_safety_unavailable = true;
         return result;
     }
 
@@ -1197,6 +1198,9 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     CoinsResult available_coins;
     if (coin_control.m_allow_other_inputs) {
         available_coins = AvailableCoins(wallet, &coin_control, coin_selection_params.m_effective_feerate);
+        if (available_coins.paymaster_safety_unavailable) {
+            return util::Error{_("Coin availability is unknown: protected Paymaster reserve records are unreadable. Repair or restore the wallet's Paymaster data before sending.")};
+        }
     }
 
     // Choose coins to use
