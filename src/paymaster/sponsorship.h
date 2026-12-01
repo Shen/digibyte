@@ -49,8 +49,11 @@ struct RestrictedServiceDescriptor {
                   obj.policy_hash, obj.sponsor_authorization_key,
                   LIMITED_STRING(obj.sponsor_display_name, MAX_PAYMASTER_DISPLAY_NAME_BYTES), obj.authorization_scheme,
                   obj.expires_at, obj.admission_sequence,
-                  obj.min_confirmations, obj.minimum_liquidity_proof,
-                  obj.provider_identity_signature);
+                  obj.min_confirmations,
+                  // Same wire bytes; counts are rejected before element
+                  // allocation like the public announcement proofs.
+                  Using<BoundedVectorFormatter<REQUIRED_ADMISSION_SLOTS>>(obj.minimum_liquidity_proof),
+                  Using<BoundedVectorFormatter<64>>(obj.provider_identity_signature));
     }
 };
 
@@ -74,7 +77,7 @@ struct SponsorshipCapability {
         READWRITE(obj.version, obj.genesis_hash, obj.provider_id, obj.offer_id,
                   obj.policy_hash, obj.recipient_script, obj.amount,
                   obj.payment_request_nonce, obj.expires_at,
-                  obj.sponsor_signature);
+                  Using<BoundedVectorFormatter<64>>(obj.sponsor_signature));
     }
 };
 
