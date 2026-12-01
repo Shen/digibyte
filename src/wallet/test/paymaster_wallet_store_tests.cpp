@@ -10506,4 +10506,84 @@ BOOST_AUTO_TEST_CASE(client_history_phantom_cleanup_is_exact_and_retryable)
     BOOST_CHECK(reopened.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_AUTHORIZATION));
 }
 
+BOOST_AUTO_TEST_CASE(expired_client_quote_keeps_a_resumable_order_within_its_window)
+{
+    // Quote expiry ends only the attempt while the order may still try
+    // another provider. The bounded order window then fails it and frees its
+    // inputs; an order without attempts left fails at once, as before.
+    for (const uint8_t maximum_attempts : {uint8_t{3}, uint8_t{1}}) {
+        BOOST_TEST_CONTEXT("maximum attempts " << int{maximum_attempts}) {
+            const int64_t now{GetTime()};
+            const std::string request_id{maximum_attempts == 3
+                ? "550e8400-e29b-41d4-a716-446655449301" : "550e8400-e29b-41d4-a716-446655449302"};
+            const COutPoint input{GetRandHash(), 0};
+            PaymentSession session;
+            session.request_id = request_id;
+            session.session_id = GetRandHash();
+            session.canonical_request_hash = GetRandHash();
+            session.state = SessionState::INPUTS_RESERVED;
+            session.user_inputs = {input};
+            session.created_at = now - 100;
+            session.updated_at = now - 100;
+            ProviderAttempt attempt;
+            attempt.attempt_id = GetRandHash();
+            attempt.session_id = session.session_id;
+            attempt.state = AttemptState::QUOTED;
+            attempt.commit_key = GetRandHash();
+            attempt.quote_expires_at = now - 1;
+            attempt.created_at = now - 90;
+            attempt.updated_at = now - 90;
+            session.attempt_ids = {attempt.attempt_id};
+            InputReservation reservation;
+            reservation.outpoint = input;
+            reservation.request_id = request_id;
+            reservation.session_id = session.session_id;
+            ClientPaymentOrder order;
+            order.request_id = request_id;
+            order.session_id = session.session_id;
+            order.genesis_hash = Params().GenesisBlock().GetHash();
+            order.canonical_request_hash = session.canonical_request_hash;
+            order.maximum_attempts = maximum_attempts;
+            {
+                LOCK(m_wallet.cs_wallet);
+                WalletBatch batch{m_wallet.GetDatabase()};
+                BOOST_REQUIRE(batch.WritePaymasterAttempt(attempt));
+                BOOST_REQUIRE(batch.WritePaymasterSession(session));
+                BOOST_REQUIRE(batch.WritePaymasterReservation(reservation));
+                BOOST_REQUIRE(batch.WritePaymasterLockedUTXO(input));
+                BOOST_REQUIRE(batch.WritePaymasterClientOrder(order));
+                m_wallet.LockPaymasterCoin(input);
+            }
+            PaymasterStore store{m_wallet};
+            size_t expired{0};
+            std::string error;
+            BOOST_REQUIRE_MESSAGE(store.ExpireProviderQuotes(now, expired, error), error);
+            BOOST_CHECK_EQUAL(expired, 1U);
+            ProviderAttempt closed;
+            BOOST_REQUIRE(store.GetAttempt(attempt.attempt_id, closed));
+            BOOST_CHECK(closed.state == AttemptState::QUOTE_EXPIRED);
+            PaymentSession after;
+            BOOST_REQUIRE(store.GetSessionByRequestId(request_id, after));
+            if (maximum_attempts == 1) {
+                BOOST_CHECK(after.state == SessionState::FAILED);
+                BOOST_CHECK(!IsPaymasterInputReserved(m_wallet, input));
+            } else {
+                // Resumable: only an explicit resume or fallback continues.
+                BOOST_CHECK(after.state == SessionState::INPUTS_RESERVED);
+                BOOST_CHECK(IsPaymasterInputReserved(m_wallet, input));
+                BOOST_REQUIRE_MESSAGE(store.ExpireProviderQuotes(now + 1, expired, error), error);
+                BOOST_REQUIRE(store.GetSessionByRequestId(request_id, after));
+                BOOST_CHECK(after.state == SessionState::INPUTS_RESERVED);
+                // The order window ends 24 hours after creation.
+                BOOST_REQUIRE_MESSAGE(store.ExpireProviderQuotes(
+                    session.created_at + DEFAULT_RETRY_SECONDS, expired, error), error);
+                BOOST_CHECK_EQUAL(expired, 1U);
+                BOOST_REQUIRE(store.GetSessionByRequestId(request_id, after));
+                BOOST_CHECK(after.state == SessionState::FAILED);
+                BOOST_CHECK(!IsPaymasterInputReserved(m_wallet, input));
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

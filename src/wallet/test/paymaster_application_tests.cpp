@@ -52,6 +52,22 @@ using namespace paymaster_rpc::internal;
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_application_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(conflicting_capacity_continuations_are_permanent_rejections)
+{
+    // A continuation from another netgroup, or one whose admission already
+    // backs another quote, can never succeed and must not be retained.
+    for (const char* code : {"PAYMASTER_CAPACITY_ADMISSION_NETGROUP_CONFLICT",
+                             "PAYMASTER_CAPACITY_ADMISSION_PROMOTED",
+                             "PAYMASTER_CAPACITY_ADMISSION_CONFLICT",
+                             "PAYMASTER_CAPACITY_ADMISSION_EXPIRED",
+                             "PAYMASTER_CAPACITY_ADMISSION_MISSING"}) {
+        BOOST_CHECK_MESSAGE(IsPermanentCapacityContinuationError(code), code);
+    }
+    // Local capacity pressure stays a retryable condition.
+    BOOST_CHECK(!IsPermanentCapacityContinuationError("PAYMASTER_CAPACITY_ADMISSION_LEDGER_FULL"));
+    BOOST_CHECK(!IsPermanentCapacityContinuationError("PAYMASTER_SAFETY_LIMIT_EXHAUSTED"));
+}
+
 BOOST_FIXTURE_TEST_CASE(recovery_and_payment_offers_share_client_fee_eligibility, WalletTestingSetup)
 {
     const int64_t now = GetTime();
