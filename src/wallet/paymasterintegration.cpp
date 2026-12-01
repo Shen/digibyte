@@ -143,13 +143,18 @@ void RunPeriodicPaymasterMaintenance(WalletContext& context, int64_t now)
         RunPaymasterBackgroundWork(context, *wallet, [&] {
             std::string error;
             size_t recovered_maintenance{0};
-            const bool maintenance_ok = ReconcilePaymasterProviderMaintenance(*wallet, recovered_maintenance, error);
+            const bool maintenance_ok = ReconcileProviderMaintenance(*wallet, recovered_maintenance, error);
             std::string first_error = error;
             const bool sessions_ok = ReconcilePaymasterSessionsAtTip(*wallet, now, error);
             if (first_error.empty() && !sessions_ok) first_error = error;
             if (!maintenance_ok || !sessions_ok) throw ApplicationError(ErrorKind::WALLET, first_error);
-            if (!inbox_ok) return; // No new setup work after a failed evidence scan.
-            RunPaymasterPoolPreparation(context, *wallet);
+            // Finance totals are derived reports. Report a failure, but do not
+            // let it stall setup continuation, which has its own guards.
+            size_t finance_changes{0};
+            std::string finance_error;
+            const bool finance_ok = ReconcileProviderFinances(*wallet, finance_changes, finance_error);
+            if (inbox_ok) RunPaymasterPoolPreparation(context, *wallet); // No new setup work after a failed evidence scan.
+            if (!finance_ok) throw ApplicationError(ErrorKind::WALLET, finance_error);
         });
     }
     // The manager is shared by all wallets. Expired signed artifacts can be

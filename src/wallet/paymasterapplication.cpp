@@ -2129,9 +2129,17 @@ bool CommitMaintenanceExecution(CWallet& wallet, const PaymasterMaintenanceExecu
             return false;
         }
     }
+    if (!checkpoint.Complete(error)) return false;
+    // Finance totals are derived reporting data. A failure to update them must
+    // not keep the committed execution fenced and thereby block every provider
+    // signature and setup step; periodic maintenance retries reconciliation.
     size_t changes{0};
-    if (!ReconcileProviderFinances(wallet, changes, error)) return false;
-    return checkpoint.Complete(error);
+    std::string finance_error;
+    if (!ReconcileProviderFinances(wallet, changes, finance_error)) {
+        wallet.WalletLogPrintf("Paymaster finance reconciliation deferred after maintenance commit: %s\n",
+                               finance_error);
+    }
+    return true;
 }
 } // namespace
 
