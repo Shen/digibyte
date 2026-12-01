@@ -195,6 +195,16 @@ class PaymasterOperatorTest(DigiByteTestFramework):
         assert_equal(wallet.getpaymasteroperatorinfo()["provider"]["start_requested"], False)
         assert_equal(wallet.getpaymasteroperatorinfo()["provider"]["autostart"], False)
         wallet.setpaymasterruntimesettings({"autostart": True})
+        self.log.info("A bare stop holds against saved autostart until a wallet reload")
+        assert wallet.getpaymasterinfo()["service_state"] != "stopped"
+        assert_equal(wallet.stoppaymaster()["running"], False)
+        self.check_lifecycle(wallet, "stopped")
+        time.sleep(3)  # Several one-second provider service ticks.
+        self.check_lifecycle(wallet, "stopped")
+        assert_equal(wallet.getpaymasteroperatorinfo()["provider"]["autostart"], True)
+        node.unloadwallet("operator")
+        node.loadwallet("operator")
+        assert wallet.getpaymasterinfo()["service_state"] != "stopped"
         assert_raises_rpc_error(-8, "requires persistent", wallet.stoppaymaster, {"pause_setup": True})
         assert_equal(wallet.stoppaymaster({"persistent": True, "pause_setup": True})["running"], False)
         before = wallet.getpaymasteroperatorinfo()
