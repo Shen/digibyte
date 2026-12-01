@@ -396,8 +396,9 @@ SQLiteBatch::SQLiteBatch(SQLiteDatabase& database)
 
 void SQLiteBatch::Close()
 {
-    // If m_db is in a transaction (i.e. not in autocommit mode), then abort the transaction in progress
-    if (m_database.m_db && sqlite3_get_autocommit(m_database.m_db) == 0) {
+    // Abort only a transaction this batch began. The connection is shared, so a
+    // temporary batch must not roll back another batch's open transaction.
+    if (m_txn) {
         if (TxnAbort()) {
             LogPrintf("SQLiteBatch: Batch closed unexpectedly without the transaction being explicitly committed or aborted\n");
         } else {
@@ -466,6 +467,7 @@ bool SQLiteBatch::WriteKey(DataStream&& key, DataStream&& value, bool overwrite)
 
     // Bind: leftmost parameter in statement is index 1
     // Insert index 1 is key, 2 is value
+    if (TxnLost()) return false;
     if (!BindBlobToStatement(stmt, 1, key, "key")) return false;
     if (!BindBlobToStatement(stmt, 2, value, "value")) return false;
 
@@ -483,6 +485,7 @@ bool SQLiteBatch::ExecStatement(sqlite3_stmt* stmt, Span<const std::byte> blob)
 {
     if (!m_database.m_db) return false;
     assert(stmt);
+    if (TxnLost()) return false;
 
     // Bind: leftmost parameter in statement is index 1
     if (!BindBlobToStatement(stmt, 1, blob, "key")) return false;
@@ -618,33 +621,54 @@ std::unique_ptr<DatabaseCursor> SQLiteBatch::GetNewRangeCursor(
     return cursor;
 }
 
+bool SQLiteBatch::TxnLost() const
+{
+    // SQLite can end a transaction itself after some errors. The owner must not
+    // continue in autocommit mode and persist a partial transition.
+    return m_txn && m_database.m_db && sqlite3_get_autocommit(m_database.m_db) != 0;
+}
+
 bool SQLiteBatch::TxnBegin()
 {
-    if (!m_database.m_db || sqlite3_get_autocommit(m_database.m_db) == 0) return false;
+    if (!m_database.m_db || m_txn || sqlite3_get_autocommit(m_database.m_db) == 0) return false;
     int res = sqlite3_exec(m_database.m_db, "BEGIN TRANSACTION", nullptr, nullptr, nullptr);
     if (res != SQLITE_OK) {
         LogPrintf("SQLiteBatch: Failed to begin the transaction\n");
+    } else {
+        m_txn = true;
     }
     return res == SQLITE_OK;
 }
 
 bool SQLiteBatch::TxnCommit()
 {
-    if (!m_database.m_db || sqlite3_get_autocommit(m_database.m_db) != 0) return false;
+    if (!m_database.m_db || !m_txn) return false;
+    if (TxnLost()) {
+        m_txn = false;
+        LogPrintf("SQLiteBatch: Transaction ended before commit\n");
+        return false;
+    }
     int res = sqlite3_exec(m_database.m_db, "COMMIT TRANSACTION", nullptr, nullptr, nullptr);
     if (res != SQLITE_OK) {
         LogPrintf("SQLiteBatch: Failed to commit the transaction\n");
     }
+    // A failed COMMIT can leave the transaction active for a later abort.
+    m_txn = sqlite3_get_autocommit(m_database.m_db) == 0;
     return res == SQLITE_OK;
 }
 
 bool SQLiteBatch::TxnAbort()
 {
-    if (!m_database.m_db || sqlite3_get_autocommit(m_database.m_db) != 0) return false;
+    if (!m_database.m_db || !m_txn) return false;
+    if (TxnLost()) {
+        m_txn = false;
+        return true;
+    }
     int res = sqlite3_exec(m_database.m_db, "ROLLBACK TRANSACTION", nullptr, nullptr, nullptr);
     if (res != SQLITE_OK) {
         LogPrintf("SQLiteBatch: Failed to abort the transaction\n");
     }
+    m_txn = sqlite3_get_autocommit(m_database.m_db) == 0;
     return res == SQLITE_OK;
 }
 

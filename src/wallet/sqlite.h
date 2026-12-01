@@ -49,8 +49,14 @@ private:
     sqlite3_stmt* m_delete_stmt{nullptr};
     sqlite3_stmt* m_delete_prefix_stmt{nullptr};
 
+    /** Whether this batch began the connection's current transaction. All
+     * batches share one connection; only the owner may commit, abort or roll
+     * back on Close(), and it never writes outside a transaction it lost. */
+    bool m_txn{false};
+
     void SetupSQLStatements();
     bool ExecStatement(sqlite3_stmt* stmt, Span<const std::byte> blob);
+    bool TxnLost() const;
 
     DatabaseReadStatus ReadKey(DataStream&& key, DataStream& value) override;
     bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override;

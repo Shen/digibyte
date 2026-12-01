@@ -234,5 +234,43 @@ BOOST_AUTO_TEST_CASE(db_cursor_explicit_range_test)
     }
 }
 
+#ifdef USE_SQLITE
+// All SQLite batches share one connection. A batch that did not begin the
+// transaction must not commit it, abort it or roll it back when destroyed;
+// otherwise the owner's later writes would escape into autocommit mode.
+BOOST_AUTO_TEST_CASE(sqlite_foreign_batch_cannot_end_transaction)
+{
+    DatabaseOptions options;
+    DatabaseStatus status;
+    bilingual_str error;
+    auto database = MakeSQLiteDatabase(m_path_root / "sqlite_txn_owner", options, status, error);
+    BOOST_REQUIRE(database);
+    auto owner = database->MakeBatch();
+    auto reader = database->MakeBatch();
+    std::string value;
+
+    BOOST_REQUIRE(owner->TxnBegin());
+    BOOST_CHECK(owner->Write(std::string{"first"}, std::string{"1"}));
+    {
+        auto foreign = database->MakeBatch();
+        BOOST_CHECK(!foreign->TxnBegin());
+        BOOST_CHECK(!foreign->TxnCommit());
+        BOOST_CHECK(!foreign->TxnAbort());
+    } // Destroying the foreign batch must leave the owner's transaction open.
+    BOOST_CHECK(owner->Write(std::string{"second"}, std::string{"2"}));
+    BOOST_CHECK(owner->TxnAbort());
+    BOOST_CHECK(!reader->Read(std::string{"first"}, value));
+    BOOST_CHECK(!reader->Read(std::string{"second"}, value));
+
+    BOOST_REQUIRE(owner->TxnBegin());
+    BOOST_CHECK(owner->Write(std::string{"third"}, std::string{"3"}));
+    { auto foreign = database->MakeBatch(); }
+    BOOST_CHECK(owner->TxnCommit());
+    BOOST_CHECK(!owner->TxnCommit());
+    BOOST_CHECK(reader->Read(std::string{"third"}, value));
+    BOOST_CHECK_EQUAL(value, "3");
+}
+#endif
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

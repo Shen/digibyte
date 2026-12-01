@@ -75,16 +75,16 @@
       "regressions": "Range lower/upper boundaries, empty/inverted ranges, prefix regression on BDB, SQLite and mock; clean rebuild required after interface addition."
     },
     "src/wallet/sqlite.h": {
-      "purpose": "Expose the existing ordered backend range cursor for bounded finance pagination; preserve prefix and full-cursor behavior.",
-      "reused_api": "SQLite range query / Berkeley DB_SET_RANGE and existing DatabaseCursor; no new storage engine.",
-      "ordinary_callers": "Existing prefix/full cursor callers retain their default semantics.",
-      "regressions": "Range lower/upper boundaries, empty/inverted ranges, prefix regression on BDB, SQLite and mock; clean rebuild required after interface addition."
+      "purpose": "Expose the existing ordered backend range cursor for bounded finance pagination; preserve prefix and full-cursor behavior. Review WP1: bind SQLite transaction ownership to the batch that began it. All batches share one connection; Close() of an unrelated temporary batch (for example chainStateFlushed's WriteBestBlock batch, which runs without cs_wallet) previously rolled back another batch's open Paymaster transition, after which its remaining writes autocommitted.",
+      "reused_api": "SQLite range query / Berkeley DB_SET_RANGE and existing DatabaseCursor; no new storage engine. Existing SQLiteBatch TxnBegin/TxnCommit/TxnAbort/Close and sqlite3_get_autocommit; one private owner flag, the approach of Bitcoin Core v27 #29112 without its write semaphore.",
+      "ordinary_callers": "Existing prefix/full cursor callers retain their default semantics. Every SQLite wallet batch. Owners keep identical commit/abort semantics; a non-owner can no longer end another batch's transaction, and an owner refuses writes after SQLite ended its transaction. Foreign writes during an open transaction still join it (pre-existing shared-connection behavior).",
+      "regressions": "Range lower/upper boundaries, empty/inverted ranges, prefix regression on BDB, SQLite and mock; clean rebuild required after interface addition. db_tests/sqlite_foreign_batch_cannot_end_transaction plus existing db, wallet load and Paymaster store suites; recompile SQLiteBatch consumers (private member added)."
     },
     "src/wallet/sqlite.cpp": {
-      "purpose": "Expose the existing ordered backend range cursor for bounded finance pagination; preserve prefix and full-cursor behavior.",
-      "reused_api": "SQLite range query / Berkeley DB_SET_RANGE and existing DatabaseCursor; no new storage engine.",
-      "ordinary_callers": "Existing prefix/full cursor callers retain their default semantics.",
-      "regressions": "Range lower/upper boundaries, empty/inverted ranges, prefix regression on BDB, SQLite and mock; clean rebuild required after interface addition."
+      "purpose": "Expose the existing ordered backend range cursor for bounded finance pagination; preserve prefix and full-cursor behavior. Review WP1: only the owning batch commits, aborts or rolls back on Close(); refuse writes after a lost transaction instead of autocommitting a partial transition.",
+      "reused_api": "SQLite range query / Berkeley DB_SET_RANGE and existing DatabaseCursor; no new storage engine. Existing SQLiteBatch transaction methods and statement execution; no schema or format change.",
+      "ordinary_callers": "Existing prefix/full cursor callers retain their default semantics. All ordinary DGB/DD SQLite writes and transactions; BDB and mock databases are unchanged.",
+      "regressions": "Range lower/upper boundaries, empty/inverted ranges, prefix regression on BDB, SQLite and mock; clean rebuild required after interface addition. db_tests/sqlite_foreign_batch_cannot_end_transaction, existing db_tests and wallet/Paymaster database suites."
     },
     "src/wallet/bdb.h": {
       "purpose": "Expose the existing ordered backend range cursor for bounded finance pagination; preserve prefix and full-cursor behavior.",
@@ -105,10 +105,10 @@
       "regressions": "Range and existing prefix-cursor tests across all wallet backends."
     },
     "src/wallet/test/db_tests.cpp": {
-      "purpose": "Exercise the range cursor with the same mock/backend fixtures as existing prefix tests.",
-      "reused_api": "MockableCursor, MockableDatabase and db_tests backend factory.",
-      "ordinary_callers": "Existing wallet tests keep the original prefix cursor and transaction behavior.",
-      "regressions": "Range and existing prefix-cursor tests across all wallet backends."
+      "purpose": "Exercise the range cursor with the same mock/backend fixtures as existing prefix tests. Review WP1: reproduce a foreign batch ending the owner's transaction on the shared SQLite connection.",
+      "reused_api": "MockableCursor, MockableDatabase and db_tests backend factory. Existing db_tests fixture and MakeSQLiteDatabase.",
+      "ordinary_callers": "Existing wallet tests keep the original prefix cursor and transaction behavior. Test only.",
+      "regressions": "Range and existing prefix-cursor tests across all wallet backends. New SQLite-only case alongside the existing cursor tests."
     },
     "src/wallet/walletdb.h": {
       "purpose": "Declare existing bounded finance/capacity/lock adapters and the explicitly shared PaymasterWalletTransactionEnd hook used by WalletBatch destruction. Finance repair needs an event-source reader independent of derived totals and a decoded cursor for bounded report integrity checks. D: expose an announcement-sequence read that distinguishes absence from corrupt/invalid data. Review follow-up C: declare independently versioned local client replay-order codecs so Qt can resume the exact original order after reload. Review follow-up D: separate terminal provider recovery evidence from bounded active admission/maintenance scans after the existing reorg safety depth. R1: declare the independent setup-authorization codec and key so terminal maintenance pruning cannot revoke the generation fence or revive canceled finite plans. Bound capacity-response cleanup by scanned row count and bytes, independently of active or pruned normal/recovery owners. Review AP1-6: expose status-bearing immutable native maintenance persistence and bounded session pages through the existing wallet database adapter. The journal protects exact signed work across native commit/accounting gaps; client order v2 retains provider/offer constraints. AP5 requires bounded active recovery, capacity snapshot and provider commit pages for routine background work. Review 17db53 AP1: retain terminal pool dispositions independently of bounded inventory, using status-bearing history reads for reconstruction and reorg protection. Review 47ecc AP5: declare commit-aware historical candidates with fresh disposition checks for unspent sources. AP2: declare the DD-specific owner update beside the existing ordinary and Paymaster lock methods. Review 3b9e AP2: capture complete touched rows of checkpointed compound WalletBatch transactions before external checkpoint advancement. Review 69 AP1 declares bounded conflict-closure reads/writes for mature signed-work settlement through the existing WalletBatch checkpoint transaction.",
