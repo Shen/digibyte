@@ -222,9 +222,12 @@ class PaymasterProviderBackupTest(DigiByteTestFramework):
                         api.submitpaymasterdigidollar(payment["psbt"])
                     except JSONRPCException as error:
                         assert_equal(error.error.get("code"), -4)
+                        # A restored provider is not running; that gate also
+                        # refuses any new provider signature.
                         assert error.error.get("message") in (
                             "No persistent Paymaster template matches this PSBT",
-                            "PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED"), error.error
+                            "PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED",
+                            "PAYMASTER_PROVIDER_NOT_RUNNING"), error.error
                     else:
                         raise AssertionError("Lost template replay unexpectedly signed or committed a payment")
         assert_equal(set(self.nodes[0].getrawmempool()), mempool_before)

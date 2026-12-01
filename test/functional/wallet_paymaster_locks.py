@@ -104,6 +104,11 @@ class PaymasterLocksTest(DigiByteTestFramework):
         self.nodes[0].unloadwallet(harness.provider_wallet_name)
         self.nodes[0].loadwallet(harness.provider_wallet_name)
         assert carrier in provider.listlockunspent()
+        # The reloaded provider is stopped: the direct RPC must not create a
+        # new provider signature until an explicit start.
+        assert_raises_rpc_error(-4, "PAYMASTER_PROVIDER_NOT_RUNNING",
+                                provider.submitpaymasterdigidollar, authorized["psbt"])
+        provider.startpaymaster()
         assert_raises_rpc_error(-4, "PAYMASTER_PROVIDER_INPUT_LOCKED",
                                 provider.submitpaymasterdigidollar, authorized["psbt"])
         reserved = [entry for entry in provider.getpaymasterpoolinfo()["pool"]
