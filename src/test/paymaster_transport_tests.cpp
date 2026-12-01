@@ -1021,4 +1021,22 @@ BOOST_FIXTURE_TEST_CASE(channel_sender_checks_authentication_for_internal_caller
     }
 }
 
+BOOST_AUTO_TEST_CASE(operator_stop_hold_is_wallet_scoped_and_explicitly_released)
+{
+    // A bare operator stop suppresses saved autostart for one wallet load
+    // until an explicit start or reload releases it.
+    Manager manager{true};
+    BOOST_CHECK(!manager.IsProviderStopHeld("provider"));
+    manager.HoldProviderStopped("provider");
+    BOOST_CHECK(manager.IsProviderStopHeld("provider"));
+    BOOST_CHECK(!manager.IsProviderStopHeld("other"));
+    manager.StopProvider("provider");
+    BOOST_CHECK(manager.IsProviderStopHeld("provider"));
+    manager.ReleaseProviderStopHold("provider");
+    BOOST_CHECK(!manager.IsProviderStopHeld("provider"));
+    manager.HoldProviderStopped("provider");
+    manager.SetEnabled(false);
+    BOOST_CHECK(!manager.IsProviderStopHeld("provider"));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -277,7 +277,8 @@ parameter array; it is a **state-changing** operation, not a status check:
 Execute it on the selected wallet endpoint using your authenticated RPC client.
 It disables saved autostart/provider configuration and new setup signatures,
 then stops service. It does not revoke existing signatures or release protected
-funds. A bare `stoppaymaster` can be undone later by saved autostart. Complete
+funds. A bare `stoppaymaster` holds until an explicit start, a wallet reload or
+a node restart; only then can saved autostart start the provider again. Complete
 node shutdown is a separate operation; stopping a provider does not stop the node.
 
 The stop barrier also covers a concurrent direct `submitpaymasterdigidollar`

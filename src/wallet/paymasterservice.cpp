@@ -69,6 +69,12 @@ ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool
 {
     CWallet* const wallet = &target;
     const bool automatic_autostart = mode == ExecutionMode::AUTOMATIC;
+    // An explicit operator start ends a previous operator stop hold;
+    // automatic autostart never does.
+    if (!automatic_autostart && context.paymaster) context.paymaster->ReleaseProviderStopHold(wallet->GetName());
+    if (automatic_autostart && context.paymaster && context.paymaster->IsProviderStopHeld(wallet->GetName())) {
+        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_STOPPED_BY_OPERATOR");
+    }
     if (automatic_autostart) {
         if (!AutomaticProviderStateIsSynchronized(*wallet)) {
             throw ApplicationError(ErrorKind::WALLET,
@@ -280,6 +286,11 @@ ProviderStopResult StopPaymaster(WalletContext& context, CWallet& target, bool p
     }
     if (context.paymaster) {
         context.paymaster->StopProvider(wallet->GetName());
+        // A bare stop holds for this wallet load; saved autostart resumes
+        // only after an explicit start, a wallet reload or a node restart.
+        // A persistent stop already clears autostart, and the setup pause
+        // must leave the autostart chosen in setup effective.
+        if (!persistent) context.paymaster->HoldProviderStopped(wallet->GetName());
     }
     return {};
 }

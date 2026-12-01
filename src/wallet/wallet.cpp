@@ -196,7 +196,11 @@ bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet
     interfaces::Chain& chain = wallet->chain();
     std::string name = wallet->GetName();
 
-    if (context.paymaster) context.paymaster->StopProvider(name);
+    if (context.paymaster) {
+        context.paymaster->StopProvider(name);
+        // A reloaded wallet starts from its saved settings again.
+        context.paymaster->ReleaseProviderStopHold(name);
+    }
     if (auto* node = chain.context(); node && node->connman) {
         node->connman->CancelPaymasterWallet(wallet->m_paymaster_transport_owner.GetHex());
     }

@@ -2003,6 +2003,24 @@ void Manager::StopProvider(const std::string& wallet_name)
         ProviderServiceStatus{ProviderServiceState::STOPPED, {}};
 }
 
+void Manager::HoldProviderStopped(const std::string& wallet_name)
+{
+    LOCK(m_provider_mutex);
+    m_provider_stop_holds.insert(wallet_name);
+}
+
+void Manager::ReleaseProviderStopHold(const std::string& wallet_name)
+{
+    LOCK(m_provider_mutex);
+    m_provider_stop_holds.erase(wallet_name);
+}
+
+bool Manager::IsProviderStopHeld(const std::string& wallet_name) const
+{
+    LOCK(m_provider_mutex);
+    return m_provider_stop_holds.count(wallet_name) != 0;
+}
+
 bool Manager::IsProviderRunning(const std::string& wallet_name,
                                 const PaymasterId& provider_id) const
 {

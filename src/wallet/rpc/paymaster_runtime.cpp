@@ -118,7 +118,7 @@ RPCHelpMan stoppaymaster()
         "stoppaymaster",
         "Stop the ephemeral Paymaster provider runtime for this wallet. Durable recovery records are retained. "
         "A registered stop prevents new provider work while waiting up to five seconds for active work to finish. Timeout or failure removes this temporary priority; it does not confirm a stop or cancel signed work. "
-        "Without options a saved autostart setting may start it again later. Use {\"persistent\":true,\"pause_setup\":true} for the normal persistent pause: disable autostart and provider configuration under the provider work guard before stopping. Existing reservations and signed transactions remain recoverable and can still confirm.\n",
+        "Without options the stop holds until an explicit startpaymaster, a wallet reload or a node restart; saved autostart applies again only after that. Use {\"persistent\":true,\"pause_setup\":true} for the normal persistent pause: disable autostart and provider configuration under the provider work guard before stopping. Existing reservations and signed transactions remain recoverable and can still confirm.\n",
         {{"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Persistent pause options", {
                                                                                                    {"persistent", RPCArg::Type::BOOL, RPCArg::Default{false}, "Disable saved autostart before stopping"},
                                                                                                    {"pause_setup", RPCArg::Type::BOOL, RPCArg::Default{false}, "Also disable provider configuration and new pool preparation signatures; requires persistent"},

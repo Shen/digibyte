@@ -2838,7 +2838,10 @@ ProviderLifecycleStatus CaptureProviderLifecycleStatus(
         manager->GetProviderServiceStatus(wallet.GetName()), readiness.ready, synchronized);
     if (!result.running) {
         result.service = {};
-        if (readiness.settings.autostart || result.start_requested) {
+        // An operator stop suppresses saved autostart for this wallet load;
+        // an explicit start request in the same load is still honored.
+        const bool autostart{readiness.settings.autostart && !manager->IsProviderStopHeld(wallet.GetName())};
+        if (autostart || result.start_requested) {
             result.service.state = wallet.IsLocked() ? ProviderServiceState::WAITING_FOR_UNLOCK
                                                    : ProviderServiceState::WAITING_FOR_READINESS;
         }

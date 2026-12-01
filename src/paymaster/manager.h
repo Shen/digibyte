@@ -247,6 +247,7 @@ public:
             LOCK(m_provider_mutex);
             m_running_providers.clear();
             m_requested_provider_starts.clear();
+            m_provider_stop_holds.clear();
             m_provider_work.clear();
             m_provider_service_status.clear();
             // Outstanding stop guards retain their priority until destruction,
@@ -508,6 +509,11 @@ public:
     bool CompleteProviderStart(const std::string& wallet_name,
                                const PaymasterId& provider_id);
     void StopProvider(const std::string& wallet_name);
+    /** An operator stop holds for this wallet load: saved autostart must not
+     * restart the provider until an explicit start or a wallet reload. */
+    void HoldProviderStopped(const std::string& wallet_name);
+    void ReleaseProviderStopHold(const std::string& wallet_name);
+    bool IsProviderStopHeld(const std::string& wallet_name) const;
     /** One-shot intent for this wallet load; requires a work guard and never
      * changes persistent autostart or financial authority. */
     bool RequestProviderStart(const std::string& wallet_name, const PaymasterId& provider_id);
@@ -628,6 +634,7 @@ private:
     mutable Mutex m_provider_mutex;
     std::map<std::string, PaymasterId> m_running_providers GUARDED_BY(m_provider_mutex);
     std::map<std::string, PaymasterId> m_requested_provider_starts GUARDED_BY(m_provider_mutex);
+    std::set<std::string> m_provider_stop_holds GUARDED_BY(m_provider_mutex);
     /** Provider work ownership is bound to both wallet and identity. A caller
      * holding a wallet slot must not complete a start for another provider. */
     std::map<std::string, PaymasterId> m_provider_work GUARDED_BY(m_provider_mutex);
