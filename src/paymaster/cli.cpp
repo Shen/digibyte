@@ -652,6 +652,9 @@ public:
         if (choices.enabled) choices.autostart = OperatorSetting("Autostart whenever this wallet becomes ready? (recommended for 24/7)", *choices.autostart,
             "Start in this node session and after restarts when prerequisites are ready. An encrypted wallet still needs one manual password entry after every restart.",
             "Start the provider manually after each restart. A start requested below applies only to this node session.");
+        // Never save an unasked autostart: enabling later only to continue
+        // approved setup funding must not also start the service on restart.
+        else choices.autostart = false;
         const bool start_requested = choices.enabled && OperatorSetting("Start when this setup is ready?", !existing || provider.find_value("running").isTrue(),
             "Wait for usable funding and confirmed reserves, then start and verify local readiness.", "Save the configuration without a one-time start request. Saved autostart remains independently effective.");
         if (edit_offer) choices.policy = ProjectSetupProviderPolicy(choices.policy);
