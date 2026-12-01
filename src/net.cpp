@@ -1763,6 +1763,67 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
     const bool inbound_onion = onion || std::find(m_onion_binds.begin(), m_onion_binds.end(), addr_bind) != m_onion_binds.end();
     const std::optional<uint64_t> direct_group = inbound_onion ? std::nullopt : std::make_optional(CalculateKeyedNetGroup(addr));
     std::shared_ptr<DirectPermits::Permit> admission;
+    // Paymaster listener drops never log the client address.
+    const auto peer_label = [&] { return paymaster ? std::string{"Paymaster listener peer"} : addr.ToStringAddrPort(); };
+    int nInbound = 0;
+    const int nMaxInbound = m_direct_budget.ordinary_inbound;
+
+    AddWhitelistPermissionFlags(permission_flags, addr);
+    if (NetPermissions::HasFlag(permission_flags, NetPermissionFlags::Implicit)) {
+        NetPermissions::ClearFlag(permission_flags, NetPermissionFlags::Implicit);
+        if (gArgs.GetBoolArg("-whitelistforcerelay", DEFAULT_WHITELISTFORCERELAY)) NetPermissions::AddFlag(permission_flags, NetPermissionFlags::ForceRelay);
+        if (gArgs.GetBoolArg("-whitelistrelay", DEFAULT_WHITELISTRELAY)) NetPermissions::AddFlag(permission_flags, NetPermissionFlags::Relay);
+        NetPermissions::AddFlag(permission_flags, NetPermissionFlags::Mempool);
+        NetPermissions::AddFlag(permission_flags, NetPermissionFlags::NoBan);
+    }
+
+    {
+        LOCK(m_nodes_mutex);
+        for (const CNode* pnode : m_nodes) {
+            if (pnode->IsInboundConn() && !pnode->IsPaymasterDirectConn()) nInbound++;
+        }
+    }
+
+    if (!fNetworkActive) {
+        LogPrint(BCLog::NET, "connection from %s dropped: not accepting new connections\n", peer_label());
+        return;
+    }
+
+    if (!sock->IsSelectable()) {
+        LogPrintf("connection from %s dropped: non-selectable socket\n", peer_label());
+        return;
+    }
+
+    // According to the internet TCP_NODELAY is not carried into accepted sockets
+    // on all platforms.  Set it again here just to be sure.
+    const int on{1};
+    if (sock->SetSockOpt(IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == SOCKET_ERROR) {
+        LogPrint(BCLog::NET, "connection from %s: unable to set TCP_NODELAY, continuing anyway\n",
+                 peer_label());
+    }
+
+    // Don't accept connections from banned peers.
+    bool banned = m_banman && m_banman->IsBanned(addr);
+    if (!NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan) && banned)
+    {
+        LogPrint(BCLog::NET, "connection from %s dropped (banned)\n", peer_label());
+        return;
+    }
+
+    // Only accept connections from discouraged peers if our inbound slots aren't (almost) full.
+    // Ordinary inbound occupancy says nothing about the separate Direct budget,
+    // so a discouraged source (e.g. after a Direct conflict) is refused there.
+    bool discouraged = m_banman && m_banman->IsDiscouraged(addr);
+    if (!NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan) && discouraged &&
+        (paymaster || nInbound + 1 >= nMaxInbound))
+    {
+        LogPrint(BCLog::NET, "connection from %s dropped (discouraged)\n", peer_label());
+        return;
+    }
+
+    // Direct admission, permits and eviction come only after the ban, network
+    // and socket checks, so a refused source can neither consume the admission
+    // budget nor displace a waiting legitimate handshake.
     if (paymaster) {
         const int64_t now = DirectNow();
         if (!m_direct_listener_ready || !m_direct_admission.Admit(direct_group, now)) return;
@@ -1793,58 +1854,6 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
             }
         }
         if (!admission) return;
-    }
-    int nInbound = 0;
-    const int nMaxInbound = m_direct_budget.ordinary_inbound;
-
-    AddWhitelistPermissionFlags(permission_flags, addr);
-    if (NetPermissions::HasFlag(permission_flags, NetPermissionFlags::Implicit)) {
-        NetPermissions::ClearFlag(permission_flags, NetPermissionFlags::Implicit);
-        if (gArgs.GetBoolArg("-whitelistforcerelay", DEFAULT_WHITELISTFORCERELAY)) NetPermissions::AddFlag(permission_flags, NetPermissionFlags::ForceRelay);
-        if (gArgs.GetBoolArg("-whitelistrelay", DEFAULT_WHITELISTRELAY)) NetPermissions::AddFlag(permission_flags, NetPermissionFlags::Relay);
-        NetPermissions::AddFlag(permission_flags, NetPermissionFlags::Mempool);
-        NetPermissions::AddFlag(permission_flags, NetPermissionFlags::NoBan);
-    }
-
-    {
-        LOCK(m_nodes_mutex);
-        for (const CNode* pnode : m_nodes) {
-            if (pnode->IsInboundConn() && !pnode->IsPaymasterDirectConn()) nInbound++;
-        }
-    }
-
-    if (!fNetworkActive) {
-        LogPrint(BCLog::NET, "connection from %s dropped: not accepting new connections\n", addr.ToStringAddrPort());
-        return;
-    }
-
-    if (!sock->IsSelectable()) {
-        LogPrintf("connection from %s dropped: non-selectable socket\n", addr.ToStringAddrPort());
-        return;
-    }
-
-    // According to the internet TCP_NODELAY is not carried into accepted sockets
-    // on all platforms.  Set it again here just to be sure.
-    const int on{1};
-    if (sock->SetSockOpt(IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == SOCKET_ERROR) {
-        LogPrint(BCLog::NET, "connection from %s: unable to set TCP_NODELAY, continuing anyway\n",
-                 addr.ToStringAddrPort());
-    }
-
-    // Don't accept connections from banned peers.
-    bool banned = m_banman && m_banman->IsBanned(addr);
-    if (!NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan) && banned)
-    {
-        LogPrint(BCLog::NET, "connection from %s dropped (banned)\n", addr.ToStringAddrPort());
-        return;
-    }
-
-    // Only accept connections from discouraged peers if our inbound slots aren't (almost) full.
-    bool discouraged = m_banman && m_banman->IsDiscouraged(addr);
-    if (!NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan) && nInbound + 1 >= nMaxInbound && discouraged)
-    {
-        LogPrint(BCLog::NET, "connection from %s dropped (discouraged)\n", addr.ToStringAddrPort());
-        return;
     }
 
     if (!paymaster && nInbound >= nMaxInbound)
