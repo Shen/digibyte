@@ -313,6 +313,11 @@ signed retry; signing/status outcomes expose the current saved USER PSBT. Both
 artifact views use that same current binding and never import bytes from an
 older operation.
 
+Client quote expiry ends only that attempt. Tip reconciliation keeps the unsigned
+order and its input reservations while its saved attempt limit allows another
+provider and less than 24 hours have passed since creation; only an explicit
+resume or `fallback` contacts another provider. After that window, or with no
+attempts left, the order fails and releases its inputs.
 Client unsigned cancellation closes only work proven unsigned. Late responses
 cannot revive approval after closure. Signed or ambiguous client work remains
 protected and exposes only Core-permitted actions. Cancel-to-self is an on-chain

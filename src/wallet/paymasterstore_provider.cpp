@@ -1655,6 +1655,33 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
         return false;
     }
 
+    // Client quote expiry ends one attempt. The unsigned order stays resumable,
+    // with its inputs reserved, while it may still try another provider within
+    // its own attempt limit and order window; only an explicit resume does so.
+    const auto order_may_resume = [&](const PaymentSession& current) {
+        ClientPaymentOrder order;
+        return current.created_at > 0 && now < current.created_at + DEFAULT_RETRY_SECONDS &&
+               batch.ReadPaymasterClientOrderWithStatus(current.request_id, order) == DatabaseReadStatus::FOUND &&
+               current.attempt_ids.size() < order.maximum_attempts;
+    };
+    const auto erase_input_reservations = [&](const PaymentSession& expired) {
+        for (const COutPoint& outpoint : expired.user_inputs) {
+            InputReservation reservation;
+            if (!batch.ReadPaymasterReservation(outpoint, reservation) ||
+                reservation.session_id != expired.session_id ||
+                reservation.role != ReservationRole::USER_DD ||
+                reservation.authorization_may_exist ||
+                !batch.ErasePaymasterReservation(outpoint) ||
+                !batch.ErasePaymasterLockedUTXO(outpoint)) return false;
+        }
+        return true;
+    };
+    // Release only the reservation's lock reason after commit; manual or
+    // DigiDollar ownership must remain protected.
+    const auto unlock_inputs = [&](const PaymentSession& expired) {
+        for (const COutPoint& outpoint : expired.user_inputs) m_wallet.UnlockPaymasterCoin(outpoint);
+    };
+
     for (PaymentSession& session : sessions) {
         if (!session.provider_side) {
             if ((session.state != SessionState::INPUTS_RESERVED &&
@@ -1756,9 +1783,10 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                     }
                 }
 
+                const bool keep_reserved{other_live_attempt || order_may_resume(session)};
                 attempt.state = AttemptState::QUOTE_EXPIRED;
                 attempt.updated_at = std::max(attempt.updated_at, now);
-                session.state = other_live_attempt ? SessionState::INPUTS_RESERVED : SessionState::FAILED;
+                session.state = keep_reserved ? SessionState::INPUTS_RESERVED : SessionState::FAILED;
                 session.pending_phase = PendingPhase::NONE;
                 session.updated_at = std::max(session.updated_at, now);
                 if (!batch.TxnBegin()) {
@@ -1773,35 +1801,53 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                     return Abort(batch, error,
                                  "PAYMASTER_DATABASE_WRITE");
                 }
-                if (!other_live_attempt) {
-                    for (const COutPoint& outpoint : session.user_inputs) {
-                        InputReservation reservation;
-                        if (!batch.ReadPaymasterReservation(outpoint,
-                                                            reservation) ||
-                            reservation.session_id != session.session_id ||
-                            reservation.role != ReservationRole::USER_DD ||
-                            reservation.authorization_may_exist ||
-                            !batch.ErasePaymasterReservation(outpoint) ||
-                            !batch.ErasePaymasterLockedUTXO(outpoint)) {
-                            return Abort(
-                                batch, error,
-                                "PAYMASTER_RESERVATION_NOT_EXPIRABLE");
-                        }
-                    }
+                if (!keep_reserved && !erase_input_reservations(session)) {
+                    return Abort(batch, error,
+                                 "PAYMASTER_RESERVATION_NOT_EXPIRABLE");
                 }
                 if (!batch.TxnCommit()) {
                     error = "PAYMASTER_DATABASE_COMMIT";
                     return false;
                 }
-                // Release only the reservation's lock reason after commit;
-                // manual or DigiDollar ownership must remain protected.
-                if (!other_live_attempt) {
-                    for (const COutPoint& outpoint : session.user_inputs) {
-                        m_wallet.UnlockPaymasterCoin(outpoint);
-                    }
-                }
+                if (!keep_reserved) unlock_inputs(session);
                 ++expired_quotes;
                 break;
+            }
+            // The resumable window is bounded: an unsigned order without a
+            // live attempt ends at its deadline and releases its inputs.
+            if (session.state == SessionState::INPUTS_RESERVED && session.created_at > 0 &&
+                now >= session.created_at + DEFAULT_RETRY_SECONDS) {
+                bool live_attempt{false};
+                for (const uint256& attempt_id : session.attempt_ids) {
+                    ProviderAttempt attempt;
+                    if (!batch.ReadPaymasterAttempt(attempt_id, attempt) ||
+                        attempt.session_id != session.session_id) {
+                        error = "PAYMASTER_ATTEMPT_SESSION_CONFLICT";
+                        return false;
+                    }
+                    if (attempt.state == AttemptState::CANDIDATE ||
+                        (attempt.state == AttemptState::QUOTED && attempt.quote_expires_at > now)) {
+                        live_attempt = true;
+                        break;
+                    }
+                }
+                if (!live_attempt) {
+                    if (!RequireNoClientAuthorizationEvidence(batch, session, error)) return false;
+                    session.state = SessionState::FAILED;
+                    session.pending_phase = PendingPhase::NONE;
+                    session.updated_at = std::max(session.updated_at, now);
+                    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+                    if (!batch.WritePaymasterSession(session)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+                    if (!erase_input_reservations(session)) {
+                        return Abort(batch, error, "PAYMASTER_RESERVATION_NOT_EXPIRABLE");
+                    }
+                    if (!batch.TxnCommit()) {
+                        error = "PAYMASTER_DATABASE_COMMIT";
+                        return false;
+                    }
+                    unlock_inputs(session);
+                    ++expired_quotes;
+                }
             }
             continue;
         }
