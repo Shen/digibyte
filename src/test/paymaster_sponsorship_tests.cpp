@@ -10,6 +10,8 @@
 #include <netbase.h>
 #include <paymaster/sponsorship.h>
 #include <script/script.h>
+#include <streams.h>
+#include <version.h>
 #include <test/util/setup_common.h>
 
 using namespace DigiDollar::Paymaster;
@@ -183,6 +185,44 @@ BOOST_AUTO_TEST_CASE(durable_record_contains_only_hashes_and_enforces_transition
     BOOST_CHECK(ValidateSponsorshipAuthorizationRecord(record, error));
     record.consumed_at = 201;
     BOOST_CHECK(!ValidateSponsorshipAuthorizationRecord(record, error));
+}
+
+BOOST_AUTO_TEST_CASE(oversized_sponsorship_vectors_fail_while_decoding)
+{
+    CKey provider_key;
+    provider_key.MakeNewKey(true);
+    CKey sponsor_key;
+    sponsor_key.MakeNewKey(true);
+    const uint256 genesis = uint256::ONE;
+    const int64_t now{100000};
+    const auto descriptor = SignedDescriptor(provider_key, sponsor_key, genesis, now);
+
+    // Valid shapes keep their exact wire bytes.
+    CDataStream valid{SER_NETWORK, ::PROTOCOL_VERSION};
+    valid << descriptor;
+    RestrictedServiceDescriptor decoded;
+    valid >> decoded;
+    BOOST_CHECK_EQUAL(decoded.minimum_liquidity_proof.size(), REQUIRED_ADMISSION_SLOTS);
+
+    // Counts above the protocol bounds are rejected before element allocation.
+    auto oversized = descriptor;
+    oversized.minimum_liquidity_proof.push_back(oversized.minimum_liquidity_proof.front());
+    CDataStream too_many_proofs{SER_NETWORK, ::PROTOCOL_VERSION};
+    too_many_proofs << oversized;
+    BOOST_CHECK_THROW(too_many_proofs >> decoded, std::ios_base::failure);
+    oversized = descriptor;
+    oversized.provider_identity_signature.resize(65);
+    CDataStream long_provider_signature{SER_NETWORK, ::PROTOCOL_VERSION};
+    long_provider_signature << oversized;
+    BOOST_CHECK_THROW(long_provider_signature >> decoded, std::ios_base::failure);
+
+    auto capability = SignedCapability(sponsor_key, descriptor, CScript{} << OP_TRUE,
+                                       DDCents{100}, uint256::ONE, now);
+    capability.sponsor_signature.resize(65);
+    CDataStream long_sponsor_signature{SER_NETWORK, ::PROTOCOL_VERSION};
+    long_sponsor_signature << capability;
+    SponsorshipCapability decoded_capability;
+    BOOST_CHECK_THROW(long_sponsor_signature >> decoded_capability, std::ios_base::failure);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

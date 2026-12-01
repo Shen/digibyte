@@ -75,6 +75,33 @@ void SetAdmissionOutpoints(Announcement& announcement,
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_directory_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(full_directory_reports_an_evicted_new_entry_as_not_stored)
+{
+    const uint256 genesis = uint256::ONE;
+    const int64_t now{100000};
+    Directory directory;
+    for (size_t i = 0; i < MAX_DIRECTORY_ENTRIES; ++i) {
+        CKey key;
+        key.MakeNewKey(true);
+        auto announcement = SignedAnnouncement(key, genesis, 1, now);
+        SetAdmissionOutpoints(announcement, key, GetRandHash(), GetRandHash());
+        BOOST_REQUIRE(directory.AddValidated(announcement, now));
+    }
+    // The newcomer expires first, so the bounded directory evicts it at once.
+    // It must not be reported as stored, which would make the caller relay it.
+    CKey key;
+    key.MakeNewKey(true);
+    auto newcomer = SignedAnnouncement(key, genesis, 1, now);
+    newcomer.expires_at = now + 1;
+    SetAdmissionOutpoints(newcomer, key, GetRandHash(), GetRandHash());
+    BOOST_CHECK(!directory.AddValidated(newcomer, now));
+    const auto listed = directory.List(now);
+    BOOST_CHECK_EQUAL(listed.size(), MAX_DIRECTORY_ENTRIES);
+    BOOST_CHECK(std::none_of(listed.begin(), listed.end(), [&](const Announcement& entry) {
+        return entry.identity_key == newcomer.identity_key;
+    }));
+}
+
 BOOST_AUTO_TEST_CASE(validates_signed_envelope_and_monotonic_replacement)
 {
     CKey key;
