@@ -1966,6 +1966,11 @@ ProviderProcessingResult CommitProviderRecoveryQuote(
             direct.canonical_netgroup, slot.carrier.has_value(),
             DGBSatoshis{network_fee}, now, netgroup_bucket,
             error)) {
+        if (IsPermanentCapacityContinuationError(error)) {
+            // As for quotes: a recovery request that can never reload its
+            // capacity admission is consumed, not retained as a local fault.
+            return RejectProviderMessage(*context.paymaster, direct, error, "recovery_request");
+        }
         throw ApplicationError(
             ErrorKind::WALLET,
             error.empty() ? "PAYMASTER_SAFETY_LIMIT_EXHAUSTED" : error);

@@ -588,7 +588,12 @@ bool IsPermanentCapacityContinuationError(const std::string& error)
            error == "PAYMASTER_CAPACITY_RESERVATION_MISSING" ||
            error == "PAYMASTER_CAPACITY_ADMISSION_MISSING" ||
            error == "PAYMASTER_CAPACITY_ADMISSION_EXPIRED" ||
-           error == "PAYMASTER_CAPACITY_ADMISSION_CONFLICT";
+           error == "PAYMASTER_CAPACITY_ADMISSION_CONFLICT" ||
+           // The continuation arrived from another netgroup than its
+           // capacity request, or its admission already backs another
+           // quote; retrying this exact message can never succeed.
+           error == "PAYMASTER_CAPACITY_ADMISSION_NETGROUP_CONFLICT" ||
+           error == "PAYMASTER_CAPACITY_ADMISSION_PROMOTED";
 }
 
 /** Keep one provider-addressed inbound message leased until the durable
