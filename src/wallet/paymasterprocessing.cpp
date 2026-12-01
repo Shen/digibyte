@@ -136,13 +136,15 @@ std::optional<std::string> GetPermanentProviderSubmitRejection(
         return "PAYMASTER_SUBMIT_QUOTE_EXPIRED";
     }
     switch (attempt.state) {
+    // Before the first acceptance the quote deadline is exclusive, exactly as
+    // in AcceptUserAuthorization; the expiry second is a permanent rejection.
     case AttemptState::QUOTED:
         if (now > attempt.retry_until) reason = "PAYMASTER_SUBMIT_RETRY_EXPIRED";
-        else if (now > attempt.quote_expires_at) reason = "PAYMASTER_SUBMIT_QUOTE_EXPIRED";
+        else if (!IsPaymasterAuthorizationCurrent(attempt.quote_expires_at, now)) reason = "PAYMASTER_SUBMIT_QUOTE_EXPIRED";
         break;
     case AttemptState::USER_SIGNED:
         if (now > attempt.retry_until) reason = "PAYMASTER_SUBMIT_RETRY_EXPIRED";
-        else if (now > attempt.quote_expires_at) reason = "PAYMASTER_SUBMIT_QUOTE_EXPIRED";
+        else if (!IsPaymasterAuthorizationCurrent(attempt.quote_expires_at, now)) reason = "PAYMASTER_SUBMIT_QUOTE_EXPIRED";
         break;
     case AttemptState::USER_PSBT_ACCEPTED:
         if (now > attempt.retry_until) reason = "PAYMASTER_SUBMIT_RETRY_EXPIRED";
