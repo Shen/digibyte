@@ -1674,6 +1674,14 @@ ProviderProcessingResult ProcessProviderCapacityRequest(
     }
     const uint8_t requested_model = capacity_request->funding_model == FundingModel::SPONSORED
         ? FUNDING_MODEL_SPONSORED : FUNDING_MODEL_USER_PAID;
+    // A model the saved policy never offers can never become available; do
+    // not defer it like a temporarily exhausted model.
+    ProviderPolicy offered;
+    if (GetPaymasterProviderPolicy(*wallet, offered) &&
+        !PolicyAllowsFundingModel(offered, capacity_request->funding_model)) {
+        return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_FUNDING_MODEL_NOT_OFFERED",
+                                     "capacity_request");
+    }
     if (!request.new_capacity || !readiness.ready || (readiness.available_funding_models & requested_model) == 0) {
         if (CapacityContinuationMayProceed(readiness)) {
             message_guard.Defer();
