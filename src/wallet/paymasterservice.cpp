@@ -667,13 +667,21 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
     // requests always require full current readiness in the request handler.
     const auto work = PlanProviderWork({state, first_error}, accept_new_requests,
                                        AutomaticProviderStateIsSynchronized(wallet));
+    // A retained failing request must not starve submissions of already
+    // user-signed payments: run submits, then report the request failure.
+    std::exception_ptr request_failure;
     if (work.request_continuations) {
-        ProcessPaymasterRequests(context, wallet, ExecutionMode::AUTOMATIC,
-            work.new_capacity ? ProviderRequestScope::NEW_AND_CONTINUING : ProviderRequestScope::CONTINUING_ONLY);
+        try {
+            ProcessPaymasterRequests(context, wallet, ExecutionMode::AUTOMATIC,
+                work.new_capacity ? ProviderRequestScope::NEW_AND_CONTINUING : ProviderRequestScope::CONTINUING_ONLY);
+        } catch (...) {
+            request_failure = std::current_exception();
+        }
     }
     if (work.submits) {
         ProcessPaymasterSubmits(context, wallet, ExecutionMode::AUTOMATIC);
     }
+    if (request_failure) std::rethrow_exception(request_failure);
     if (!first_error.empty() &&
         (previous.state != state || previous.last_error != first_error)) {
         // New blocks briefly put wallet/index notifications behind the tip.
