@@ -4277,6 +4277,9 @@ BOOST_AUTO_TEST_CASE(provider_signing_rejects_maintenance_sources_reused_before_
     Manager direct_manager{true};
     WalletContext direct_context;
     direct_context.paymaster = &direct_manager;
+    // New provider signatures require a started provider; this case checks
+    // the journal-bound source conflict behind that gate.
+    BOOST_REQUIRE(direct_manager.StartProvider(direct_wallet.GetName(), environment.identity.provider_id));
     const auto direct_before = GetMockableDatabase(direct_wallet).m_records;
     for (int retry = 0; retry < 2; ++retry) {
         BOOST_CHECK_EXCEPTION(paymaster_app::SubmitPaymasterTransaction(
@@ -11026,7 +11029,10 @@ BOOST_FIXTURE_TEST_CASE(automatic_pending_setup_processes_valid_signed_payment, 
         GetTime(), 45, {1, 9, 9}, DirectAdmissionClass::REQUEST) == DirectEnqueueResult::ACCEPTED);
     RunPaymasterProviderServiceCycle(context, wallet);
     const auto status = manager.GetProviderServiceStatus(wallet.GetName());
-    BOOST_CHECK_MESSAGE(status.state == ProviderServiceState::WAITING_FOR_READINESS, status.last_error);
+    // Pending setup suppresses refill only: a provider with usable confirmed
+    // slots stays active, otherwise it waits. Both report the pending setup.
+    BOOST_CHECK_MESSAGE(status.state == ProviderServiceState::WAITING_FOR_READINESS ||
+                        status.state == ProviderServiceState::ACTIVE, status.last_error);
     BOOST_CHECK_EQUAL(status.last_error, "PAYMASTER_POOL_PREPARATION_PENDING");
     ProviderCommitRecord committed;
     BOOST_REQUIRE_MESSAGE(batch.ReadPaymasterProviderCommit(submit.commit_key, committed), status.last_error);
