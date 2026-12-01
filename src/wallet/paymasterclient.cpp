@@ -1953,11 +1953,13 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
         if (candidate != candidates.end())
             selected = *candidate;
         else if (active_attempt_id) {
-            if (!store.AbandonClientAttemptForFallback(
-                    request_id, *active_attempt_id, now, error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
-            }
-            persisted_selection.reset();
+            // The saved attempt is still live; its offer is only missing from
+            // the current directory or filters (cooldown, rolling budget,
+            // restart). Resuming must neither discard that attempt nor
+            // contact another provider: fallback and abandon_unsigned remain
+            // explicit actions, and the state stays unchanged for a retry.
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SELECTED_OFFER_UNAVAILABLE",
+                ErrorDisposition::RECONCILE, /*verified_session_absent=*/false);
         }
     }
     if (!persisted_selection) {
