@@ -2322,6 +2322,8 @@ bool SetPaymasterProviderPoolEntries(CWallet& wallet,
     return true;
 }
 
+static bool ProviderPoolInputIsLocked(const CWallet& wallet, const ProviderPoolEntry& entry);
+
 bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expected_plan,
                             int64_t now, PaymasterCapitalRelease& result, std::string& error,
                             bool recovery, bool cancel_uncreated)
@@ -2429,7 +2431,9 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
             entry.confirmation_height <= 0 || wallet.IsSpent(entry.outpoint) ||
             tx->tx->vout[entry.outpoint.n].scriptPubKey != entry.script_pub_key)
             return fail("PAYMASTER_CAPITAL_OUTPUT_NOT_CONFIRMED_UNSPENT");
-        if (wallet.IsLockedCoin(entry.outpoint))
+        // Same per-asset rule as readiness and slot selection: internal DD
+        // protection of a carrier is not an operator veto.
+        if (ProviderPoolInputIsLocked(wallet, entry))
             return fail("PAYMASTER_CAPITAL_COIN_MANUALLY_LOCKED");
         if (!(wallet.IsMine(entry.script_pub_key) & ISMINE_SPENDABLE) ||
             (entry.asset == PoolAsset::DGB && tx->tx->vout[entry.outpoint.n].nValue != entry.dgb_value.value))
