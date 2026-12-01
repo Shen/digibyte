@@ -317,6 +317,13 @@ PaymentResult SubmitPaymasterTransactionWithGuard(CWallet& target, PartiallySign
         (!work_guard || !work_guard->Acquired())) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DISABLED");
     }
+    // The direct submit RPC takes its guard without requiring a started
+    // provider so exact replay works after stop. A stopped provider must not
+    // create a new signature, as documented for stoppaymaster.
+    if (!already_committed && !exact_persisted_provider_signature &&
+        !work_guard->ProviderRunning()) {
+        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_NOT_RUNNING");
+    }
     if (!already_committed && !exact_persisted_provider_signature &&
         now > attempt.retry_until) {
         if ((attempt.state == AttemptState::USER_SIGNED || attempt.state == AttemptState::USER_PSBT_ACCEPTED) &&

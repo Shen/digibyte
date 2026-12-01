@@ -108,6 +108,12 @@ public:
         if (m_acquired) m_manager.EndProviderWork(m_wallet_name);
     }
     bool Acquired() const noexcept { return m_acquired; }
+    /** True while this provider is started. A guard taken without requiring
+     * that state may still replay exact saved bytes, never sign anew. */
+    bool ProviderRunning() const
+    {
+        return m_acquired && m_manager.IsProviderRunning(m_wallet_name, m_provider_id);
+    }
     bool CompleteProviderStart()
     {
         return m_acquired &&
