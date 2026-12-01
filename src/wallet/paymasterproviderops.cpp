@@ -1019,7 +1019,7 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
             int64_t released_fee{0};
             if (!PreparePaymasterMaintenanceCancellation(*wallet, ledger, operation_ids, GetTime(),
                     proposed, released_fee, error)) throw ApplicationError(ErrorKind::WALLET, error);
-            WritePreparationLedger(*wallet, proposed);
+            CommitPreparationCancellation(*wallet, proposed, GetTime());
         }
         result.cancelled = cancelled;
         result.executed = false;

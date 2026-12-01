@@ -20,6 +20,10 @@ struct ProviderFundingSnapshot {
 ProviderFundingSnapshot CaptureProviderFunding(CWallet& wallet);
 DigiDollar::Paymaster::ProviderMaintenanceLedger ReadPreparationLedger(CWallet& wallet);
 void WritePreparationLedger(CWallet& wallet, const DigiDollar::Paymaster::ProviderMaintenanceLedger& ledger);
+/** Save a cancelled setup-funding ledger and, atomically, revoke automatic
+ * refill so it cannot recreate the cancelled capital. */
+void CommitPreparationCancellation(CWallet& wallet, const DigiDollar::Paymaster::ProviderMaintenanceLedger& ledger,
+                                   int64_t now);
 void CommitPoolPreparation(CWallet& wallet,
                            const DigiDollar::Paymaster::ProviderSetupAuthorization& authorization,
                            const DigiDollar::Paymaster::ProviderMaintenanceLedger& ledger);

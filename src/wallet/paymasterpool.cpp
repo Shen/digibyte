@@ -87,6 +87,43 @@ void WritePreparationLedger(CWallet& wallet, const ProviderMaintenanceLedger& le
     }
 }
 
+void CommitPreparationCancellation(CWallet& wallet, const ProviderMaintenanceLedger& ledger, int64_t now)
+{
+    LOCK(wallet.cs_wallet);
+    WalletBatch batch{wallet.GetDatabase()};
+    ProviderLiquidityPolicy liquidity;
+    const auto liquidity_status = batch.ReadPaymasterLiquidityPolicyWithStatus(liquidity);
+    if (liquidity_status != DatabaseReadStatus::FOUND && liquidity_status != DatabaseReadStatus::NOT_FOUND) {
+        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_LIQUIDITY_POLICY");
+    }
+    // Cancelling finite setup funding must not leave recurring refill free to
+    // create the same capital; CancelPaymasterMaintenance applies this rule too.
+    const bool revoke{liquidity_status == DatabaseReadStatus::FOUND && liquidity.automatic_replenishment};
+    ProviderIdentityRecord identity;
+    if (revoke) {
+        if (liquidity.updated_at == std::numeric_limits<int64_t>::max()) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_LIQUIDITY_POLICY_TIME_EXHAUSTED");
+        }
+        if (batch.ReadPaymasterIdentityWithStatus(identity) != DatabaseReadStatus::FOUND) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_IDENTITY_UNAVAILABLE");
+        }
+        liquidity.automatic_replenishment = false;
+        liquidity.updated_at = std::max(now, liquidity.updated_at + 1);
+    }
+    std::string error;
+    if (!batch.TxnBegin()) throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterMaintenanceLedger(ledger) ||
+        (revoke && (!batch.WritePaymasterLiquidityPolicy(liquidity) ||
+                    !WritePaymasterProviderBackupReminder(batch, identity, now, error)))) {
+        batch.TxnAbort();
+        throw ApplicationError(ErrorKind::WALLET, error.empty() ? "PAYMASTER_DATABASE_WRITE" : error);
+    }
+    if (!batch.TxnCommit()) {
+        batch.TxnAbort();
+        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DATABASE_COMMIT");
+    }
+}
+
 void CommitPoolPreparation(CWallet& wallet, const ProviderSetupAuthorization& authorization,
                            const ProviderMaintenanceLedger& ledger)
 {
