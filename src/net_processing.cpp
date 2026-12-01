@@ -4337,11 +4337,20 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             !IsPaymasterP2PActive(m_chainman) ||
             vRecv.size() > DigiDollar::Paymaster::MAX_ANNOUNCEMENT_BYTES) return;
         const int64_t now = GetTime();
-        if (!m_opts.paymaster->AdmitAnnouncementTransport(
-                pfrom.GetId(), pfrom.nKeyedNetGroup, now)) return;
         DigiDollar::Paymaster::Announcement announcement;
         vRecv >> announcement;
         if (!vRecv.empty()) return;
+        const DigiDollar::Paymaster::PaymasterId provider_id{
+            DigiDollar::Paymaster::GetPaymasterId(announcement.identity_key)};
+        // A signed announcement arrives over several relay paths. Drop stale
+        // or exact sequence duplicates before charging the shared transport
+        // window and before the identity-signature check, so honest relay
+        // copies cannot starve new announcements. This check can only reject
+        // and changes no state, so it is safe before authentication.
+        if (!m_opts.paymaster->GetDirectory().AcceptsSequence(
+                provider_id, announcement.sequence)) return;
+        if (!m_opts.paymaster->AdmitAnnouncementTransport(
+                pfrom.GetId(), pfrom.nKeyedNetGroup, now)) return;
         std::string error;
         if (!DigiDollar::Paymaster::ValidateAnnouncementEnvelope(
                 announcement, m_chainparams.GenesisBlock().GetHash(), now, error,
@@ -4352,14 +4361,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // identity bucket. The peer/netgroup check above protects the single
         // identity-signature verification; this provider check still precedes
         // the substantially more expensive chainstate/control-proof work.
-        const DigiDollar::Paymaster::PaymasterId provider_id{
-            DigiDollar::Paymaster::GetPaymasterId(announcement.identity_key)};
-        // A signed announcement can arrive over several relay paths. Reject
-        // stale or exact sequence duplicates before charging the provider
-        // bucket and before the expensive chainstate/control-proof work.
-        if (!m_opts.paymaster->GetDirectory().AcceptsSequence(
-                provider_id, announcement.sequence) ||
-            !m_opts.paymaster->GetDirectory().AcceptsAdmissionOutpoints(announcement, now) ||
+        if (!m_opts.paymaster->GetDirectory().AcceptsAdmissionOutpoints(announcement, now) ||
             !m_opts.paymaster->AdmitAnnouncementProvider(provider_id, now) ||
             !DigiDollar::Paymaster::ValidateAdmissionProofs(announcement, m_chainman, error) ||
             !m_opts.paymaster->GetDirectory().AddValidated(announcement, now)) {
@@ -4367,7 +4369,10 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
 
         m_connman.ForEachNode([this, &pfrom, &announcement](CNode* pnode) {
-            if (pnode->GetId() == pfrom.GetId() || !pnode->fSuccessfullyConnected) return;
+            // Direct payment channels never carry gossip; PushMessage would
+            // discard the serialized announcement anyway.
+            if (pnode->GetId() == pfrom.GetId() || !pnode->fSuccessfullyConnected ||
+                pnode->IsPaymasterDirectConn()) return;
             const PeerRef relay_peer = GetPeerRef(pnode->GetId());
             if (!relay_peer || !relay_peer->m_paymaster_negotiated) return;
             const CNetMsgMaker relay_maker{pnode->GetCommonVersion()};

@@ -273,10 +273,10 @@
       "regressions": "New direct_private_logging_redacts_all_connection_failures plus existing netbase_tests and Paymaster transport privacy tests."
     },
     "src/net_processing.cpp": {
-      "purpose": "AP2/AP3: retain trusted onion arrival classification when authenticated Direct requests enter the inbox; use the canonical announcement byte ceiling before decoding.",
-      "reused_api": "CNode::ConnectedThroughNetwork, existing authenticated EnqueueNetworkDirectMessage and MAX_ANNOUNCEMENT_BYTES; no peer IP persistence or new payment authority.",
-      "ordinary_callers": "Ordinary P2P handling is unchanged. Direct inbox work may outlive CNode; the local transport observation remains available after disconnect.",
-      "regressions": "Real BIP324 handler with loopback peers with/without inbound-onion flag, authentication, enqueue and disconnect; unknown-origin deferral; existing Direct authentication/replay, P2P budgets and malformed announcement tests."
+      "purpose": "AP2/AP3: retain trusted onion arrival classification when authenticated Direct requests enter the inbox; use the canonical announcement byte ceiling before decoding. Review WP6 (NET-1): reject stale or exact-sequence announcement duplicates before charging the shared announcement transport window and before the identity-signature check. Honest relay copies from many peers previously consumed the 128-per-minute window and caused repeated Schnorr checks, starving new or refreshed announcements. Announcement relay skips Direct payment connections, which never carry gossip.",
+      "reused_api": "CNode::ConnectedThroughNetwork, existing authenticated EnqueueNetworkDirectMessage and MAX_ANNOUNCEMENT_BYTES; no peer IP persistence or new payment authority. Existing Directory::AcceptsSequence (read-only, reject-only), Manager::AdmitAnnouncementTransport and the existing envelope/admission validation, only reordered.",
+      "ordinary_callers": "Ordinary P2P handling is unchanged. Direct inbox work may outlive CNode; the local transport observation remains available after disconnect. Only PMANNOUNCE intake and relay change; ordinary P2P messages and Direct payment handling are unchanged.",
+      "regressions": "Real BIP324 handler with loopback peers with/without inbound-onion flag, authentication, enqueue and disconnect; unknown-origin deferral; existing Direct authentication/replay, P2P budgets and malformed announcement tests. Duplicate announcements from several peers use no transport-window slot and no signature check; new sequences still pass the full validation; p2p_paymaster.py relay and directory tests."
     },
     "src/wallet/spend.cpp": {
       "purpose": "AP5: reuse one wallet-bound protected-input observation in ordinary balance and selection, without repeating historical wallet-wide DB queries.",
