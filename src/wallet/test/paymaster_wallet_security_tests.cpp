@@ -759,6 +759,9 @@ bool PersistProviderQuoteEnvironment(
     const std::vector<ProviderPoolEntry>& pool)
 {
     LOCK(wallet.cs_wallet);
+    // Model the production default (-walletbroadcast=1); provider readiness
+    // refuses new work when the wallet cannot relay its committed finals.
+    wallet.SetBroadcastTransactions(true);
     WalletBatch batch{wallet.GetDatabase()};
     if (!(batch.WritePaymasterIdentity(environment.identity) &&
           batch.WritePaymasterPolicy(environment.policy) &&
@@ -11376,6 +11379,16 @@ BOOST_FIXTURE_TEST_CASE(deferred_capacity_preserves_request_and_yields_next_turn
         BOOST_REQUIRE(batch.WritePaymasterProviderSafetyPolicy(safety));
     }
     BOOST_REQUIRE(paymaster_app::GetProviderReadiness(wallet, context).ready);
+    {
+        // A provider that cannot relay committed finals must not admit work.
+        wallet.SetBroadcastTransactions(false);
+        const auto disabled = paymaster_app::GetProviderReadiness(wallet, context);
+        BOOST_CHECK(!disabled.ready);
+        BOOST_CHECK(std::find(disabled.errors.begin(), disabled.errors.end(),
+                              "PAYMASTER_WALLET_BROADCAST_DISABLED") != disabled.errors.end());
+        wallet.SetBroadcastTransactions(true);
+        BOOST_CHECK(paymaster_app::GetProviderReadiness(wallet, context).ready);
+    }
     {
         // A mixed offer retains DGB-only service when carriers are absent.
         // A budget available only to the carrier-dependent model must not

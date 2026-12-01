@@ -473,6 +473,8 @@ bool RefreshPoolConfirmationHeights(CWallet& wallet,
     return true;
 }
 
+bool CheckPaymasterPoolFundingBroadcast(CWallet& wallet, std::string& error);
+
 ProviderReadiness GetProviderReadiness(CWallet& wallet, WalletContext& context,
                                        bool wait_for_sync, bool reconcile)
 {
@@ -681,6 +683,10 @@ ProviderReadiness GetProviderReadiness(CWallet& wallet, WalletContext& context,
     if (!context.chain || context.chain->isInitialBlockDownload() || !context.chain->isReadyToBroadcast()) {
         result.errors.push_back("PAYMASTER_NODE_NOT_READY");
     }
+    // A provider that cannot broadcast must not admit work it would sign and
+    // commit but never relay (-walletbroadcast=0).
+    std::string broadcast_error;
+    if (!CheckPaymasterPoolFundingBroadcast(wallet, broadcast_error)) result.errors.push_back(broadcast_error);
     const int activation_height = Params().GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_DIGIDOLLAR);
     if (tip_height + 1 < activation_height) result.errors.push_back("PAYMASTER_DIGIDOLLAR_NOT_ACTIVE");
     result.ready = result.errors.empty();

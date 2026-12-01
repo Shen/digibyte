@@ -2236,7 +2236,17 @@ ProviderCommitRecoveryResult RecoverProviderCommit(
     // commit, manifest, ownership, and budget firewall.
     result.broadcast = InsertAndBroadcastProviderCommit(
         wallet, store, commit, now, result.already_confirmed, result.error);
-    if (!result.broadcast) return result;
+    if (!result.broadcast) {
+        // The final, its signed result and the accounting were committed
+        // atomically before this broadcast. Return that existing evidence so
+        // the client still receives the exact final (broadcast=false with
+        // the error); never build or sign a new result on this path.
+        if (store.GetProviderResultWithStatus(commit.commit_key, result.provider_result) !=
+            DatabaseReadStatus::FOUND) {
+            result.provider_result = {};
+        }
+        return result;
+    }
 
     const uint256 expected_attempt_id{attempt.attempt_id};
     const uint256 expected_session_id{attempt.session_id};
