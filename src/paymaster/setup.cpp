@@ -971,7 +971,18 @@ std::vector<SetupStep> BuildSetupPlan(const UniValue& snapshot, const SetupChoic
     }
     add("setpaymasterpolicy", choices.policy, choices.policy);
     add("setpaymastersafetypolicy", choices.safety, choices.safety);
-    add("setpaymasterliquiditypolicy", choices.liquidity, choices.liquidity);
+    // Recurring refill must not create the initial pool before the operator
+    // approves the exact finite funding plan. Save the targets with refill
+    // paused; the chosen refill approval is saved only after that funding
+    // step, so a declined or interrupted funding review leaves refill off.
+    const bool refill_requested{choices.liquidity.find_value("automatic_replenishment").isTrue() ||
+                                choices.liquidity.find_value("paid_maintenance_approved").isTrue()};
+    auto paused_liquidity = choices.liquidity;
+    if (refill_requested) {
+        paused_liquidity.pushKV("automatic_replenishment", false);
+        paused_liquidity.pushKV("paid_maintenance_approved", false);
+    }
+    add("setpaymasterliquiditypolicy", paused_liquidity, paused_liquidity);
     // SetupWorkflow inserts exact preview/approval/execution before these final steps.
     SetupStep pool;
     pool.method = "preparepaymasterpool";
@@ -979,6 +990,7 @@ std::vector<SetupStep> BuildSetupPlan(const UniValue& snapshot, const SetupChoic
     if (pool_options.find_value("maximum_fee_satoshis").isNull()) pool_options.pushKV("maximum_fee_satoshis", SetupFundingFee(snapshot));
     pool.params.push_back(pool_options);
     steps.push_back(pool);
+    if (refill_requested) add("setpaymasterliquiditypolicy", choices.liquidity, choices.liquidity);
     UniValue runtime{UniValue::VOBJ};
     runtime.pushKV("operation_mode", choices.operation_mode);
     runtime.pushKV("autostart", choices.autostart.value_or(provider.find_value("autostart").isTrue()));

@@ -7217,6 +7217,9 @@ void PaymasterWidgetTests::paymasterGuidedSetupBoundsSafetyAndRetriesFailedStep(
                                     QStringLiteral("setpaymastersafetypolicy"),
                                     QStringLiteral("setpaymasterpolicy"),
                                     QStringLiteral("setpaymastersafetypolicy"),
+                                    // Targets with refill paused, then the
+                                    // approved refill after finite funding.
+                                    QStringLiteral("setpaymasterliquiditypolicy"),
                                     QStringLiteral("setpaymasterliquiditypolicy"),
                                     QStringLiteral("setpaymasterruntimesettings"),
                                     QStringLiteral("setpaymasterenabled"),

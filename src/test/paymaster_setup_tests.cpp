@@ -195,6 +195,39 @@ BOOST_AUTO_TEST_CASE(workflow_funding_needs_exact_approval_and_rejects_changed_o
     BOOST_CHECK_EQUAL(workflow.Next().call.method, "setpaymasterruntimesettings");
 }
 
+BOOST_AUTO_TEST_CASE(refill_approval_follows_finite_setup_funding)
+{
+    auto choices = Choices();
+    choices.liquidity.pushKV("automatic_replenishment", true);
+    choices.liquidity.pushKV("paid_maintenance_approved", true);
+    const auto plan = BuildSetupPlan(Snapshot(), choices);
+    size_t pool{plan.size()};
+    std::vector<size_t> liquidity;
+    for (size_t index{0}; index < plan.size(); ++index) {
+        if (plan[index].method == "preparepaymasterpool") pool = index;
+        if (plan[index].method == "setpaymasterliquiditypolicy") liquidity.push_back(index);
+    }
+    BOOST_REQUIRE(pool < plan.size());
+    BOOST_REQUIRE_EQUAL(liquidity.size(), 2U);
+    BOOST_CHECK(liquidity[0] < pool && pool < liquidity[1]);
+    BOOST_CHECK(plan[liquidity[0]].params[0].find_value("automatic_replenishment").isFalse());
+    BOOST_CHECK(plan[liquidity[0]].params[0].find_value("paid_maintenance_approved").isFalse());
+    BOOST_CHECK(plan[liquidity[1]].params[0].find_value("automatic_replenishment").isTrue());
+    BOOST_CHECK(plan[liquidity[1]].params[0].find_value("paid_maintenance_approved").isTrue());
+
+    // Declining the exact funding review must not leave refill approved:
+    // recurring refill would otherwise create the declined initial pool.
+    auto snapshot = Snapshot();
+    SetupWorkflow workflow{snapshot, choices};
+    AdvanceWorkflowToFunding(workflow, snapshot);
+    workflow.AcceptFundingPreview(WorkflowFunding());
+    BOOST_REQUIRE(workflow.Next().kind == SetupWorkflow::EffectKind::REVIEW_FUNDING);
+    BOOST_CHECK_THROW(workflow.ReviewFunding(false), std::runtime_error);
+    const auto& saved = snapshot.find_value("provider").find_value("liquidity").find_value("policy");
+    BOOST_CHECK(saved.find_value("automatic_replenishment").isFalse());
+    BOOST_CHECK(saved.find_value("paid_maintenance_approved").isFalse());
+}
+
 BOOST_AUTO_TEST_CASE(workflow_retains_reviewed_funding_through_earlier_step_and_preview_retries)
 {
     for (const bool committed : {false, true}) {
