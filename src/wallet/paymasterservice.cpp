@@ -405,21 +405,31 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
     if (!wallet.IsLocked() && manager->HasChannelChallenges(identity.provider_id, DirectNow())) {
         ProviderWorkGuard work_guard{*manager, wallet.GetName(), identity.provider_id};
         if (work_guard.Acquired()) {
-            const auto challenges = manager->TakeChannelChallenges(identity.provider_id, 1, DirectNow());
+            // Answer every pending handshake in this tick: up to
+            // MAX_DIRECT_HANDSHAKES clients wait under a short first-request
+            // deadline, so one proof per second would time them out.
+            const auto challenges = manager->TakeChannelChallenges(
+                identity.provider_id, static_cast<size_t>(MAX_DIRECT_HANDSHAKES), DirectNow());
+            CKey key;
+            ProviderIdentityRecord current;
+            std::string error;
+            const bool have_key{!challenges.empty() && GetPaymasterIdentityKey(wallet, key, current, error)};
+            bool queued{false};
             for (const auto& [peer_id, challenge] : challenges) {
-                CKey key;
-                ProviderIdentityRecord current;
-                std::string error;
-                if (!GetPaymasterIdentityKey(wallet, key, current, error) ||
-                    current.provider_id != challenge.provider_id) continue;
                 ChannelProof proof;
                 proof.challenge = challenge;
                 proof.identity_key = current.identity_key;
-                if (key.SignSchnorr(GetChannelAuthHash(challenge), proof.signature, nullptr, GetRandHash()) &&
+                if (have_key && current.provider_id == challenge.provider_id &&
+                    key.SignSchnorr(GetChannelAuthHash(challenge), proof.signature, nullptr, GetRandHash()) &&
                     manager->QueueChannelProof(peer_id, proof, DirectNow())) {
-                    if (const auto* node = wallet.chain().context(); node && node->connman)
-                        node->connman->WakeMessageHandler();
+                    queued = true;
+                } else {
+                    manager->ReleaseChannelChallenge(peer_id, challenge);
                 }
+            }
+            if (queued) {
+                if (const auto* node = wallet.chain().context(); node && node->connman)
+                    node->connman->WakeMessageHandler();
             }
         }
     }

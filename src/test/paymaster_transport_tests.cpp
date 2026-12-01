@@ -592,6 +592,11 @@ BOOST_FIXTURE_TEST_CASE(channel_auth_queue_bounds_disconnect_and_expiry, BasicTe
     BOOST_CHECK(!manager.TakeChannelProof(work.front().first, 1002));
     work = manager.TakeChannelChallenges(challenge.provider_id, 1, 1002);
     BOOST_REQUIRE_EQUAL(work.size(), 1);
+    // A taken challenge that could not be signed returns for the next tick.
+    manager.ReleaseChannelChallenge(work.front().first, challenge);
+    const auto retaken = manager.TakeChannelChallenges(challenge.provider_id, 1, 1002);
+    BOOST_REQUIRE_EQUAL(retaken.size(), 1);
+    BOOST_CHECK_EQUAL(retaken.front().first, work.front().first);
     BOOST_REQUIRE(manager.QueueChannelProof(work.front().first, proof, 1002));
     BOOST_CHECK(!manager.QueueChannelProof(work.front().first, proof, 1003));
     const auto received = manager.TakeChannelProof(work.front().first, 1003);

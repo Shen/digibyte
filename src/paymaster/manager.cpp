@@ -1509,6 +1509,15 @@ std::vector<std::pair<int64_t, ChannelChallenge>> Manager::TakeChannelChallenges
     return result;
 }
 
+void Manager::ReleaseChannelChallenge(int64_t peer_id, const ChannelChallenge& challenge)
+{
+    LOCK(m_direct_mutex);
+    const auto it = m_channel_exchanges.find(peer_id);
+    if (it == m_channel_exchanges.end() || it->second.proof ||
+        GetChannelAuthHash(it->second.challenge) != GetChannelAuthHash(challenge)) return;
+    it->second.leased = false;
+}
+
 bool Manager::QueueChannelProof(int64_t peer_id, const ChannelProof& proof, int64_t now)
 {
     LOCK(m_direct_mutex);

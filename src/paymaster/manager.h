@@ -277,6 +277,9 @@ public:
     std::vector<std::pair<int64_t, ChannelChallenge>> TakeChannelChallenges(
         const PaymasterId& provider_id, size_t maximum, int64_t now);
     bool QueueChannelProof(int64_t peer_id, const ChannelProof& proof, int64_t now);
+    /** Return a taken challenge that could not be signed so a later service
+     * tick retries it before its handshake deadline. */
+    void ReleaseChannelChallenge(int64_t peer_id, const ChannelChallenge& challenge);
     std::optional<ChannelProof> TakeChannelProof(int64_t peer_id, int64_t now);
     DirectEnqueueResult EnqueueNetworkDirectMessage(
         int64_t peer_id, const uint256& message_id, size_t serialized_size,
