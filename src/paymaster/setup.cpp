@@ -112,7 +112,12 @@ std::optional<SetupCapital> CalculateSetupCapital(int64_t maximum_network_fee_sa
         admission_carriers < 0 || admission_carriers > MAX_PROVIDER_POOL_TARGET_SLOTS ||
         operational_carriers < 0 || operational_carriers > MAX_PROVIDER_POOL_TARGET_SLOTS) return std::nullopt;
     const int64_t admission = MIN_ADMISSION_DGB_SATOSHIS * admission_dgb;
-    const int64_t payment = std::max(MIN_ADMISSION_DGB_SATOSHIS, maximum_network_fee_satoshis);
+    // Same per-slot minimum as readiness, slot selection and funding: a fee
+    // ceiling above the executable fee needs room for standard BIP86 change.
+    // A ceiling below the executable fee cannot serve; keep its proposal.
+    const int64_t canonical = MinimumProviderOperationalDGBValue(DGBSatoshis{maximum_network_fee_satoshis});
+    const int64_t payment = canonical == std::numeric_limits<int64_t>::max()
+        ? std::max(MIN_ADMISSION_DGB_SATOSHIS, maximum_network_fee_satoshis) : canonical;
     if (payment > (MAX_MONEY - admission) / operational_dgb) return std::nullopt;
     return SetupCapital{admission + payment * operational_dgb,
                         100 * (admission_carriers + operational_carriers)};

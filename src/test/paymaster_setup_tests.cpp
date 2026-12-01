@@ -3,7 +3,9 @@
 #include <boost/test/unit_test.hpp>
 #include <common/args.h>
 #include <paymaster/cli.h>
+#include <paymaster/provider.h>
 #include <paymaster/setup.h>
+#include <paymaster/txbuilder.h>
 #include <consensus/amount.h>
 #include <iostream>
 #include <stdexcept>
@@ -382,6 +384,13 @@ BOOST_AUTO_TEST_CASE(target_capital_requires_a_known_fee_and_checks_money_range)
     BOOST_CHECK_EQUAL(limit->dgb_satoshis, MAX_MONEY);
     BOOST_CHECK(!CalculateSetupCapital(MAX_MONEY - 29999999, 3, 1, 0, 0));
     BOOST_CHECK(!CalculateSetupCapital(MAX_MONEY, 3, 16, 3, 16));
+    // Just above the executable fee a slot also needs standard BIP86 change,
+    // exactly as readiness and funding require.
+    const int64_t ceiling{MIN_PAYMASTER_TX_FEE + 1};
+    const auto change = CalculateSetupCapital(ceiling, 0, 1, 0, 0);
+    BOOST_REQUIRE(change);
+    BOOST_CHECK_EQUAL(change->dgb_satoshis, MinimumProviderOperationalDGBValue(DGBSatoshis{ceiling}));
+    BOOST_CHECK_GT(change->dgb_satoshis, ceiling);
     for (const int64_t fee : {int64_t{-1}, int64_t{0}, MAX_MONEY + 1})
         BOOST_CHECK(!CalculateSetupCapital(fee, 3, 1, 3, 1));
     BOOST_CHECK(!CalculateSetupCapital(50000000, -1, 1, 3, 1));
