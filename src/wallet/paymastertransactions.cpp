@@ -1536,21 +1536,11 @@ bool LoadTrustedTemplate(const DigiDollar::Paymaster::ProviderAttempt& attempt,
                          DigiDollar::Paymaster::CollaborativePSBTTemplate& trusted,
                          std::string& error)
 {
-    using namespace DigiDollar::Paymaster;
-    if (!DecodeRawPSBT(trusted.psbt, MakeByteSpan(attempt.unsigned_psbt), error)) return false;
-    if (!trusted.psbt.tx || trusted.psbt.inputs.size() != attempt.input_roles.size()) {
-        error = "PAYMASTER_PERSISTED_TEMPLATE_SHAPE";
-        return false;
-    }
-    static_assert(static_cast<uint8_t>(ReservationRole::USER_DD) == static_cast<uint8_t>(InputRole::USER_DD));
-    static_assert(static_cast<uint8_t>(ReservationRole::USER_DGB) == static_cast<uint8_t>(InputRole::USER_DGB));
-    static_assert(static_cast<uint8_t>(ReservationRole::PROVIDER_CARRIER) == static_cast<uint8_t>(InputRole::PROVIDER_CARRIER));
-    static_assert(static_cast<uint8_t>(ReservationRole::PROVIDER_DGB) == static_cast<uint8_t>(InputRole::PROVIDER_DGB));
-    trusted.input_roles.reserve(attempt.input_roles.size());
-    for (const ReservationRole role : attempt.input_roles) {
-        trusted.input_roles.push_back(static_cast<InputRole>(role));
-    }
-    return true;
+    // No weaker template-only decoder: the template is accepted only together
+    // with its canonical quote, intent, identity signature and commitment.
+    DigiDollar::Paymaster::PaymentIntent intent;
+    DigiDollar::Paymaster::PaymasterQuote quote;
+    return LoadAttemptAuthorizationArtifacts(attempt, intent, quote, trusted, error);
 }
 
 bool LoadAttemptAuthorizationArtifacts(
