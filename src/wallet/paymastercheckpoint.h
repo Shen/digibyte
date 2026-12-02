@@ -64,6 +64,11 @@ bool CheckPaymasterCheckpoint(WalletDatabase& database, std::string& error);
  * records/flags/coin-lock owners are loaded into memory. Never a live repair or
  * a stale-backup adoption operation. Unknown or inconsistent intent is retained. */
 bool RecoverPaymasterCheckpointJournal(WalletDatabase& database, std::string& error);
+/** After a failed checkpointed commit, discard its durable intent at once when
+ * the external checkpoint never advanced, so ordinary coin selection is not
+ * fenced until reload. A committed (externalized) intent stays for load-time
+ * replay; failures only log and keep the fence. */
+void DiscardUncommittedPaymasterCheckpointJournal(WalletDatabase& database);
 /** Only a proven absent intent permits interpreting missing native execution
  * as unused capacity. Unknown/corrupt/unreadable intent retains the fence. */
 bool PaymasterCheckpointJournalIsAbsent(DatabaseBatch& batch);

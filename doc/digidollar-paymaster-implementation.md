@@ -671,14 +671,19 @@ checkpoint, Core persists the exact raw before/after mutation, including wallet
 flags and lock-owner changes. The external token commits that complete intent;
 keys and transaction metadata never leave the wallet. Wallet loading resolves
 only that exact intent before decoding flags, locks or financial records. A
-preparation whose external checkpoint never advanced is discarded. A committed
+preparation whose external checkpoint never advanced is discarded; its
+after-image was never applied, so ordinary writes made to captured rows in the
+meantime are kept and need not match its before-image. Periodic Paymaster
+maintenance discards such an intent at runtime as well, so ordinary coin
+selection is not fenced until the next load. A committed
 external intent replays only against its exact prior rows; corrupt, unknown,
 restored or conflicting state stays fenced. Recovery creates no new signature
 and never accepts an arbitrary one-generation checkpoint gap. Keep a compatible
-build while either kind of journal is pending. Reload before making further
-wallet changes: even an independently edited captured flag or lock is a divergent
-prior row and must not be overwritten. An invalid journal or a newly added
-restore guard fails wallet loading rather than silently adopting the mutation.
+build while either kind of journal is pending. With a committed intent pending,
+reload before making further wallet changes: even an independently edited
+captured flag or lock is then a divergent prior row and must not be overwritten.
+An invalid journal or a newly added restore guard fails wallet loading rather
+than silently adopting a committed mutation.
 
 Policy and pool setters initialize records only after a status-bearing read
 proves `NOT_FOUND`. Read errors and unsupported versions preserve budgets, pool

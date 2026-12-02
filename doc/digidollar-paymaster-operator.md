@@ -397,9 +397,12 @@ no replacement signature. An interrupted ordinary provider-state commit also
 retains an exact wallet-side mutation journal. Reloading this wallet with a
 compatible build can finish only the mutation bound by the independent
 checkpoint; do not reset that checkpoint to recover from a commit error.
-Reload before changing wallet flags, locks or other captured records. Conflicting
-prior rows or a newly added restore guard prevent replay and wallet loading;
-they require review with the exact original wallet and checkpoint preserved.
+If the failure happened before the checkpoint advanced, maintenance discards the
+journal within about 30 seconds and ordinary sending works again without a
+reload. Otherwise reload before changing wallet flags, locks or other captured
+records. For such an advanced checkpoint, conflicting prior rows or a newly
+added restore guard prevent replay and wallet loading; they require review with
+the exact original wallet and checkpoint preserved.
 Missing/corrupt journals, stale checkpoints and legacy
 pending markers remain blocked for review; do not clear the marker or delete the
 independent checkpoint to restart service. See the

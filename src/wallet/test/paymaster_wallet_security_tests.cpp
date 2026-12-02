@@ -1612,6 +1612,62 @@ BOOST_AUTO_TEST_CASE(checkpoint_unbound_intent_cannot_create_authority)
     BOOST_CHECK(retried.token != target.token);
 }
 
+BOOST_AUTO_TEST_CASE(uncommitted_checkpoint_intent_does_not_outlive_ordinary_writes)
+{
+    const auto environment = MakeProviderEnvironment(200000, 2000);
+    CheckpointJournalFailureDatabase database;
+    BOOST_REQUIRE(WalletBatch{database}.WritePaymasterIdentity(environment.identity));
+    BOOST_REQUIRE(WalletBatch{database}.WritePaymasterSettings(environment.settings));
+    const auto path = PaymasterCheckpointPath(Params().GenesisBlock().GetHash(), environment.identity.provider_id);
+    const auto external = ReadBinaryFile(path);
+    auto settings = environment.settings;
+    settings.autostart = true;
+    database.ResetJournalFailure();
+    // Initial transaction, intent transaction, then final transaction begin.
+    database.fail_begin_at = 3;
+    BOOST_CHECK(!WalletBatch{database}.WritePaymasterSettings(settings));
+    database.ResetJournalFailure();
+    BOOST_REQUIRE(database.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+    BOOST_CHECK(ReadBinaryFile(path) == external);
+    // The unresolved intent fences native-execution reads and with them
+    // ordinary coin selection.
+    PaymasterMaintenanceExecution execution;
+    BOOST_CHECK(WalletBatch{database}.ReadPaymasterMaintenanceExecutionWithStatus(execution) ==
+                DatabaseReadStatus::READ_ERROR);
+
+    // An ordinary write outside any checkpointed transaction changes a row the
+    // intent captured. That intent was never externalized, so neither wallet
+    // load nor runtime discard may depend on its captured before-image.
+    auto diverged = environment.settings;
+    ++diverged.updated_at;
+    BOOST_REQUIRE(database.MakeBatch()->Write(DBKeys::PAYMASTER_SETTINGS, diverged));
+    std::string error;
+    MockableDatabase reloaded{database.m_records};
+    BOOST_REQUIRE_MESSAGE(RecoverPaymasterCheckpointJournal(reloaded, error), error);
+    BOOST_CHECK(!reloaded.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+
+    DiscardUncommittedPaymasterCheckpointJournal(database);
+    BOOST_CHECK(!database.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+    BOOST_CHECK(WalletBatch{database}.ReadPaymasterMaintenanceExecutionWithStatus(execution) ==
+                DatabaseReadStatus::NOT_FOUND);
+    BOOST_CHECK(ReadBinaryFile(path) == external);
+    BOOST_REQUIRE_MESSAGE(CheckPaymasterCheckpoint(database, error), error);
+    ProviderSettings retained;
+    BOOST_REQUIRE(WalletBatch{database}.ReadPaymasterSettings(retained));
+    BOOST_CHECK_EQUAL(retained.updated_at, diverged.updated_at);
+
+    // A committed intent (external checkpoint already advanced) is never
+    // discarded at runtime; it waits for exact load-time replay.
+    database.ResetJournalFailure();
+    database.fail_commit_at = 2;
+    BOOST_CHECK(!WalletBatch{database}.WritePaymasterSettings(settings));
+    database.ResetJournalFailure();
+    BOOST_REQUIRE(database.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+    BOOST_CHECK(ReadBinaryFile(path) != external);
+    DiscardUncommittedPaymasterCheckpointJournal(database);
+    BOOST_CHECK(database.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+}
+
 BOOST_AUTO_TEST_CASE(checkpoint_journal_corruption_and_restoration_never_authorize_replay)
 {
     const auto environment = MakeProviderEnvironment(200000, 2000);

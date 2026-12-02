@@ -7,6 +7,7 @@
 
 #include <wallet/paymasterintegration.h>
 #include <wallet/paymasterconflicts.h>
+#include <wallet/paymastercheckpoint.h>
 #include <wallet/paymasterapplication_internal.h>
 #include <wallet/paymasterfinance.h>
 #include <paymaster/error.h>
@@ -141,6 +142,13 @@ void RunPeriodicPaymasterMaintenance(WalletContext& context, int64_t now)
     // ambiguous reservation, or exceeding an approved fee limit.
     bool all_equivocation_scans_succeeded{true};
     for (const std::shared_ptr<CWallet>& wallet : GetWallets(context)) {
+        {
+            // A failed checkpointed commit whose external checkpoint never
+            // advanced leaves an intent that fences ordinary coin selection.
+            // Discard it here instead of waiting for the next wallet load.
+            LOCK(wallet->cs_wallet);
+            DiscardUncommittedPaymasterCheckpointJournal(wallet->GetDatabase());
+        }
         const bool inbox_ok = RunPaymasterBackgroundWork(context, *wallet, [&] {
             std::string error;
             if (!DrainPaymasterEquivocationInbox(context, *wallet, error)) {

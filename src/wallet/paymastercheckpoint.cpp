@@ -1127,7 +1127,12 @@ bool PrepareMutationJournal(TransactionState& state, bool initial_native = false
 }
 } // namespace
 
-bool RecoverPaymasterCheckpointJournal(WalletDatabase& database, std::string& error)
+//! Resolve a durable checkpoint intent. Wallet load replays a committed intent
+//! (external checkpoint already advanced) against its exact prior rows, or
+//! discards an uncommitted one. At runtime only the uncommitted case is
+//! discarded: in-memory wallet state still reflects the aborted transaction,
+//! so a committed intent waits for the next load.
+static bool ResolvePaymasterCheckpointJournal(WalletDatabase& database, bool runtime_discard_only, std::string& error)
 {
     error.clear();
     auto batch = database.MakeBatch();
@@ -1157,14 +1162,19 @@ bool RecoverPaymasterCheckpointJournal(WalletDatabase& database, std::string& er
         const bool uncommitted_intent = journal.before
             ? external_status == DatabaseReadStatus::FOUND && external == *journal.before
             : external_status == DatabaseReadStatus::NOT_FOUND;
+        if (runtime_discard_only && !uncommitted_intent) return true;
         if ((!committed_intent && !uncommitted_intent) || !batch->TxnBegin())
             return fail("PAYMASTER_CHECKPOINT_JOURNAL_CONFLICT");
         // Re-read inside the transaction and under the same file/OS lock. An
         // unbound preparation-only intent is discarded, never spending authority.
+        // Its after-image was never externalized or committed, so later
+        // ordinary wallet writes to captured rows (coin locks, flags) are
+        // legitimate and need not match the captured before-image; only a
+        // committed intent replays against its exact prior rows.
         MutationJournal current;
         if (batch->ReadWithStatus(JOURNAL_KEY, current) != DatabaseReadStatus::FOUND ||
             !ValidJournal(current) || current.next.token != journal.next.token || !(current.next == journal.next) ||
-            !MatchesJournalBefore(*batch, journal) ||
+            (committed_intent && !MatchesJournalBefore(*batch, journal)) ||
             (committed_intent ? !ApplyJournalAfter(*batch, journal) : !batch->Erase(JOURNAL_KEY)) || !batch->TxnCommit()) {
             batch->TxnAbort();
             return fail("PAYMASTER_CHECKPOINT_JOURNAL_RECOVERY_FAILED");
@@ -1176,6 +1186,19 @@ bool RecoverPaymasterCheckpointJournal(WalletDatabase& database, std::string& er
     } catch (const std::exception&) {
         batch->TxnAbort();
         return fail("PAYMASTER_CHECKPOINT_JOURNAL_UNAVAILABLE");
+    }
+}
+
+bool RecoverPaymasterCheckpointJournal(WalletDatabase& database, std::string& error)
+{
+    return ResolvePaymasterCheckpointJournal(database, /*runtime_discard_only=*/false, error);
+}
+
+void DiscardUncommittedPaymasterCheckpointJournal(WalletDatabase& database)
+{
+    std::string error;
+    if (!ResolvePaymasterCheckpointJournal(database, /*runtime_discard_only=*/true, error)) {
+        LogPrintf("Paymaster checkpoint intent retained until wallet reload: %s\n", error);
     }
 }
 
