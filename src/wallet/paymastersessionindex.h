@@ -18,7 +18,8 @@ class WalletDatabase;
 /** Disposable scheduling progress, never financial authority. Independent
  * scans must not advance one another. Wallet unload discards all progress. */
 enum class PaymasterScan { QUOTE_EXPIRY, RECONCILIATION, CLIENT_FINALS, CAPACITY_SNAPSHOTS, RECOVERIES, PROVIDER_COMMITS, SIGNED_ATTEMPTS, POOL_SUCCESSORS,
-                          RELAY_PROVIDER_COMMITS, RELAY_SIGNED_ATTEMPTS, RELAY_CLIENT_FINALS, RECOVERY_POOL_SUCCESSORS, PROVIDER_CONFLICTS };
+                          RELAY_PROVIDER_COMMITS, RELAY_SIGNED_ATTEMPTS, RELAY_CLIENT_FINALS, RECOVERY_POOL_SUCCESSORS, PROVIDER_CONFLICTS,
+                          PROVIDER_SIGNED_CONFLICTS };
 struct PaymasterScanPosition {
     std::string request;
     uint256 record;

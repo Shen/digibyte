@@ -6443,6 +6443,36 @@ BOOST_FIXTURE_TEST_CASE(provider_final_commit_spends_budget_atomically,
         "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION: record=ProviderPoolEntry found=1 expected=2");
     BOOST_CHECK(unreadable_pool_mock.m_records == before_unreadable_pool);
 
+    {
+        // The commit-less closure pass needs a mature input conflict. Without
+        // one it keeps the signed attempt, its budget reservation and its pool
+        // source; elapsed time or a missing commit never releases them.
+        wallet::CWallet observed{m_node.chain.get(), "signed-attempt-closure",
+                         DuplicateSecurityFixtureDatabase(m_wallet.GetDatabase())};
+        BOOST_REQUIRE(observed.LoadWallet() == DBErrors::LOAD_OK);
+        size_t closed{1};
+        std::string closure_error;
+        BOOST_CHECK_MESSAGE(ReconcilePaymasterProviderSignedConflicts(
+                                observed, commit.committed_at, closed, closure_error),
+                            closure_error);
+        BOOST_CHECK_EQUAL(closed, 0U);
+        PaymasterStore observed_store{observed};
+        ProviderAttempt retained;
+        BOOST_REQUIRE(observed_store.GetAttempt(provider_signed.attempt_id, retained));
+        BOOST_CHECK(retained.state == AttemptState::PROVIDER_SIGNED);
+        ProviderCommitRecord absent;
+        BOOST_CHECK(!observed_store.GetProviderCommit(provider_signed.commit_key, absent));
+        ProviderBudgetLedger ledger;
+        std::vector<ProviderPoolEntry> pool;
+        BOOST_REQUIRE(ReadProviderSecurityState(observed, ledger, pool));
+        const ProviderBudgetReservation* reservation =
+            FindBudgetReservation(ledger, provider_signed.commit_key);
+        BOOST_REQUIRE(reservation != nullptr);
+        BOOST_CHECK(reservation->state == BudgetReservationState::RESERVED);
+        BOOST_REQUIRE_EQUAL(pool.size(), 1U);
+        BOOST_CHECK(pool.front().state == PoolEntryState::RESERVED);
+    }
+
     for (size_t failing_write = 0; failing_write < 6; ++failing_write) {
         database.FailWriteAt(failing_write);
         BOOST_CHECK(!store.CommitProviderFinalTransaction(

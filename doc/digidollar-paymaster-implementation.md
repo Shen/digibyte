@@ -589,6 +589,12 @@ Normal provider payments and alternative recoveries atomically close their
 authority, retain spent budget, release only their own reservations and classify
 each source from the actual UTXO set. Lost successors become terminal `released`
 dispositions, including after inventory compaction. Manual locks stay intact.
+A provider-signed attempt whose commit never became durable (a crash, or a
+failed second preflight followed by the client's `cancel_to_self`) uses the
+same proof: tip/periodic reconciliation (`ReconcilePaymasterProviderSignedConflicts`)
+commits the exact signed final without broadcast and settles it through this
+closure. Until that mature proof exists, its budget reservation and pool
+sources stay protected.
 Maintenance uses record version 5/state `conflict_settled`; versions 3/4 remain
 readable. Existing readers reject the new state rather than execute it.
 

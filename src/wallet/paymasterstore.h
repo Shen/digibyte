@@ -31,6 +31,7 @@ namespace wallet {
 
 class CWallet;
 class PaymasterInputConflictProof;
+enum class PaymasterScan;
 namespace test { class PaymasterLegacyFixtureAccess; }
 
 /** Paymaster reservations are hard safety locks. Unlike ordinary lockunspent
@@ -559,6 +560,10 @@ public:
         std::vector<DigiDollar::Paymaster::ProviderAttempt>& attempts, bool bounded) const;
     bool ListProviderSignedAttemptsWithoutCommit(
         std::vector<DigiDollar::Paymaster::ProviderAttempt>& attempts, bool bounded, bool relay_scan, bool& wrapped) const;
+    /** Bounded page with the caller's own disposable cursor, so independent
+     * background passes never advance each other's continuation. */
+    bool ListProviderSignedAttemptsWithoutCommit(
+        std::vector<DigiDollar::Paymaster::ProviderAttempt>& attempts, PaymasterScan scan, bool& wrapped) const;
 
     /** Persist a provider result monotonically. Once a final transaction is
      * durable, every later result must retain its exact TXID, witness and raw
@@ -840,6 +845,10 @@ public:
         const PaymasterInputConflictProof& proof, int64_t now, std::string& error);
 
 private:
+    //! Shared listing: a scan kind selects one bounded disposable page.
+    bool ListProviderSignedAttemptsWithoutCommitPage(
+        std::vector<DigiDollar::Paymaster::ProviderAttempt>& attempts,
+        std::optional<PaymasterScan> scan, bool& wrapped) const;
     friend class test::PaymasterLegacyFixtureAccess;
     // Retained only for constructing and validating historical fixture states.
     // Productive callers use the atomic payment/capacity and reconciliation

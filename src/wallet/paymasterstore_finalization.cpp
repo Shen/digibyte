@@ -783,12 +783,29 @@ bool PaymasterStore::ListProviderSignedAttemptsWithoutCommit(
 bool PaymasterStore::ListProviderSignedAttemptsWithoutCommit(
     std::vector<ProviderAttempt>& attempts, bool bounded, bool relay_scan, bool& wrapped) const
 {
+    if (bounded) {
+        return ListProviderSignedAttemptsWithoutCommit(
+            attempts, relay_scan ? PaymasterScan::RELAY_SIGNED_ATTEMPTS : PaymasterScan::SIGNED_ATTEMPTS, wrapped);
+    }
+    return ListProviderSignedAttemptsWithoutCommitPage(attempts, std::nullopt, wrapped);
+}
+
+bool PaymasterStore::ListProviderSignedAttemptsWithoutCommit(
+    std::vector<ProviderAttempt>& attempts, PaymasterScan scan, bool& wrapped) const
+{
+    return ListProviderSignedAttemptsWithoutCommitPage(attempts, scan, wrapped);
+}
+
+bool PaymasterStore::ListProviderSignedAttemptsWithoutCommitPage(
+    std::vector<ProviderAttempt>& attempts, std::optional<PaymasterScan> scan, bool& wrapped) const
+{
+    const bool bounded{scan.has_value()};
     wrapped = false;
     attempts.clear();
     LOCK(m_wallet.cs_wallet);
     WalletBatch batch{m_wallet.GetDatabase()};
     std::vector<PaymentSession> sessions;
-    PaymasterScanPage page{m_wallet.GetDatabase(), relay_scan ? PaymasterScan::RELAY_SIGNED_ATTEMPTS : PaymasterScan::SIGNED_ATTEMPTS};
+    PaymasterScanPage page{m_wallet.GetDatabase(), scan.value_or(PaymasterScan::SIGNED_ATTEMPTS)};
     std::string next;
     if (bounded ? !batch.ListPaymasterSessionsPage(page.after.request,
             PAYMASTER_BACKGROUND_SESSION_ROWS, PAYMASTER_BACKGROUND_SESSION_BYTES, sessions, next)

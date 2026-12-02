@@ -118,7 +118,15 @@ bool ReconcilePaymasterSessionsAtTip(CWallet& wallet, int64_t now, std::string& 
 {
     size_t closed_conflicts{0};
     std::string provider_error;
-    const bool provider_reconciled = ReconcilePaymasterProviderConflicts(wallet, now, closed_conflicts, provider_error);
+    bool provider_reconciled = ReconcilePaymasterProviderConflicts(wallet, now, closed_conflicts, provider_error);
+    // Signed attempts without a durable commit (failed second preflight or a
+    // crash before commit) are closed only by the same mature conflict proof.
+    size_t closed_signed{0};
+    std::string signed_error;
+    if (!ReconcilePaymasterProviderSignedConflicts(wallet, now, closed_signed, signed_error) && provider_reconciled) {
+        provider_reconciled = false;
+        provider_error = signed_error;
+    }
     std::vector<uint256> closed_clients;
     const bool reconciled = PaymasterStore{wallet}.ReconcileFinalSessionsAtTip(now, closed_clients, error);
     for (const auto& session : closed_clients) ReleaseClosedClientConnections(wallet, session);

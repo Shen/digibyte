@@ -1108,6 +1108,104 @@ static bool PromoteProviderSignedAttempt(
     return CommitProviderSignedCandidate(store, session, attempt, candidate, signed_result, committed, error);
 }
 
+//! Commit-less closure for a provider signature whose input was spent
+//! elsewhere before its atomic ProviderCommit became durable, for example
+//! after a failed second preflight followed by the client's cancel_to_self.
+//! Elapsed time never releases it: only a mature active-chain input conflict
+//! proves that the retained signed final can no longer execute. The exact
+//! signed attempt is then committed without broadcast and settled through
+//! the existing conflict closure, which keeps the budget spent, classifies
+//! pool sources from the UTXO set and invalidates the finance event.
+static bool SettleDefeatedProviderSignedAttempt(
+    CWallet& wallet,
+    const ProviderAttempt& attempt,
+    int64_t now,
+    bool& settled,
+    std::string& error)
+{
+    settled = false;
+    PaymasterStore store{wallet};
+    PaymentSession session;
+    PaymasterResult signed_result;
+    ProviderCommitRecord candidate;
+    if (!BuildProviderSignedCommitCandidate(store, attempt, now, session, signed_result, candidate, error)) return false;
+    ProviderCommitRecord existing;
+    // A committed attempt belongs to the ordinary commit conflict pass.
+    if (store.GetProviderCommit(attempt.commit_key, existing)) return true;
+    {
+        LOCK(wallet.cs_wallet);
+        const auto* known = wallet.GetWalletTx(candidate.final_txid);
+        if (known && (wallet.GetTxDepthInMainChain(*known) > 0 || known->InMempool())) return true;
+    }
+    if (wallet.chain().isInStempool(candidate.final_txid)) return true;
+    CMutableTransaction final_transaction;
+    try {
+        SpanReader stream{::PROTOCOL_VERSION, candidate.final_transaction};
+        stream >> final_transaction;
+        if (!stream.empty() || final_transaction.GetHash() != candidate.final_txid) {
+            throw std::ios_base::failure("invalid provider-signed final");
+        }
+    } catch (const std::exception&) {
+        error = "PAYMASTER_INVALID_PROVIDER_COMMIT";
+        return false;
+    }
+    const auto proof = ObservePaymasterInputConflict(wallet, CTransaction{final_transaction}, attempt.provider_id,
+        (HashWriter{} << candidate).GetHash(), now, error);
+    if (!proof) {
+        if (error == "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED") error.clear();
+        return error.empty();
+    }
+    CMutableTransaction validated;
+    ProviderCommitRecord committed;
+    if (!ValidateProviderSignedCommitAuthority(wallet, store, attempt, candidate, validated, error) ||
+        !CommitProviderSignedCandidate(store, session, attempt, candidate, signed_result, committed, error)) {
+        return false;
+    }
+    // A racing pass may have committed the same authority at another time.
+    // The proof binds this candidate, so the commit conflict pass settles it.
+    if ((HashWriter{} << committed).GetHash() != (HashWriter{} << candidate).GetHash()) return true;
+    if (!store.SettleProviderConflict(committed, *proof, now, error)) return false;
+    settled = true;
+    return true;
+}
+
+bool ReconcilePaymasterProviderSignedConflicts(CWallet& wallet, int64_t now, size_t& closed, std::string& error)
+{
+    closed = 0;
+    error.clear();
+    {
+        LOCK(wallet.cs_wallet);
+        WalletBatch batch{wallet.GetDatabase()};
+        ProviderIdentityRecord identity;
+        const auto identity_status = batch.ReadPaymasterIdentityWithStatus(identity);
+        if (identity_status == DatabaseReadStatus::NOT_FOUND) return true;
+        if (identity_status != DatabaseReadStatus::FOUND) {
+            error = "PAYMASTER_IDENTITY_DATABASE_READ";
+            return false;
+        }
+        if (!CheckPaymasterProviderRestoreGuard(wallet, error)) return false;
+    }
+    std::vector<ProviderAttempt> attempts;
+    bool wrapped{false};
+    if (!PaymasterStore{wallet}.ListProviderSignedAttemptsWithoutCommit(
+            attempts, PaymasterScan::PROVIDER_SIGNED_CONFLICTS, wrapped)) {
+        error = "PAYMASTER_PROVIDER_SIGNED_ATTEMPT_DATABASE_READ";
+        return false;
+    }
+    for (const ProviderAttempt& attempt : attempts) {
+        bool settled{false};
+        std::string attempt_error;
+        // A damaged or not yet provable attempt stays protected. It must
+        // neither stop independent closures nor stall other maintenance.
+        if (!SettleDefeatedProviderSignedAttempt(wallet, attempt, now, settled, attempt_error)) {
+            wallet.WalletLogPrintf("Paymaster provider-signed conflict closure deferred: %s\n", attempt_error);
+            continue;
+        }
+        if (settled) ++closed;
+    }
+    return true;
+}
+
 std::optional<PaymasterInputConflictProof> VerifyPaymasterInputConflict(
     CWallet& wallet, const CTransaction& original, const uint256& provider,
     const uint256& authority, const PaymasterConflictClosure& record, std::string& error)
