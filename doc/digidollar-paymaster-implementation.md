@@ -59,6 +59,17 @@ oversized admission proofs report `PAYMASTER_ANNOUNCEMENT_TOO_LARGE` and cannot
 start or refresh an active public offer. No automatic consolidation spend is
 authorized by this failure. Display names are bounded before decoder allocation.
 
+The identity signature binds admission creating transactions by txid only.
+Publishers and receivers therefore strip their witnesses before validation,
+storage and relay; the envelope validator rejects any remaining witness
+(`PAYMASTER_ANNOUNCEMENT_NONCANONICAL`). Gossip is negotiated only on ordinary
+full-relay connections: block-relay-only, feeler and addr-fetch links never
+exchange `SENDPMASTERS`, `GETPMASTERS` or `PMANNOUNCE`. A newly validated or
+locally published announcement goes to at most eight random negotiated peers.
+Every `PMANNOUNCE` sent to a peer, including `GETPMASTERS` replies, consumes
+one per-peer budget of 256 KiB per 60 seconds. Wallet code queues local
+announcements for the network thread instead of sending them itself.
+
 Authenticated Direct enqueue retains the local Core onion-transport
 classification. High-privacy recovery uses that observation, including for
 loopback onion forwarding and processing after disconnect. Unknown arrival
