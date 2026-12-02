@@ -516,6 +516,25 @@ bool Manager::AdmitAnnouncementTransport(int64_t peer_id, uint64_t keyed_netgrou
     return true;
 }
 
+void Manager::QueueAnnouncementRelay(const Announcement& announcement)
+{
+    if (!Enabled()) return;
+    LOCK(m_announcement_relay_mutex);
+    while (m_announcement_relays.size() >= MAX_PENDING_ANNOUNCEMENT_RELAYS) {
+        m_announcement_relays.pop_front();
+    }
+    m_announcement_relays.push_back(announcement);
+}
+
+std::vector<Announcement> Manager::TakeAnnouncementRelays()
+{
+    LOCK(m_announcement_relay_mutex);
+    std::vector<Announcement> pending{std::make_move_iterator(m_announcement_relays.begin()),
+                                      std::make_move_iterator(m_announcement_relays.end())};
+    m_announcement_relays.clear();
+    return pending;
+}
+
 bool Manager::AdmitAnnouncementProvider(const PaymasterId& provider_id, int64_t now)
 {
     if (!Enabled() || provider_id.IsNull() || now <= 0) return false;

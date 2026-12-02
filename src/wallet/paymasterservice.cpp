@@ -205,14 +205,9 @@ ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool
         }
         context.paymaster->SetProviderServiceStatus(
             wallet->GetName(), initial_state);
-        if (readiness.ready && !restricted && node->connman) {
-            node->connman->ForEachNode([&announcement, node](CNode* peer) {
-                if (!peer->fSuccessfullyConnected || peer->fDisconnect) return;
-                const CNetMsgMaker maker{peer->GetCommonVersion()};
-                node->connman->PushMessage(peer, maker.Make(NetMsgType::PMANNOUNCE,
-                                                            announcement));
-            });
-        }
+        // The network message thread relays it to negotiated gossip peers
+        // under the shared fan-out and per-peer byte budget.
+        if (readiness.ready && !restricted) context.paymaster->QueueAnnouncementRelay(announcement);
     }
     ProviderStartResult result;
     const auto lifecycle = CaptureProviderLifecycleStatus(*wallet, context, readiness, true);

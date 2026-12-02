@@ -286,6 +286,12 @@ struct Peer {
     std::optional<DigiDollar::Paymaster::ChannelChallenge> m_paymaster_challenge
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
     int64_t m_last_getpaymasters GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
+    /** One byte budget for every PMANNOUNCE sent to this peer, whether
+     * relayed, locally published or answering GETPMASTERS. */
+    DigiDollar::Paymaster::DirectRateBucket m_paymaster_announcement_budget
+        GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
+            DigiDollar::Paymaster::MAX_ANNOUNCEMENT_BYTES_PER_PEER_PER_WINDOW,
+            DigiDollar::Paymaster::PAYMASTER_RATE_WINDOW_SECONDS};
 
     struct TxRelay {
         mutable RecursiveMutex m_bloom_filter_mutex;
@@ -553,6 +559,12 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_recent_confirmed_transactions_mutex, !m_most_recent_block_mutex, !m_headers_presync_mutex, g_msgproc_mutex);
     bool SendMessages(CNode* pto) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_recent_confirmed_transactions_mutex, !m_most_recent_block_mutex, g_msgproc_mutex);
+
+    /** The single Paymaster gossip path: a bounded random subset of negotiated
+     * gossip peers, each charged against its shared announcement byte budget. */
+    void RelayPaymasterAnnouncement(const DigiDollar::Paymaster::Announcement& announcement,
+                                    std::optional<NodeId> source)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
 
     /** Implement PeerManager */
     void StartScheduledTasks(CScheduler& scheduler) override;
@@ -1202,6 +1214,15 @@ static bool IsPaymasterP2PActive(const ChainstateManager& chainman)
     const CBlockIndex* tip =
         WITH_LOCK(::cs_main, return chainman.ActiveChain().Tip());
     return DigiDollar::IsDigiDollarEnabled(tip, chainman);
+}
+
+/** Paymaster discovery gossip uses ordinary full-relay connections only.
+ * Block-relay-only connections must stay indistinguishable from ordinary
+ * block relay; feeler and addr-fetch connections are too short-lived. */
+static bool CanCarryPaymasterGossip(const CNode& node)
+{
+    return !node.IsPaymasterDirectConn() && !node.IsBlockOnlyConn() &&
+           !node.IsFeelerConn() && !node.IsAddrFetchConn();
 }
 
 /** Whether this peer can serve us blocks. */
@@ -4240,7 +4261,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // The outbound Paymaster half advertised before VERACK. Send the
         // ordinary capability advertisement, or acknowledge an inbound direct
         // marker, only once here.
-        if (!pfrom.IsPaymasterConn() && m_opts.paymaster && m_opts.paymaster->Enabled()) {
+        if (!pfrom.IsPaymasterConn() && m_opts.paymaster && m_opts.paymaster->Enabled() &&
+            (pfrom.IsPaymasterDirectConn() || CanCarryPaymasterGossip(pfrom))) {
             if (IsPaymasterP2PActive(m_chainman)) {
                 m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::SENDPMASTERS,
                                                            DigiDollar::Paymaster::PROTOCOL_VERSION,
@@ -4273,6 +4295,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             !IsPaymasterP2PActive(m_chainman)) return;
         if ((capabilities & ~(DigiDollar::Paymaster::CAP_DIRECT_CONNECTION |
                               DigiDollar::Paymaster::CAP_CHANNEL_AUTH)) != 0) return;
+        // Never negotiate gossip on a block-relay-only, feeler or addr-fetch
+        // connection, so the remote peer cannot use it to classify the link.
+        if (!pfrom.IsPaymasterDirectConn() && !CanCarryPaymasterGossip(pfrom)) return;
         if (peer->m_paymaster_negotiated) return; // Never renew negotiation deadlines.
         if (pfrom.m_paymaster_listener &&
             capabilities != (DigiDollar::Paymaster::CAP_DIRECT_CONNECTION |
@@ -4326,6 +4351,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         const auto announcements = m_opts.paymaster->GetDirectory().List(
             now, requested, rotation);
         for (const auto& announcement : announcements) {
+            if (!peer->m_paymaster_announcement_budget.Consume(
+                    GetSerializeSize(announcement, PROTOCOL_VERSION), now)) break;
             m_connman.PushMessage(
                 &pfrom, msgMaker.Make(NetMsgType::PMANNOUNCE, announcement));
         }
@@ -4370,16 +4397,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
 
-        m_connman.ForEachNode([this, &pfrom, &announcement](CNode* pnode) {
-            // Direct payment channels never carry gossip; PushMessage would
-            // discard the serialized announcement anyway.
-            if (pnode->GetId() == pfrom.GetId() || !pnode->fSuccessfullyConnected ||
-                pnode->IsPaymasterDirectConn()) return;
-            const PeerRef relay_peer = GetPeerRef(pnode->GetId());
-            if (!relay_peer || !relay_peer->m_paymaster_negotiated) return;
-            const CNetMsgMaker relay_maker{pnode->GetCommonVersion()};
-            m_connman.PushMessage(pnode, relay_maker.Make(NetMsgType::PMANNOUNCE, announcement));
-        });
+        RelayPaymasterAnnouncement(announcement, pfrom.GetId());
         return;
     }
 
@@ -7445,6 +7463,35 @@ bool PeerManagerImpl::SetupAddressRelay(const CNode& node, Peer& peer)
     return true;
 }
 
+void PeerManagerImpl::RelayPaymasterAnnouncement(const DigiDollar::Paymaster::Announcement& announcement,
+                                                 std::optional<NodeId> source)
+{
+    AssertLockHeld(g_msgproc_mutex);
+    const uint64_t bytes{GetSerializeSize(announcement, PROTOCOL_VERSION)};
+    std::vector<NodeId> candidates;
+    m_connman.ForEachNode([&](CNode* pnode) {
+        if ((source && pnode->GetId() == *source) || !pnode->fSuccessfullyConnected ||
+            pnode->fDisconnect || !CanCarryPaymasterGossip(*pnode)) return;
+        const PeerRef relay_peer = GetPeerRef(pnode->GetId());
+        if (relay_peer && relay_peer->m_paymaster_negotiated) candidates.push_back(pnode->GetId());
+    });
+    Shuffle(candidates.begin(), candidates.end(), m_rng);
+    const int64_t now{GetTime()};
+    size_t sent{0};
+    for (const NodeId id : candidates) {
+        if (sent == DigiDollar::Paymaster::MAX_ANNOUNCEMENT_RELAY_PEERS) break;
+        const PeerRef relay_peer = GetPeerRef(id);
+        if (!relay_peer || !relay_peer->m_paymaster_announcement_budget.Consume(bytes, now)) continue;
+        if (m_connman.ForNode(id, [&](CNode* pnode) {
+                m_connman.PushMessage(pnode, CNetMsgMaker{pnode->GetCommonVersion()}.Make(
+                                                 NetMsgType::PMANNOUNCE, announcement));
+                return true;
+            })) {
+            ++sent;
+        }
+    }
+}
+
 bool PeerManagerImpl::SendMessages(CNode* pto)
 {
     AssertLockHeld(g_msgproc_mutex);
@@ -7460,6 +7507,19 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
     // Don't send anything until the version handshake is complete
     if (!pto->fSuccessfullyConnected || pto->fDisconnect)
         return true;
+
+    // Locally published Paymaster announcements use the same gossip path and
+    // budgets as relayed ones. The queue is drained by whichever peer is
+    // serviced first; an empty queue costs one uncontended mutex.
+    if (m_opts.paymaster) {
+        const auto local_announcements = m_opts.paymaster->TakeAnnouncementRelays();
+        if (!local_announcements.empty() && IsPaymasterP2PActive(m_chainman)) {
+            const int64_t now{GetTime()};
+            for (const auto& announcement : local_announcements) {
+                if (announcement.expires_at > now) RelayPaymasterAnnouncement(announcement, std::nullopt);
+            }
+        }
+    }
 
     // If we get here, the outgoing message serialization version is set and can't change.
     const CNetMsgMaker msgMaker(pto->GetCommonVersion());

@@ -83,6 +83,13 @@ static constexpr size_t MAX_ANNOUNCEMENTS_PER_PEER_PER_WINDOW{16};
 static constexpr size_t MAX_ANNOUNCEMENTS_PER_NETGROUP_PER_WINDOW{16};
 static constexpr size_t MAX_ANNOUNCEMENTS_GLOBAL_PER_WINDOW{128};
 static constexpr size_t MAX_ANNOUNCEMENTS_PER_PROVIDER_PER_WINDOW{4};
+// Gossip reaches the network through a bounded random fan-out plus periodic
+// GETPMASTERS pulls. Every PMANNOUNCE sent to one peer, relayed or answering
+// GETPMASTERS, shares this per-peer byte budget per rate window, so admitted
+// announcements cannot be amplified across all ordinary connections.
+static constexpr size_t MAX_ANNOUNCEMENT_RELAY_PEERS{8};
+static constexpr uint64_t MAX_ANNOUNCEMENT_BYTES_PER_PEER_PER_WINDOW{256 * 1024};
+static constexpr size_t MAX_PENDING_ANNOUNCEMENT_RELAYS{8};
 
 using DirectPayload = std::variant<PaymasterCapacityRequest,
                                    PaymasterCapacityProof,
@@ -301,6 +308,12 @@ public:
      */
     bool AdmitAnnouncementTransport(int64_t peer_id, uint64_t keyed_netgroup, int64_t now);
     bool AdmitAnnouncementProvider(const PaymasterId& provider_id, int64_t now);
+    /** Hand a locally published announcement to the network message thread.
+     * Wallet code never pushes PMANNOUNCE itself: the peer manager applies the
+     * same negotiated-peer filter, fan-out and byte budget as for relays. The
+     * queue keeps the newest MAX_PENDING_ANNOUNCEMENT_RELAYS entries. */
+    void QueueAnnouncementRelay(const Announcement& announcement);
+    std::vector<Announcement> TakeAnnouncementRelays();
     /** Apply the wallet-configured quote-request ceiling after the target
      * provider is known but before chainstate, signature, or UTXO work. The
      * keyed netgroup is process-local and is never persisted as an address. */
@@ -631,6 +644,8 @@ private:
     std::map<uint64_t, RateWindow> m_announcement_netgroup_events GUARDED_BY(m_rate_mutex);
     std::map<PaymasterId, RateWindow> m_announcement_provider_events GUARDED_BY(m_rate_mutex);
     std::map<std::pair<PaymasterId, uint64_t>, RateWindow> m_provider_quote_netgroup_events GUARDED_BY(m_rate_mutex);
+    Mutex m_announcement_relay_mutex;
+    std::deque<Announcement> m_announcement_relays GUARDED_BY(m_announcement_relay_mutex);
     mutable Mutex m_provider_mutex;
     std::map<std::string, PaymasterId> m_running_providers GUARDED_BY(m_provider_mutex);
     std::map<std::string, PaymasterId> m_requested_provider_starts GUARDED_BY(m_provider_mutex);

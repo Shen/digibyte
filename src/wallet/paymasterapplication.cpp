@@ -768,14 +768,9 @@ bool PublishCurrentProviderAnnouncement(
         if (error.empty()) error = "PAYMASTER_ANNOUNCEMENT_REJECTED";
         return false;
     }
-    if (node->connman) {
-        node->connman->ForEachNode([&announcement, node](CNode* peer) {
-            if (!peer->fSuccessfullyConnected || peer->fDisconnect) return;
-            const CNetMsgMaker maker{peer->GetCommonVersion()};
-            node->connman->PushMessage(
-                peer, maker.Make(NetMsgType::PMANNOUNCE, announcement));
-        });
-    }
+    // Relay through the peer manager's single gossip path (negotiated peers,
+    // bounded fan-out and per-peer byte budget).
+    context.paymaster->QueueAnnouncementRelay(announcement);
     if (published) *published = std::move(announcement);
     return true;
 }

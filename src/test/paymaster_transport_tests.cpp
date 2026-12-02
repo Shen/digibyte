@@ -1039,4 +1039,58 @@ BOOST_AUTO_TEST_CASE(operator_stop_hold_is_wallet_scoped_and_explicitly_released
     BOOST_CHECK(!manager.IsProviderStopHeld("provider"));
 }
 
+BOOST_FIXTURE_TEST_CASE(gossip_is_never_negotiated_on_block_relay_feeler_or_addr_fetch_links, PaymasterChannelSetup)
+{
+    const std::atomic<bool> interrupt{false};
+    const auto negotiated = [&](NodeId id, ConnectionType type) {
+        in_addr address;
+        address.s_addr = htonl(0x01020300 + static_cast<uint32_t>(id));
+        CNode node{id, nullptr, CAddress{CService{address, 12024}, NODE_NETWORK}, static_cast<uint64_t>(id), 0,
+                   CAddress{}, "", type, false};
+        m_node.peerman->InitializeNode(node, NODE_NETWORK);
+        const CNetMsgMaker maker{::PROTOCOL_VERSION};
+        const uint64_t services{NODE_NETWORK | NODE_WITNESS};
+        const auto version = maker.Make(NetMsgType::VERSION, ::PROTOCOL_VERSION,
+            services, int64_t{0}, services, CAddress::V1_NETWORK(static_cast<const CService&>(node.addr)));
+        CDataStream version_stream{version.data, SER_NETWORK, ::PROTOCOL_VERSION};
+        m_node.peerman->ProcessMessage(node, NetMsgType::VERSION, version_stream, {}, interrupt);
+        CDataStream verack{SER_NETWORK, ::PROTOCOL_VERSION};
+        m_node.peerman->ProcessMessage(node, NetMsgType::VERACK, verack, {}, interrupt);
+        CDataStream capabilities{SER_NETWORK, ::PROTOCOL_VERSION};
+        capabilities << DigiDollar::Paymaster::PROTOCOL_VERSION << uint32_t{0};
+        m_node.peerman->ProcessMessage(node, NetMsgType::SENDPMASTERS, capabilities, {}, interrupt);
+        const bool result{node.m_paymaster_negotiated};
+        m_node.peerman->FinalizeNode(node);
+        return result;
+    };
+    // Ordinary full-relay links keep discovery gossip.
+    BOOST_CHECK(negotiated(20, ConnectionType::INBOUND));
+    BOOST_CHECK(negotiated(21, ConnectionType::OUTBOUND_FULL_RELAY));
+    // Block-relay-only links must stay indistinguishable from block relay;
+    // feeler and addr-fetch links are short-lived probes.
+    BOOST_CHECK(!negotiated(22, ConnectionType::BLOCK_RELAY));
+    BOOST_CHECK(!negotiated(23, ConnectionType::FEELER));
+    BOOST_CHECK(!negotiated(24, ConnectionType::ADDR_FETCH));
+}
+
+BOOST_AUTO_TEST_CASE(local_announcement_relay_queue_is_bounded_and_drained)
+{
+    Manager manager{true};
+    for (uint64_t sequence{1}; sequence <= MAX_PENDING_ANNOUNCEMENT_RELAYS + 2; ++sequence) {
+        Announcement announcement;
+        announcement.sequence = sequence;
+        manager.QueueAnnouncementRelay(announcement);
+    }
+    const auto pending = manager.TakeAnnouncementRelays();
+    BOOST_REQUIRE_EQUAL(pending.size(), MAX_PENDING_ANNOUNCEMENT_RELAYS);
+    // The newest announcements survive; each is relayed once.
+    BOOST_CHECK_EQUAL(pending.front().sequence, 3U);
+    BOOST_CHECK_EQUAL(pending.back().sequence, MAX_PENDING_ANNOUNCEMENT_RELAYS + 2);
+    BOOST_CHECK(manager.TakeAnnouncementRelays().empty());
+
+    Manager disabled{false};
+    disabled.QueueAnnouncementRelay(Announcement{});
+    BOOST_CHECK(disabled.TakeAnnouncementRelays().empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

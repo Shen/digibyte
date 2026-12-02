@@ -217,15 +217,19 @@ class PaymasterV9BridgeTest(DigiByteTestFramework):
             entry["provider_id"] for entry in provider_node.listpaymasters()
         }
 
-        self.log.info("The old bridge receives but does not relay Paymaster gossip")
-        # v9.26.5 does not expose unknown message commands through
-        # getpeerinfo.bytesrecv_per_msg. Its raw message capture still proves
-        # that the provider sent PMANNOUNCE to the old bridge, while the sent
-        # capture proves that the bridge never forwarded it.
-        self.wait_until(lambda: "pmannounce" in captured_message_types(
-            old_node.chain_path, "recv"))
-        assert "pmannounce" not in captured_message_types(
-            old_node.chain_path, "sent")
+        self.log.info("The old bridge neither receives nor relays Paymaster gossip")
+        # Announcements go only to peers that negotiated SENDPMASTERS, so the
+        # provider spends no gossip bandwidth on the old bridge. v9.26.5 does
+        # not expose unknown commands through getpeerinfo.bytesrecv_per_msg;
+        # its raw message capture covers both directions. The provider relays
+        # queued announcements before it sends this ping, so a completed round
+        # trip orders the check after any announcement it could have sent.
+        provider_node.ping()
+        self.wait_until(lambda: all(
+            "pingwait" not in peer for peer in provider_node.getpeerinfo()))
+        for direction in ("recv", "sent"):
+            assert "pmannounce" not in captured_message_types(
+                old_node.chain_path, direction)
         assert provider_id not in {
             entry["provider_id"] for entry in client_node.listpaymasters()
         }
