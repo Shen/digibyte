@@ -77,6 +77,27 @@ bool ValidateAnnouncementSize(const Announcement& announcement, std::string& err
     return true;
 }
 
+void NormalizeAnnouncementTransport(Announcement& announcement)
+{
+    for (AdmissionSlotProof& slot : announcement.admission_slots) {
+        for (CMutableTransaction* transaction : {&slot.dgb_creating_tx, &slot.carrier_creating_tx}) {
+            for (CTxIn& input : transaction->vin) input.scriptWitness.SetNull();
+        }
+    }
+}
+
+bool IsCanonicalAnnouncementTransport(const Announcement& announcement)
+{
+    for (const AdmissionSlotProof& slot : announcement.admission_slots) {
+        for (const CMutableTransaction* transaction : {&slot.dgb_creating_tx, &slot.carrier_creating_tx}) {
+            for (const CTxIn& input : transaction->vin) {
+                if (!input.scriptWitness.IsNull()) return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool ValidateAnnouncementEnvelope(const Announcement& announcement,
                                   const uint256& expected_genesis,
                                   int64_t now,
@@ -84,6 +105,10 @@ bool ValidateAnnouncementEnvelope(const Announcement& announcement,
                                   bool allow_local_endpoint)
 {
     if (!ValidateAnnouncementSize(announcement, error)) return false;
+    if (!IsCanonicalAnnouncementTransport(announcement)) {
+        error = "PAYMASTER_ANNOUNCEMENT_NONCANONICAL";
+        return false;
+    }
     if (announcement.version != PROTOCOL_VERSION || announcement.genesis_hash != expected_genesis) {
         error = "PAYMASTER_WRONG_PROTOCOL_OR_CHAIN";
         return false;

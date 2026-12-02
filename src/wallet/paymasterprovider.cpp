@@ -3424,6 +3424,9 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
         }
         announcement.admission_slots.push_back(std::move(slot));
     }
+    // Publish the one canonical encoding receivers store and relay; creating
+    // transactions are bound by txid, so their witnesses carry no evidence.
+    NormalizeAnnouncementTransport(announcement);
     announcement.identity_signature.resize(64);
     if (!ValidateAnnouncementSize(announcement, error)) return false;
     if (!identity_key.SignSchnorr(GetAnnouncementSignatureHash(announcement),

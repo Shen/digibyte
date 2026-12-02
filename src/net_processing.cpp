@@ -4340,6 +4340,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         DigiDollar::Paymaster::Announcement announcement;
         vRecv >> announcement;
         if (!vRecv.empty()) return;
+        // Store and relay only the canonical witness-free encoding.
+        DigiDollar::Paymaster::NormalizeAnnouncementTransport(announcement);
         const DigiDollar::Paymaster::PaymasterId provider_id{
             DigiDollar::Paymaster::GetPaymasterId(announcement.identity_key)};
         // A signed announcement arrives over several relay paths. Drop stale

@@ -128,6 +128,45 @@ BOOST_AUTO_TEST_CASE(validates_signed_envelope_and_monotonic_replacement)
     BOOST_CHECK_EQUAL(directory.Size(), 1U);
 }
 
+BOOST_AUTO_TEST_CASE(creating_transaction_witness_cannot_pad_a_signed_announcement)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    const uint256 genesis = uint256::ONE;
+    const int64_t now{100000};
+    auto announcement = SignedAnnouncement(key, genesis, 1, now);
+    for (auto& slot : announcement.admission_slots) {
+        slot.dgb_creating_tx.vin.emplace_back(COutPoint{uint256::ONE, 7});
+        slot.carrier_creating_tx.vin.emplace_back(COutPoint{uint256::ONE, 8});
+    }
+    announcement.identity_signature.assign(64, 0);
+    BOOST_REQUIRE(key.SignSchnorr(GetAnnouncementSignatureHash(announcement),
+                                  announcement.identity_signature, nullptr, uint256{}));
+    const uint256 signed_hash{GetAnnouncementSignatureHash(announcement)};
+    const size_t canonical_size{GetSerializeSize(announcement, ::PROTOCOL_VERSION)};
+    std::string error;
+    BOOST_REQUIRE(IsCanonicalAnnouncementTransport(announcement));
+    BOOST_REQUIRE_MESSAGE(ValidateAnnouncementEnvelope(announcement, genesis, now, error), error);
+
+    // A relay can append witness bytes: the identity signature binds txids
+    // only, so it still verifies, but the envelope is no longer canonical.
+    auto padded{announcement};
+    padded.admission_slots.front().dgb_creating_tx.vin.front().scriptWitness.stack.assign(
+        4, std::vector<unsigned char>(1024, 0x51));
+    padded.admission_slots.back().carrier_creating_tx.vin.front().scriptWitness.stack.push_back({0x01});
+    BOOST_CHECK(GetAnnouncementSignatureHash(padded) == signed_hash);
+    BOOST_CHECK_GT(GetSerializeSize(padded, ::PROTOCOL_VERSION), canonical_size + 4096);
+    BOOST_CHECK(!IsCanonicalAnnouncementTransport(padded));
+    BOOST_CHECK(!ValidateAnnouncementEnvelope(padded, genesis, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_ANNOUNCEMENT_NONCANONICAL");
+
+    NormalizeAnnouncementTransport(padded);
+    BOOST_CHECK(IsCanonicalAnnouncementTransport(padded));
+    BOOST_CHECK(GetAnnouncementSignatureHash(padded) == signed_hash);
+    BOOST_CHECK_EQUAL(GetSerializeSize(padded, ::PROTOCOL_VERSION), canonical_size);
+    BOOST_CHECK_MESSAGE(ValidateAnnouncementEnvelope(padded, genesis, now, error), error);
+}
+
 BOOST_AUTO_TEST_CASE(announcement_wire_size_and_name_are_bounded_before_intake)
 {
     CKey key;

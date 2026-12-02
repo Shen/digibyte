@@ -101,6 +101,12 @@ struct Announcement {
 PaymasterId GetPaymasterId(const XOnlyPubKey& identity_key);
 /** Publisher and receiver share the exact serialized envelope limit. */
 bool ValidateAnnouncementSize(const Announcement& announcement, std::string& error);
+/** The identity signature binds admission creating transactions by txid only,
+ * so a relay could append witness bytes without invalidating it. Publishers
+ * and receivers strip creating-transaction witnesses before validation,
+ * storage and relay; the envelope validator accepts only this encoding. */
+void NormalizeAnnouncementTransport(Announcement& announcement);
+bool IsCanonicalAnnouncementTransport(const Announcement& announcement);
 uint256 GetAnnouncementSignatureHash(const Announcement& announcement);
 bool ValidateAnnouncementEnvelope(const Announcement& announcement,
                                   const uint256& expected_genesis,
