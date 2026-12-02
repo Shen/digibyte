@@ -896,15 +896,19 @@ bool InsertAndBroadcastExactPaymasterTransaction(
     return true;
 }
 
-static bool PromoteProviderSignedAttempt(
-    CWallet& wallet,
+//! Exact commit candidate for a durable PROVIDER_SIGNED attempt whose atomic
+//! ProviderCommit is missing. Crash promotion and defeated-input closure
+//! rebuild the same record from the attempt's private signed result.
+static bool BuildProviderSignedCommitCandidate(
+    PaymasterStore& store,
     const ProviderAttempt& attempt,
     int64_t now,
-    ProviderCommitRecord& committed,
+    PaymentSession& session,
+    PaymasterResult& signed_result,
+    ProviderCommitRecord& candidate,
     std::string& error)
 {
     error.clear();
-    PaymasterStore store{wallet};
     if (now <= 0 || attempt.state != AttemptState::PROVIDER_SIGNED ||
         attempt.provider_signed_at <= 0 ||
         attempt.provider_signed_at > attempt.retry_until ||
@@ -913,7 +917,6 @@ static bool PromoteProviderSignedAttempt(
         return false;
     }
 
-    PaymentSession session;
     if (!store.GetSessionBySessionId(attempt.session_id, session) ||
         !session.provider_side ||
         std::find(session.attempt_ids.begin(), session.attempt_ids.end(),
@@ -922,7 +925,6 @@ static bool PromoteProviderSignedAttempt(
         return false;
     }
 
-    PaymasterResult signed_result;
     try {
         SpanReader result_stream{::PROTOCOL_VERSION,
                                  attempt.provider_signed_result};
@@ -968,7 +970,7 @@ static bool PromoteProviderSignedAttempt(
         return false;
     }
 
-    ProviderCommitRecord candidate;
+    candidate = {};
     candidate.commit_key = attempt.commit_key;
     candidate.provider_id = attempt.provider_id;
     candidate.quote_id = attempt.quote_id;
@@ -986,42 +988,40 @@ static bool PromoteProviderSignedAttempt(
     }
     candidate.committed_at = std::max(now, attempt.provider_signed_at);
     candidate.retry_until = attempt.retry_until;
+    return true;
+}
 
-    const auto same_commit = [](const ProviderCommitRecord& lhs,
-                                const ProviderCommitRecord& rhs) {
-        return lhs.version == rhs.version &&
-               lhs.commit_key == rhs.commit_key &&
-               lhs.provider_id == rhs.provider_id &&
-               lhs.quote_id == rhs.quote_id &&
-               lhs.template_commitment == rhs.template_commitment &&
-               lhs.final_txid == rhs.final_txid &&
-               lhs.raw_transaction_hash == rhs.raw_transaction_hash &&
-               lhs.final_transaction == rhs.final_transaction &&
-               lhs.provider_inputs == rhs.provider_inputs &&
-               lhs.committed_at == rhs.committed_at &&
-               lhs.retry_until == rhs.retry_until;
-    };
-    const auto same_durable_winner = [&](const ProviderCommitRecord& winner) {
-        if (winner.committed_at < attempt.provider_signed_at) return false;
-        ProviderCommitRecord candidate_at_winner_time{candidate};
-        candidate_at_winner_time.committed_at = winner.committed_at;
-        return same_commit(winner, candidate_at_winner_time);
-    };
-    // The startup scan intentionally selected an orphan, but another recovery
-    // pass may have committed it before this pass acquired the database lock.
-    // The winner's database commit time is authoritative and may differ from
-    // this pass's wall clock. Adopt only that timestamp for comparison; every
-    // signed authority, transaction, input and retry field must still match
-    // byte-for-byte.
-    if (store.GetProviderCommit(attempt.commit_key, committed)) {
-        if (!same_durable_winner(committed)) {
-            error = "PAYMASTER_PROVIDER_COMMIT_CONFLICT";
-            return false;
-        }
-        return true;
-    }
+//! Another pass may already have committed the same authority. The winner's
+//! database commit time is authoritative and may differ from this pass's
+//! wall clock; every signed authority, transaction, input and retry field
+//! must still match byte-for-byte.
+static bool IsSameDurableProviderCommit(const ProviderAttempt& attempt,
+                                        const ProviderCommitRecord& candidate,
+                                        const ProviderCommitRecord& winner)
+{
+    return winner.committed_at >= attempt.provider_signed_at &&
+           winner.version == candidate.version &&
+           winner.commit_key == candidate.commit_key &&
+           winner.provider_id == candidate.provider_id &&
+           winner.quote_id == candidate.quote_id &&
+           winner.template_commitment == candidate.template_commitment &&
+           winner.final_txid == candidate.final_txid &&
+           winner.raw_transaction_hash == candidate.raw_transaction_hash &&
+           winner.final_transaction == candidate.final_transaction &&
+           winner.provider_inputs == candidate.provider_inputs &&
+           winner.retry_until == candidate.retry_until;
+}
 
-    CMutableTransaction validated;
+//! Execution authority shared by crash promotion and defeated-input closure;
+//! only the chain evidence checked afterwards differs between them.
+static bool ValidateProviderSignedCommitAuthority(
+    CWallet& wallet,
+    PaymasterStore& store,
+    const ProviderAttempt& attempt,
+    const ProviderCommitRecord& candidate,
+    CMutableTransaction& validated,
+    std::string& error)
+{
     if (!ValidateProviderCommitForExecution(
             attempt, candidate, candidate.committed_at, validated, error) ||
         !store.ValidateProviderBudgetAuthorization(
@@ -1037,12 +1037,18 @@ static bool PromoteProviderSignedAttempt(
         }
         return false;
     }
-    ExactFinalTransactionPreflight preflight;
-    if (!PreflightExactPaymasterFinalTransaction(
-            wallet, MakeTransactionRef(validated),
-            ExactFinalTxIndexMode::NONBLOCKING, preflight, error)) {
-        return false;
-    }
+    return true;
+}
+
+static bool CommitProviderSignedCandidate(
+    PaymasterStore& store,
+    const PaymentSession& session,
+    const ProviderAttempt& attempt,
+    const ProviderCommitRecord& candidate,
+    const PaymasterResult& signed_result,
+    ProviderCommitRecord& committed,
+    std::string& error)
+{
     const std::optional<uint256> sponsorship_hash =
         attempt.sponsorship_capability_hash.IsNull() ? std::nullopt : std::optional<uint256>{attempt.sponsorship_capability_hash};
     if (!store.CommitProviderFinalTransaction(
@@ -1054,7 +1060,7 @@ static bool PromoteProviderSignedAttempt(
         // hard failure.
         ProviderCommitRecord raced;
         if (!store.GetProviderCommit(attempt.commit_key, raced)) return false;
-        if (!same_durable_winner(raced)) {
+        if (!IsSameDurableProviderCommit(attempt, candidate, raced)) {
             error = "PAYMASTER_PROVIDER_COMMIT_CONFLICT";
             return false;
         }
@@ -1067,6 +1073,39 @@ static bool PromoteProviderSignedAttempt(
         return false;
     }
     return true;
+}
+
+static bool PromoteProviderSignedAttempt(
+    CWallet& wallet,
+    const ProviderAttempt& attempt,
+    int64_t now,
+    ProviderCommitRecord& committed,
+    std::string& error)
+{
+    PaymasterStore store{wallet};
+    PaymentSession session;
+    PaymasterResult signed_result;
+    ProviderCommitRecord candidate;
+    if (!BuildProviderSignedCommitCandidate(store, attempt, now, session, signed_result, candidate, error)) return false;
+    // The startup scan intentionally selected an orphan, but another recovery
+    // pass may have committed it before this pass acquired the database lock.
+    if (store.GetProviderCommit(attempt.commit_key, committed)) {
+        if (!IsSameDurableProviderCommit(attempt, candidate, committed)) {
+            error = "PAYMASTER_PROVIDER_COMMIT_CONFLICT";
+            return false;
+        }
+        return true;
+    }
+
+    CMutableTransaction validated;
+    if (!ValidateProviderSignedCommitAuthority(wallet, store, attempt, candidate, validated, error)) return false;
+    ExactFinalTransactionPreflight preflight;
+    if (!PreflightExactPaymasterFinalTransaction(
+            wallet, MakeTransactionRef(validated),
+            ExactFinalTxIndexMode::NONBLOCKING, preflight, error)) {
+        return false;
+    }
+    return CommitProviderSignedCandidate(store, session, attempt, candidate, signed_result, committed, error);
 }
 
 std::optional<PaymasterInputConflictProof> VerifyPaymasterInputConflict(
