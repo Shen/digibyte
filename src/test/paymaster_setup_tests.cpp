@@ -1379,6 +1379,40 @@ BOOST_AUTO_TEST_CASE(node_prerequisites_preserve_suitable_existing_budgets)
     BOOST_CHECK_EQUAL(repair.find_value("txindex").getInt<int>(), 1);
     BOOST_CHECK(repair.find_value("paymastermaxoutbound").isNull());
 }
+BOOST_AUTO_TEST_CASE(existing_provider_setup_refuses_open_funding_plan_before_any_mutation)
+{
+    auto snapshot = Snapshot();
+    auto provider = snapshot.find_value("provider");
+    provider.pushKV("settings_present", true);
+    provider.pushKV("enabled", true);
+    provider.pushKV("autostart", true);
+    provider.pushKV("provider_id", "existing");
+    provider.pushKV("preparation", UniValue{UniValue::VARR});
+    snapshot.pushKV("provider", provider);
+    // No open plan: the ordinary re-setup starts with its pause step.
+    BOOST_CHECK_EQUAL(BuildSetupPlan(snapshot, Choices()).front().method, "stoppaymaster");
+
+    UniValue record{UniValue::VOBJ}, records{UniValue::VARR};
+    record.pushKV("state", "pending_creation");
+    record.pushKV("maximum_fee_satoshis", 123456);
+    records.push_back(record);
+    provider.pushKV("preparation", records);
+    snapshot.pushKV("provider", provider);
+    const auto pending = [](const std::runtime_error& error) {
+        return std::string{error.what()}.rfind("PAYMASTER_SETUP_PREPARATION_PENDING", 0) == 0;
+    };
+    // Refused while building the plan, so neither frontend pauses the provider
+    // or saves new policy before the funding review would fail.
+    BOOST_CHECK_EXCEPTION(BuildSetupPlan(snapshot, Choices()), std::runtime_error, pending);
+    BOOST_CHECK_EXCEPTION((SetupWorkflow{snapshot, Choices()}), std::runtime_error, pending);
+
+    provider.pushKV("preparation", "unavailable");
+    snapshot.pushKV("provider", provider);
+    BOOST_CHECK_EXCEPTION(BuildSetupPlan(snapshot, Choices()), std::runtime_error, [](const std::runtime_error& error) {
+        return std::string{error.what()} == "PAYMASTER_SETUP_STATUS_INCOMPLETE";
+    });
+}
+
 BOOST_AUTO_TEST_CASE(resume_preserves_approved_setup_fee)
 {
     auto snapshot = Snapshot();

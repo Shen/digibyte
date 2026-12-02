@@ -518,7 +518,10 @@ Their shared `SetupWorkflow` owns step progression, saved-state verification,
 exact funding review and retry reconciliation. Frontends execute its effects and
 retain their own input, presentation and unlock lifetimes. A lost setter reply
 is reconciled before replay; a lost funding reply grants no approval for another
-plan.
+plan. Setup of an existing provider is refused before its first write
+(`PAYMASTER_SETUP_PREPARATION_PENDING`) while an earlier finite funding plan is
+open; otherwise its pause and new policy would leave a disabled provider with a
+plan that policy can no longer execute.
 
 Maintenance reconciliation keeps record timestamps and the ledger accounting
 high-water mark monotonic. Saved policy revisions can advance accounting time

@@ -945,6 +945,19 @@ std::vector<SetupStep> BuildSetupPlan(const UniValue& snapshot, const SetupChoic
     const auto& provider = snapshot.find_value("provider");
     if (provider.find_value("provider_id").isNull() && !IsValidPaymasterDisplayName(choices.display_name))
         throw std::runtime_error("PAYMASTER_INVALID_DISPLAY_NAME");
+    // Setup of an existing provider pauses it and saves new policy before it
+    // can review new funding. With an earlier finite plan still open, that
+    // review fails only afterwards and leaves the provider disabled with a plan
+    // its new policy cannot execute. Refuse before any mutation instead. The
+    // operator snapshot lists only open preparation records.
+    if (provider.find_value("settings_present").isTrue()) {
+        const auto& preparation = provider.find_value("preparation");
+        if (!preparation.isNull() && !preparation.isArray()) throw std::runtime_error("PAYMASTER_SETUP_STATUS_INCOMPLETE");
+        if (preparation.isArray() && !preparation.empty()) {
+            throw std::runtime_error("PAYMASTER_SETUP_PREPARATION_PENDING: an earlier reserve-funding plan is still open. "
+                                     "Enable the provider so it can finish, or cancel its uncreated preparation, before running setup again");
+        }
+    }
     std::vector<SetupStep> steps;
     auto add = [&](std::string method, const UniValue& input, const UniValue& expected, std::string field = {}, bool unlock = false) {
         SetupStep step;
