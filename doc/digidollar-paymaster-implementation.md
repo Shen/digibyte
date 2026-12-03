@@ -209,6 +209,15 @@ replay repair. Existing checkpoint preparation/commit ordering remains intact.
 Client unsigned cancellation and recovery expiry/pruning require readable, absent
 independent authority records before releasing financial bindings; unknown
 versions and read failures cannot substitute for absence.
+Local absence proves nothing about a signature given after a restored backup
+was made. `RestoreWallet` therefore calls `MarkPaymasterClientRestored` next to
+the provider guard; when a client session (or an unreadable session page)
+exists it stores the latest restore time in a versioned `pmclientrestore`
+record and adds a warning. `LoadClientSessionView` sets
+`authorization_may_exist` for a client session created before that time unless
+it was already terminal before it, which also withholds `unsigned_closed`. The
+marker blocks no action, because spending the inputs defeats any signature; an
+unknown version or unreadable marker fails the view and a later restore.
 The same session-wide check covers client quote expiry, unsigned abandonment
 and fallback, including idempotent success paths and every historical attempt.
 It also checks self/alternative recovery authority. Accepted unsigned terms and

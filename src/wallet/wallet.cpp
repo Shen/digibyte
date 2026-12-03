@@ -554,10 +554,13 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
         auto database = MakeWalletDatabase(wallet_name, options, status, error);
         if (database) {
             bool guarded{false};
+            bool client_marked{false};
             std::string restore_error;
-            if (MarkPaymasterProviderRestored(*database, guarded, restore_error)) {
+            if (MarkPaymasterProviderRestored(*database, guarded, restore_error) &&
+                MarkPaymasterClientRestored(*database, GetTime(), client_marked, restore_error)) {
                 database.reset();
                 if (guarded) warnings.push_back(_("This provider wallet was restored from a backup. New Paymaster payments and reserve spending are blocked because the backup may omit signed transactions and spent fee budgets. Already recorded exact transactions can still be recovered."));
+                if (client_marked) warnings.push_back(_("This wallet has Paymaster payments from before the backup. A payment you signed after the backup was made can still be completed by its provider, so these payments are no longer shown as safely closed. Check your transaction history before paying again."));
                 wallet = LoadWallet(context, wallet_name, load_on_start, options, status, error, warnings);
             } else {
                 error = Untranslated(restore_error);

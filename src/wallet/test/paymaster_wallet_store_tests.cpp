@@ -1425,6 +1425,95 @@ BOOST_AUTO_TEST_CASE(client_session_pages_bound_raw_rows_before_filtering)
         [](const auto& e) { return e.kind == DigiDollar::Paymaster::ErrorKind::WALLET; });
 }
 
+BOOST_AUTO_TEST_CASE(restored_client_sessions_no_longer_prove_unsigned_closure)
+{
+    SyncWithValidationInterfaceQueue();
+    auto owned = std::make_unique<SessionIndexDatabase>();
+    auto& db = *owned;
+    const auto make_session = [](unsigned id, bool provider_side, SessionState state,
+                                 int64_t created_at, int64_t updated_at) {
+        PaymentSession session;
+        session.request_id = strprintf("550e8400-e29b-41d4-a716-%012u", id);
+        session.session_id = uint256S(strprintf("%064x", id));
+        session.provider_side = provider_side;
+        session.state = state;
+        session.created_at = created_at;
+        session.updated_at = updated_at;
+        return session;
+    };
+    const PaymentSession provider = make_session(201, true, SessionState::CREATED, 100, 100);
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSession(provider));
+
+    // Provider sessions alone need no client marker.
+    bool marked{true};
+    int64_t restored_at{-1};
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(db, 150, marked, error), error);
+    BOOST_CHECK(!marked);
+    BOOST_REQUIRE(ReadPaymasterClientRestoredAt(db, restored_at, error));
+    BOOST_CHECK_EQUAL(restored_at, 0);
+
+    // One session closed in the backup, one still open at the restore.
+    const PaymentSession closed_before = make_session(202, false, SessionState::FAILED, 100, 120);
+    PaymentSession open_at_restore = make_session(203, false, SessionState::CREATED, 100, 100);
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSession(closed_before));
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSession(open_at_restore));
+    BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(db, 150, marked, error), error);
+    BOOST_CHECK(marked);
+    // A later restore of an older backup keeps the latest restore time.
+    BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(db, 140, marked, error), error);
+    BOOST_REQUIRE(ReadPaymasterClientRestoredAt(db, restored_at, error));
+    BOOST_CHECK_EQUAL(restored_at, 150);
+
+    wallet::CWallet wallet{m_node.chain.get(), "restored-client", std::move(owned)};
+    LOCK(wallet.cs_wallet);
+    PaymasterStore store{wallet};
+    using wallet::paymaster_app::ClientSessionView;
+    using wallet::paymaster_app::LoadClientSessionView;
+
+    // A session closed in the backup could not be signed afterwards.
+    ClientSessionView closed_view;
+    BOOST_REQUIRE_MESSAGE(LoadClientSessionView(store, closed_before, 160, closed_view, error), error);
+    BOOST_CHECK(closed_view.unsigned_closed);
+    BOOST_CHECK(!closed_view.authorization_may_exist);
+    BOOST_CHECK(!closed_view.requires_attention);
+
+    // An open one may have been signed after the backup. Nothing is blocked:
+    // spending its inputs still defeats any such signature.
+    ClientSessionView open_view;
+    BOOST_REQUIRE_MESSAGE(LoadClientSessionView(store, open_at_restore, 160, open_view, error), error);
+    BOOST_CHECK(open_view.authorization_may_exist);
+    BOOST_CHECK(std::find(open_view.allowed_actions.begin(), open_view.allowed_actions.end(),
+                          "abandon_unsigned") != open_view.allowed_actions.end());
+
+    // Closing it after the restore no longer proves unsigned closure.
+    open_at_restore.state = SessionState::FAILED;
+    open_at_restore.updated_at = 155;
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSession(open_at_restore));
+    ClientSessionView closed_after_view;
+    BOOST_REQUIRE_MESSAGE(LoadClientSessionView(store, open_at_restore, 160, closed_after_view, error), error);
+    BOOST_CHECK(!closed_after_view.unsigned_closed);
+    BOOST_CHECK(closed_after_view.authorization_may_exist);
+    BOOST_CHECK(closed_after_view.requires_attention);
+    BOOST_CHECK(wallet::paymaster_app::IsActiveClientSession(open_at_restore, closed_after_view));
+
+    // Sessions created after the restore are unaffected.
+    const PaymentSession created_after = make_session(204, false, SessionState::FAILED, 151, 152);
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSession(created_after));
+    ClientSessionView after_view;
+    BOOST_REQUIRE_MESSAGE(LoadClientSessionView(store, created_after, 160, after_view, error), error);
+    BOOST_CHECK(after_view.unsigned_closed);
+    BOOST_CHECK(!after_view.authorization_may_exist);
+
+    // An unknown marker version fails closed for views and later restores.
+    BOOST_REQUIRE(db.MakeBatch()->Write(std::string{"pmclientrestore"}, std::make_pair(uint8_t{2}, int64_t{150})));
+    ClientSessionView unknown_view;
+    BOOST_CHECK(!LoadClientSessionView(store, created_after, 160, unknown_view, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_RESTORE_MARKER_INVALID");
+    BOOST_CHECK(!MarkPaymasterClientRestored(db, 170, marked, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_RESTORE_MARKER_INVALID");
+}
+
 BOOST_AUTO_TEST_CASE(provider_capacity_pages_bound_scanned_rows_and_bytes)
 {
     SessionIndexDatabase database;

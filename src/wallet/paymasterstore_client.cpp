@@ -22,6 +22,7 @@
 #include <tinyformat.h>
 #include <util/time.h>
 #include <version.h>
+#include <wallet/paymasteridentity.h>
 #include <wallet/paymasterpsbt.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
@@ -375,6 +376,11 @@ bool PaymasterStore::CheckClientSessionSummaryEvidence(const PaymentSession& ses
         return false;
     }
     return CheckIndexedClientAuthorizationEvidence(batch, current, error);
+}
+
+bool PaymasterStore::GetClientRestoredAt(int64_t& restored_at, std::string& error) const
+{
+    return ReadPaymasterClientRestoredAt(m_wallet.GetDatabase(), restored_at, error);
 }
 
 bool PaymasterStore::GetClientAuthorizationState(

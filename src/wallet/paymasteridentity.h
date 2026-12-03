@@ -26,6 +26,16 @@ bool CheckPaymasterProviderWallet(const CWallet& wallet, std::string& error);
  * spending approvals. Client-only backups are unchanged. */
 bool MarkPaymasterProviderRestored(WalletDatabase& database, bool& guarded, std::string& error);
 
+/** Called on the copied database next to MarkPaymasterProviderRestored. A
+ * backup can predate a signature the user gave later, so local records can no
+ * longer prove that a client session open before this restore stayed
+ * unsigned. Writes the restore time (keeping the latest) only when a client
+ * session, or an unreadable session page, exists; it blocks no action. */
+bool MarkPaymasterClientRestored(WalletDatabase& database, int64_t now, bool& marked, std::string& error);
+/** restored_at is 0 without a marker. Unknown versions and read failures
+ * return PAYMASTER_CLIENT_RESTORE_MARKER_INVALID. */
+bool ReadPaymasterClientRestoredAt(WalletDatabase& database, int64_t& restored_at, std::string& error);
+
 /** Gate new provider authority and reserve spending. Malformed or unsupported
  * markers fail closed. Exact, already durable signed recovery does not call
  * this gate and remains available without creating any new signature. The

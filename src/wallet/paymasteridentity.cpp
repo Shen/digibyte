@@ -14,13 +14,16 @@
 #include <chainparams.h>
 #include <key.h>
 #include <paymaster/directory.h>
+#include <paymaster/reservation.h>
 #include <script/signingprovider.h>
+#include <serialize.h>
 #include <script/standard.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 
 #include <algorithm>
+#include <vector>
 
 namespace wallet {
 using DigiDollar::Paymaster::ProviderBackupStatus;
@@ -99,6 +102,77 @@ bool MarkPaymasterProviderRestored(WalletDatabase& database, bool& guarded, std:
         return false;
     }
     guarded = true;
+    return true;
+}
+
+namespace {
+const std::string CLIENT_RESTORE_KEY{"pmclientrestore"};
+
+struct ClientRestoreMarker {
+    static constexpr uint8_t CURRENT_VERSION{1};
+    uint8_t version{CURRENT_VERSION};
+    int64_t restored_at{0};
+    SERIALIZE_METHODS(ClientRestoreMarker, obj) { READWRITE(obj.version, obj.restored_at); }
+};
+
+bool MayHavePaymasterClientSession(WalletDatabase& database)
+{
+    WalletBatch batch{database};
+    std::string after;
+    do {
+        std::vector<DigiDollar::Paymaster::PaymentSession> sessions;
+        std::string next;
+        // An unreadable page cannot prove that no client session exists.
+        if (!batch.ListPaymasterSessionsPage(after, 100, 100 * 8192, sessions, next)) return true;
+        for (const auto& session : sessions) {
+            if (!session.provider_side) return true;
+        }
+        after = std::move(next);
+    } while (!after.empty());
+    return false;
+}
+} // namespace
+
+bool MarkPaymasterClientRestored(WalletDatabase& database, int64_t now, bool& marked, std::string& error)
+{
+    error.clear();
+    marked = false;
+    if (now <= 0) {
+        error = "PAYMASTER_CLIENT_RESTORE_MARKER_INVALID";
+        return false;
+    }
+    int64_t previous{0};
+    if (!ReadPaymasterClientRestoredAt(database, previous, error)) return false;
+    if (!MayHavePaymasterClientSession(database)) return true;
+    // Keep the latest restore: a later restore may use an older backup.
+    const ClientRestoreMarker marker{ClientRestoreMarker::CURRENT_VERSION, std::max(previous, now)};
+    auto batch = database.MakeBatch();
+    if (!batch->TxnBegin()) {
+        error = "PAYMASTER_CLIENT_RESTORE_DATABASE_WRITE";
+        return false;
+    }
+    if (!batch->Write(CLIENT_RESTORE_KEY, marker) || !batch->TxnCommit()) {
+        batch->TxnAbort();
+        error = "PAYMASTER_CLIENT_RESTORE_DATABASE_WRITE";
+        return false;
+    }
+    marked = true;
+    return true;
+}
+
+bool ReadPaymasterClientRestoredAt(WalletDatabase& database, int64_t& restored_at, std::string& error)
+{
+    error.clear();
+    restored_at = 0;
+    ClientRestoreMarker marker;
+    const auto status = database.MakeBatch()->ReadWithStatus(CLIENT_RESTORE_KEY, marker);
+    if (status == DatabaseReadStatus::NOT_FOUND) return true;
+    if (status != DatabaseReadStatus::FOUND || marker.version != ClientRestoreMarker::CURRENT_VERSION ||
+        marker.restored_at <= 0) {
+        error = "PAYMASTER_CLIENT_RESTORE_MARKER_INVALID";
+        return false;
+    }
+    restored_at = marker.restored_at;
     return true;
 }
 

@@ -711,7 +711,12 @@ token and check that a conflicting field still vetoes closure. On the Core
 side, `client_session_pages_bound_raw_rows_before_filtering` checks that
 summaries never prove closure. It also checks that a detail read proves it with
 point reads only, and that a self-recovery record withholds it and demands
-attention.
+attention. `restored_client_sessions_no_longer_prove_unsigned_closure` covers
+the client restore marker: no marker for provider-only history, the latest
+restore time, closure proven for sessions closed in the backup or created later,
+withheld with attention for one closed after the restore, and an unknown marker
+version failing closed. Run both with
+`--run_test=paymaster_wallet_store_tests/client_session_pages_bound_raw_rows_before_filtering,restored_client_sessions_no_longer_prove_unsigned_closure`.
 
 
 For current-observation pruning, maintenance history, compose input intent and

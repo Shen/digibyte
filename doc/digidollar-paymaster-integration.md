@@ -249,6 +249,16 @@ transfer only on this value; never infer it from `FAILED`, an empty
 `allowed_actions` list or other display fields. Session list summaries omit
 the field.
 
+After `restorewallet`, a backup can predate a signature the user gave later.
+A client session created before the restore that was still open then, or was
+closed afterwards, reports `authorization_may_exist: true` and never
+`unsigned_closed`; a closed one also sets `requires_attention`. Sessions
+already closed in the backup and sessions created after the restore keep the
+normal rules. No action is withheld: spending the session's inputs still
+defeats any such signature. Check the wallet's transaction history before
+paying the same recipient again. Copying wallet files by hand does not record
+a restore.
+
 ## Capability and readiness query
 
 `supported` describes binary support. `ready` and `readiness_errors` describe

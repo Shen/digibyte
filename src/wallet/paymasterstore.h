@@ -201,6 +201,10 @@ public:
     /** Point-read summary check only; never sufficient for unsigned release. */
     bool CheckClientSessionSummaryEvidence(const DigiDollar::Paymaster::PaymentSession& session,
                                            std::string& error) const;
+    /** Latest explicit wallet restore that recorded client sessions, or 0.
+     * Sessions open before it cannot prove from local records that they
+     * stayed unsigned. Read failures and unknown versions fail. */
+    bool GetClientRestoredAt(int64_t& restored_at, std::string& error) const;
     bool GetClientAuthorizationState(
         const DigiDollar::Paymaster::PaymentSession& session,
         const DigiDollar::Paymaster::ProviderAttempt& attempt, int64_t now,
