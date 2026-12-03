@@ -18,6 +18,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace DigiDollar::Paymaster {
 
@@ -69,8 +70,12 @@ public:
 };
 
 /** Admission happens before CNode/v2 allocation. Onion forwarding has no
- * trustworthy source identity, so it uses the global ceiling, never localhost
- * as a shared client identity. Clearnet groups retain reconnect history. */
+ * trustworthy source identity, so it is limited only by its class ceiling,
+ * never by localhost as a shared client identity. Clearnet groups retain
+ * reconnect history. Clearnet and Onion arrivals each have a separate ceiling
+ * at the former single global rate, so a flood through one class can never
+ * exhaust the other's admission. Concurrent handshake work stays bounded by
+ * the unchanged handshake slots. */
 class DirectAdmission
 {
     struct Group {
@@ -78,14 +83,18 @@ class DirectAdmission
         int64_t last{0};
     };
     std::mutex m_mutex;
-    DirectRateBucket m_global{16, 16'000};
+    DirectRateBucket m_clearnet{16, 16'000};
+    DirectRateBucket m_onion{16, 16'000};
     std::map<uint64_t, Group> m_groups;
 public:
+    /** A Clearnet arrival carries its keyed source group; an Onion arrival
+     * has none and is charged to the Onion ceiling. */
     bool Admit(std::optional<uint64_t> group, int64_t now)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        // Rejected global attempts allocate no attacker-chosen group state.
-        if (!m_global.CanConsume(1, now)) return false;
+        DirectRateBucket& ceiling = group ? m_clearnet : m_onion;
+        // Rejected class attempts allocate no attacker-chosen group state.
+        if (!ceiling.CanConsume(1, now)) return false;
         if (group) {
             for (auto it = m_groups.begin(); it != m_groups.end();) {
                 if (now - it->second.last >= 60'000) it = m_groups.erase(it);
@@ -96,13 +105,41 @@ public:
                 if (m_groups.size() >= 128) return false;
                 it = m_groups.emplace(*group, Group{}).first;
             }
-            // Only accepted source attempts consume global work capacity.
+            // Only accepted source attempts consume class work capacity.
             if (!it->second.rate.Consume(1, now)) return false;
             it->second.last = std::max(now, it->second.last);
         }
-        return m_global.Consume(1, now);
+        return ceiling.Consume(1, now);
     }
 };
+
+/** A listener socket that holds a handshake permit but has not been admitted
+ * to application work. */
+struct DirectWaitingHandshake {
+    bool onion{false};
+    int64_t connected{0};
+};
+
+/** Choose the waiting handshake a new arrival may replace when every handshake
+ * slot is taken, or none. Clearnet and Onion each keep half the slots (rounded
+ * up): an arrival whose class holds fewer reclaims the oldest slot the other
+ * class borrowed; otherwise it can replace only its own class's oldest
+ * handshake. Handshakes inside the admission grace period are never replaced. */
+inline std::optional<size_t> SelectDirectHandshakeEviction(
+    const std::vector<DirectWaitingHandshake>& waiting, bool onion, int handshakes, int64_t now)
+{
+    const auto share = (handshakes + 1) / 2;
+    const auto own = std::count_if(waiting.begin(), waiting.end(),
+        [&](const DirectWaitingHandshake& entry) { return entry.onion == onion; });
+    std::optional<size_t> own_oldest, other_oldest;
+    for (size_t i = 0; i < waiting.size(); ++i) {
+        if (now - waiting[i].connected < DIRECT_ADMISSION_GRACE_MS) continue;
+        auto& oldest = waiting[i].onion == onion ? own_oldest : other_oldest;
+        if (!oldest || waiting[i].connected < waiting[*oldest].connected) oldest = i;
+    }
+    if (own < share && other_oldest) return other_oldest;
+    return own_oldest;
+}
 
 inline int64_t DirectNow()
 {

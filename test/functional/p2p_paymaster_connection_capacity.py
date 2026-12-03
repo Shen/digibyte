@@ -61,7 +61,7 @@ class PaymasterConnectionCapacityTest(DigiByteTestFramework):
                 connection.close()
         self.wait_until(lambda: transport()["handshakes_in_use"] == 0)
 
-        self.log.info("Forwarded onion sockets share global limits and cannot pin idle handshakes")
+        self.log.info("Forwarded onion sockets may borrow free handshake slots but cannot pin idle ones")
         node.disconnect_p2ps()
         # Model a trusted Tor forwarding listener without launching a Tor process.
         onion_args = [

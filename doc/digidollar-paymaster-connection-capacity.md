@@ -27,11 +27,23 @@ effective connection limit is 45 for one Direct outbound, or 48 for four. File-d
 only the configured number. Default `maxconnections=125` leaves ordinary P2P
 capacity; do not obtain it by silently shrinking provider safety allowances.
 
-Connection-start buckets are bounded globally and per network group. Wallet
-queues are fair and bounded; expected replies/recovery have protected routing
-quotas. A pending oldest admission can be replaced under pressure after its
-grace period; accepted work remains protected. Pings do not prolong useful-work
-idle deadlines. These controls are not a Sybil or bandwidth-flood guarantee.
+Connection-start buckets are bounded per arrival class and per network group.
+Clearnet and Onion arrivals each have a separate admission ceiling of 16
+connection starts per 16 seconds. Onion forwarding has no source group, so an
+Onion flood exhausts only the Onion ceiling and never the Clearnet one. The two
+ceilings together can admit twice the former single global rate. Concurrent
+handshake work stays bounded by the unchanged eight handshake slots.
+
+Each class keeps half of the handshake slots, rounded up, and may borrow free
+slots from the other. Under pressure, a pending admission can be replaced after
+its grace period. An arrival whose class holds fewer than its half reclaims the
+oldest slot the other class borrowed. Otherwise it can replace only the oldest
+pending admission of its own class. A flood through one class therefore cannot
+push the other below its half. Accepted work remains protected.
+
+Wallet queues are fair and bounded; expected replies/recovery have protected
+routing quotas. Pings do not prolong useful-work idle deadlines. These controls
+are not a Sybil or bandwidth-flood guarantee.
 
 ## Channel authentication
 

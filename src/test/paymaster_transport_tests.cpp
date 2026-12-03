@@ -441,14 +441,52 @@ BOOST_AUTO_TEST_CASE(connection_admission_bounds_reconnects_without_charging_oth
     BOOST_CHECK(!admission.Admit(1, 999)); // Backward time cannot refill.
     BOOST_CHECK(admission.Admit(1, 6000));
 
-    DirectAdmission onion;
-    for (int i = 0; i < 16; ++i) BOOST_REQUIRE(onion.Admit(std::nullopt, 1000));
-    for (int i = 0; i < 1000; ++i) BOOST_CHECK(!onion.Admit(uint64_t(i), 1000));
-    BOOST_CHECK(!onion.Admit(std::nullopt, 1999));
+    // Onion arrivals have no source group and a separate ceiling. Exhausting
+    // it leaves every Clearnet source admissible, and the reverse.
+    DirectAdmission classes;
+    for (int i = 0; i < 16; ++i) BOOST_REQUIRE(classes.Admit(std::nullopt, 1000));
+    BOOST_CHECK(!classes.Admit(std::nullopt, 1000));
+    BOOST_CHECK(!classes.Admit(std::nullopt, 1999));
+    for (int i = 0; i < 16; ++i) BOOST_REQUIRE(classes.Admit(uint64_t(i), 1000));
+    for (int i = 16; i < 1016; ++i) BOOST_CHECK(!classes.Admit(uint64_t(i), 1000));
     // Failed source churn above must not fill the bounded source table.
-    BOOST_CHECK(onion.Admit(10000, 2000));
-    BOOST_CHECK(!onion.Admit(std::nullopt, 2000));
-    BOOST_CHECK(onion.Admit(std::nullopt, 3000));
+    BOOST_CHECK(classes.Admit(10000, 2000));
+    // Clearnet use of its refill does not consume Onion's, and vice versa.
+    BOOST_CHECK(classes.Admit(std::nullopt, 2000));
+    BOOST_CHECK(!classes.Admit(std::nullopt, 2000));
+    BOOST_CHECK(!classes.Admit(10001, 2000));
+    BOOST_CHECK(classes.Admit(std::nullopt, 3000));
+}
+
+BOOST_AUTO_TEST_CASE(handshake_eviction_keeps_each_arrival_class_share)
+{
+    const int64_t now{100'000};
+    const int64_t old{now - DIRECT_ADMISSION_GRACE_MS};
+    // An Onion flood holds all eight handshake slots.
+    std::vector<DirectWaitingHandshake> waiting(8, DirectWaitingHandshake{true, old});
+    waiting[3].connected = old - 1;
+    // Clearnet holds less than its half, so it reclaims the oldest borrowed
+    // Onion slot; another Onion arrival can replace only Onion work.
+    BOOST_CHECK(SelectDirectHandshakeEviction(waiting, false, 8, now) == std::optional<size_t>{3});
+    BOOST_CHECK(SelectDirectHandshakeEviction(waiting, true, 8, now) == std::optional<size_t>{3});
+    // Once Clearnet holds its half, even its oldest handshakes are out of an
+    // Onion arrival's reach, and Clearnet replaces only its own.
+    for (size_t i = 0; i < 4; ++i) waiting[i] = {false, old - 10 - int64_t(i)};
+    const auto onion_choice = SelectDirectHandshakeEviction(waiting, true, 8, now);
+    BOOST_REQUIRE(onion_choice);
+    BOOST_CHECK(waiting[*onion_choice].onion);
+    BOOST_CHECK(SelectDirectHandshakeEviction(waiting, false, 8, now) == std::optional<size_t>{3});
+    // A class at its share with only grace-period handshakes of its own waits
+    // instead of taking the other class's older slot.
+    for (size_t i = 4; i < 8; ++i) waiting[i].connected = now - DIRECT_ADMISSION_GRACE_MS + 1;
+    BOOST_CHECK(!SelectDirectHandshakeEviction(waiting, true, 8, now));
+    // Handshakes inside the grace period are never replaced.
+    for (auto& entry : waiting) entry.connected = now - DIRECT_ADMISSION_GRACE_MS + 1;
+    BOOST_CHECK(!SelectDirectHandshakeEviction(waiting, false, 8, now));
+    // A single slot still passes between the classes after the grace period.
+    const std::vector<DirectWaitingHandshake> single{{true, old}};
+    BOOST_CHECK(SelectDirectHandshakeEviction(single, false, 1, now) == std::optional<size_t>{0});
+    BOOST_CHECK(SelectDirectHandshakeEviction(single, true, 1, now) == std::optional<size_t>{0});
 }
 
 BOOST_AUTO_TEST_CASE(clearnet_permits_cannot_fill_the_shared_pool_and_revocation_is_exact)

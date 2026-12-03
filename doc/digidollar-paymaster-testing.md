@@ -39,6 +39,9 @@ the transport tests, all four Paymaster fuzz registrations and the shared
 metadata and reconnect ownership when replacing designated initializers. For
 that adapter run `net_tests/paymaster_*,cnode_listen_port,cnode_simple_test,v2transport_test`
 and `paymaster_transport_tests/channel_authentication_rejects_two_leg_bip324_relay,channel_handler_withholds_all_requests_until_authenticated`.
+For the separate Clearnet/Onion admission budgets, add
+`paymaster_transport_tests/connection_admission_bounds_reconnects_without_charging_other_groups,handshake_eviction_keeps_each_arrival_class_share`
+and `p2p_paymaster_connection_capacity.py`.
 MSVC fuzz syntax checks need the conforming preprocessor (`/Zc:preprocessor`)
 in both language modes. The MSVC project defaults to C++20; Autotools defaults to
 C++17, where supported compilers also accept existing Core extensions. Passing

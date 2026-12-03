@@ -1830,17 +1830,22 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
         admission = m_direct_permits.Acquire(DirectPermits::Kind::HANDSHAKE, direct_group);
         if (!admission) {
             if (m_direct_permits.AtGroupLimit(direct_group)) return;
-            // Give new arrivals a chance under slow-handshake saturation.
+            // Give new arrivals a chance under slow-handshake saturation, within
+            // their class's share: once Onion holds its half it can replace only
+            // Onion handshakes, and likewise Clearnet.
             // Promotion uses the same lock; a socket already doing admitted
             // application work can never lose its permit through this path.
             LOCK(m_nodes_mutex);
-            CNode* oldest{nullptr};
+            std::vector<CNode*> waiting_nodes;
+            std::vector<DirectWaitingHandshake> waiting;
             for (CNode* node : m_nodes) {
-                if (!node->m_paymaster_listener || node->m_direct_admitted ||
-                    node->fDisconnect || now - node->m_direct_connected < DIRECT_ADMISSION_GRACE_MS) continue;
-                if (!oldest || node->m_direct_connected < oldest->m_direct_connected) oldest = node;
+                if (!node->m_paymaster_listener || node->m_direct_admitted || node->fDisconnect) continue;
+                waiting_nodes.push_back(node);
+                waiting.push_back({node->m_inbound_onion, node->m_direct_connected});
             }
-            if (oldest) {
+            const auto selected = SelectDirectHandshakeEviction(waiting, inbound_onion, m_direct_budget.handshakes, now);
+            if (selected) {
+                CNode* oldest = waiting_nodes[*selected];
                 oldest->fDisconnect = true;
                 // The poll snapshot may still retain a shared Sock. Close its
                 // descriptor before returning capacity, not merely our pointer.
