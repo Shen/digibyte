@@ -162,6 +162,13 @@ Identical concurrent retries join it; material changes using the same ID fail.
 Sessions, reservations, exact
 commit evidence, budgets and final observations are persisted with their state
 transitions. Network/UI status alone must not release protected inputs.
+`CanTransition(AttemptState, AttemptState)` describes the ordinary attempt
+workflow one step at a time; it never lets `USER_SIGNED` or `AMBIGUOUS` reach
+`PROVIDER_SIGNED`. The client store skips that step only through
+`CanAdoptProviderFinal`, after a validated provider final for the exact template
+proves the acceptance and signature whose reply was lost or answered ambiguously.
+Chain observation, reorganization demotion and closure paths still assign their
+states directly in the store; they are not yet routed through one transition API.
 
 `PaymasterStore::ReconcileClientPaymentHistory` is the shared display-history
 operation for startup, result polling, local confirmation and recovery refresh/

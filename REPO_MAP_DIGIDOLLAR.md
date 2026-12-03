@@ -1455,7 +1455,7 @@ present in the tree but not compiled into the current unit-test binary.
 | `paymaster_directory_tests.cpp` / `paymaster_wire_tests.cpp` | Signed announcement replacement/expiry, bounded rotating directory reads, admission mempool conflicts, bounded direct messages, owner/session scoping, replay and resource limits |
 | `paymaster_wire_tests.cpp` | Wallet-local stop priority over new provider work; active-owner preservation, duplicate-stop exclusion, failure cleanup and other-wallet independence |
 | `paymaster_client_tests.cpp` / `paymaster_reputation_tests.cpp` | Exact additive and fixed-gross candidate selection, cost ordering, deterministic ties, privacy tolerance, quote binding, cooldowns, and local neutral/provider outcomes |
-| `paymaster_reservation_tests.cpp` | Session and attempt state transitions, ambiguous reservations, mempool non-finality, and immutable terminal states |
+| `paymaster_reservation_tests.cpp` | Session and attempt state transitions, evidence-only provider-final adoption, ambiguous reservations, mempool non-finality, and immutable terminal states |
 | `digidollar_activation_tests.cpp` | Buried-height activation gating and deployment status checks (BIP9 state-machine cases removed in the v9.26.5 burial) |
 | `digidollar_activation_wave12_tests.cpp` | Wave 12 activation boundary and deployment predicate regressions |
 | `digidollar_address_tests.cpp` | DD address encoding/decoding, version bytes, network-specific prefixes, validation |

@@ -1142,9 +1142,9 @@ bool PaymasterStore::StoreClientResultInternal(const PaymasterResult& result,
             session.final_txid = *result.txid;
             write_session = true;
         }
-        if (attempt.state == AttemptState::USER_SIGNED ||
-            attempt.state == AttemptState::USER_PSBT_ACCEPTED ||
-            attempt.state == AttemptState::AMBIGUOUS) {
+        // The validated final is the evidence the central rule requires; the
+        // ordinary single-step workflow would refuse this adoption.
+        if (CanAdoptProviderFinal(attempt.state)) {
             attempt.state = AttemptState::PROVIDER_SIGNED;
             write_attempt = true;
         }

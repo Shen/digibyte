@@ -221,6 +221,26 @@ BOOST_AUTO_TEST_CASE(provider_signs_and_commits_in_order)
     BOOST_CHECK_EQUAL(AttemptStateName(AttemptState::USER_PSBT_ACCEPTED), "USER_PSBT_ACCEPTED");
 }
 
+BOOST_AUTO_TEST_CASE(only_provider_final_evidence_skips_acceptance)
+{
+    // The ordinary workflow never skips the acceptance step or leaves an
+    // ambiguous attempt. A validated provider final is separate, named
+    // evidence, and the client store adopts PROVIDER_SIGNED only through it.
+    BOOST_CHECK(!CanTransition(AttemptState::AMBIGUOUS, AttemptState::PROVIDER_SIGNED));
+    for (const AttemptState state : {AttemptState::USER_SIGNED,
+                                     AttemptState::USER_PSBT_ACCEPTED,
+                                     AttemptState::AMBIGUOUS}) {
+        BOOST_CHECK(CanAdoptProviderFinal(state));
+    }
+    for (const AttemptState state : {AttemptState::CANDIDATE, AttemptState::QUOTED,
+                                     AttemptState::QUOTE_EXPIRED, AttemptState::REJECTED,
+                                     AttemptState::CONFLICTED, AttemptState::PROVIDER_SIGNED,
+                                     AttemptState::FINAL_COMMITTED, AttemptState::BROADCAST,
+                                     AttemptState::STEMPOOL, AttemptState::MEMPOOL}) {
+        BOOST_CHECK(!CanAdoptProviderFinal(state));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(final_attempt_states_cannot_be_overwritten_by_negative_results)
 {
     for (const AttemptState state : {AttemptState::FINAL_COMMITTED,

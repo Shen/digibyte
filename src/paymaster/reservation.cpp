@@ -144,6 +144,13 @@ bool CanTransition(AttemptState from, AttemptState to)
     return false;
 }
 
+bool CanAdoptProviderFinal(AttemptState from)
+{
+    return from == AttemptState::USER_SIGNED ||
+           from == AttemptState::USER_PSBT_ACCEPTED ||
+           from == AttemptState::AMBIGUOUS;
+}
+
 std::string_view SessionStateName(SessionState state)
 {
     switch (state) {

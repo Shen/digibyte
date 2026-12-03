@@ -541,7 +541,14 @@ struct UserAuthorizationRecord {
 
 bool IsTerminal(SessionState state);
 bool CanTransition(SessionState from, SessionState to);
+/** Ordinary attempt workflow, one step at a time. Evidence-backed adoption
+ * that may skip steps has its own named rule below and is never inferred. */
 bool CanTransition(AttemptState from, AttemptState to);
+/** A validated provider final result for the exact template proves that the
+ * provider accepted and signed the user's PSBT, even when the acceptance reply
+ * was lost or a negative reply made the attempt ambiguous. Only that evidence
+ * moves USER_SIGNED, USER_PSBT_ACCEPTED or AMBIGUOUS to PROVIDER_SIGNED. */
+bool CanAdoptProviderFinal(AttemptState from);
 std::string_view SessionStateName(SessionState state);
 std::string_view PendingPhaseName(PendingPhase phase);
 std::string_view AttemptStateName(AttemptState state);
