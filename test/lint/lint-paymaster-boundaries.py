@@ -8,6 +8,7 @@
 Without --base: working-tree dependency checks (including untracked sources).
 With --base/--head: policy is read from the selected base, sources/records from
 the candidate. These are architecture checks, not a hosting approval process.
+Direct session/attempt state writes may not exceed the policy's ratchet.
 """
 
 import argparse
@@ -24,6 +25,10 @@ POLICY = "test/lint/paymaster-boundaries.json"
 RECORD = "doc/design/paymaster-change-record.json"
 CYCLES = "contrib/devtools/circular-dependencies.py"
 INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"\r\n]+)[>"]', re.MULTILINE)
+CODE_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
+STATE_ASSIGNMENT = re.compile(r'(?:\.|->)\s*state\s*=(?!=)([^;]*);')
+STATE_VALUE = re.compile(r'\b(?:SessionState|AttemptState)::')
+STATE_OWNER = re.compile(r'session|attempt', re.IGNORECASE)
 
 
 def matches(path, patterns):
@@ -62,6 +67,39 @@ def dependency_errors(path, source, policy):
                 line = source.count('\n', 0, match.start()) + 1
                 errors.append(f"{path}:{line}: forbidden dependency {match[2]}")
     return errors
+
+
+def state_assignment_count(source):
+    """Count direct writes of a session or attempt `state` member.
+
+    A write counts when its value names SessionState or AttemptState, or when
+    its statement names a session or attempt. Comments and literals are
+    ignored. Writes through CanTransition-checked store APIs do not appear here.
+    """
+    source = re.sub(r'\\\r?\n', '', source)
+    source = CODE_NOISE.sub(lambda match: '\n' * match[0].count('\n') if match[0].startswith('/') else '""', source)
+    count = 0
+    for match in STATE_ASSIGNMENT.finditer(source):
+        start = max(source.rfind(mark, 0, match.start()) for mark in ';{}')
+        if STATE_VALUE.search(match[1]) or STATE_OWNER.search(source[start + 1:match.start()]):
+            count += 1
+    return count
+
+
+def state_assignment_errors(path, source, policy, exact=False):
+    """Direct state writes may only decrease. With exact, a lower count must
+    also lower the recorded maximum so the ratchet cannot loosen again."""
+    rule = policy.get('state_assignments')
+    if not rule or not matches(path, rule['sources']):
+        return []
+    count = state_assignment_count(source)
+    limit = rule['maximum'].get(path, 0)
+    if count > limit:
+        return [f"{path}: {count} direct session/attempt state assignments exceed the ratchet of {limit}; "
+                "use a named rule from src/paymaster/reservation.h"]
+    if exact and count < limit:
+        return [f"{path}: lower the state assignment ratchet from {limit} to {count}"]
+    return []
 
 
 def change_errors(paths, policy, record):
@@ -170,6 +208,10 @@ def check(root, base=None, head=None):
         raise ValueError('Selected source has no boundary policy; choose a base containing the architecture checks') from error
     if policy.get('version') != 1:
         raise ValueError('Unsupported boundary policy version')
+    ratchet = policy.get('state_assignments')
+    if ratchet is not None and not (isinstance(ratchet, dict) and isinstance(ratchet.get('sources'), list) and
+                                    isinstance(ratchet.get('maximum'), dict)):
+        raise ValueError('Invalid state assignment ratchet')
     errors = []
     if head:
         paths = git(root, 'ls-tree', '-r', '--name-only', '-z', head).decode().split('\0')
@@ -185,12 +227,21 @@ def check(root, base=None, head=None):
     else:
         paths = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').decode().split('\0')
     for path in sorted(set(paths)):
+        if not path.endswith(('.cpp', '.h')):
+            continue
         guarded = matches(path, policy['owned']) or any(
             matches(path, rule['sources']) for rule in policy['dependencies'])
-        if path.endswith(('.cpp', '.h')) and guarded:
-            if not head and not (root / path).exists():
-                continue
-            errors += dependency_errors(path, read_blob(root, head, path), policy)
+        counted = ratchet is not None and matches(path, ratchet['sources'])
+        if not guarded and not counted:
+            continue
+        if not head and not (root / path).exists():
+            continue
+        source = read_blob(root, head, path)
+        if guarded:
+            errors += dependency_errors(path, source, policy)
+        # A committed comparison reads the maximum from the base, which a
+        # candidate that removes writes legitimately undercuts.
+        errors += state_assignment_errors(path, source, policy, exact=not head)
     errors += cycle_errors(root, base, head)
     return errors
 

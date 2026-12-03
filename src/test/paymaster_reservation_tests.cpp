@@ -11,6 +11,8 @@
 #include <version.h>
 
 #include <array>
+#include <set>
+#include <utility>
 #include <vector>
 
 using namespace DigiDollar::Paymaster;
@@ -238,6 +240,156 @@ BOOST_AUTO_TEST_CASE(only_provider_final_evidence_skips_acceptance)
                                      AttemptState::FINAL_COMMITTED, AttemptState::BROADCAST,
                                      AttemptState::STEMPOOL, AttemptState::MEMPOOL}) {
         BOOST_CHECK(!CanAdoptProviderFinal(state));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(chain_observation_moves_only_among_final_states)
+{
+    // The node reports where an exact final is. Observation may skip workflow
+    // steps and, after a reorganization, leave an observed terminal state,
+    // but it never yields a state that releases inputs or reopens signing.
+    const std::set<SessionState> session_sources{
+        SessionState::AUTHORIZED, SessionState::DGB_COMMITTING, SessionState::STEMPOOL,
+        SessionState::MEMPOOL, SessionState::CONFIRMED, SessionState::PENDING_PROVIDER,
+        SessionState::CANCELED_SAFE, SessionState::CONFLICTED};
+    const std::set<SessionState> session_targets{
+        SessionState::STEMPOOL, SessionState::MEMPOOL, SessionState::CONFIRMED,
+        SessionState::PENDING_PROVIDER, SessionState::CANCELED_SAFE, SessionState::CONFLICTED};
+    for (const SessionState from : SESSION_STATES) {
+        for (const SessionState to : SESSION_STATES) {
+            const bool expected = session_sources.count(from) > 0 &&
+                                  (from == to || session_targets.count(to) > 0);
+            BOOST_CHECK_MESSAGE(CanApplyChainObservation(from, to) == expected,
+                                SessionStateName(from) << " -> " << SessionStateName(to));
+        }
+    }
+    BOOST_CHECK(!CanTransition(SessionState::CONFIRMED, SessionState::MEMPOOL));
+    BOOST_CHECK(CanApplyChainObservation(SessionState::CONFIRMED, SessionState::MEMPOOL));
+    BOOST_CHECK(CanApplyChainObservation(SessionState::CANCELED_SAFE, SessionState::CONFIRMED));
+    BOOST_CHECK(CanApplyChainObservation(SessionState::AUTHORIZED, SessionState::CONFIRMED));
+    BOOST_CHECK(!CanApplyChainObservation(SessionState::PENDING_PROVIDER, SessionState::FAILED));
+    BOOST_CHECK(!CanApplyChainObservation(SessionState::CONFIRMED, SessionState::INPUTS_RESERVED));
+    BOOST_CHECK(!CanApplyChainObservation(SessionState::FAILED, SessionState::CONFIRMED));
+    BOOST_CHECK(!CanApplyChainObservation(SessionState::INPUTS_RESERVED, SessionState::MEMPOOL));
+
+    const std::set<AttemptState> attempt_sources{
+        AttemptState::PROVIDER_SIGNED, AttemptState::FINAL_COMMITTED, AttemptState::BROADCAST,
+        AttemptState::STEMPOOL, AttemptState::MEMPOOL, AttemptState::CONFLICTED};
+    const std::set<AttemptState> attempt_targets{
+        AttemptState::BROADCAST, AttemptState::STEMPOOL, AttemptState::MEMPOOL,
+        AttemptState::CONFLICTED};
+    for (const AttemptState from : ATTEMPT_STATES) {
+        for (const AttemptState to : ATTEMPT_STATES) {
+            const bool expected = attempt_sources.count(from) > 0 &&
+                                  (from == to || attempt_targets.count(to) > 0);
+            BOOST_CHECK_MESSAGE(CanApplyChainObservation(from, to) == expected,
+                                AttemptStateName(from) << " -> " << AttemptStateName(to));
+        }
+    }
+    // A forward skip and a reorganization demotion that the workflow refuses.
+    BOOST_CHECK(!CanTransition(AttemptState::FINAL_COMMITTED, AttemptState::MEMPOOL));
+    BOOST_CHECK(CanApplyChainObservation(AttemptState::FINAL_COMMITTED, AttemptState::MEMPOOL));
+    BOOST_CHECK(!CanTransition(AttemptState::MEMPOOL, AttemptState::BROADCAST));
+    BOOST_CHECK(CanApplyChainObservation(AttemptState::MEMPOOL, AttemptState::BROADCAST));
+    BOOST_CHECK(CanApplyChainObservation(AttemptState::CONFLICTED, AttemptState::MEMPOOL));
+    BOOST_CHECK(!CanApplyChainObservation(AttemptState::MEMPOOL, AttemptState::REJECTED));
+    BOOST_CHECK(!CanApplyChainObservation(AttemptState::MEMPOOL, AttemptState::AMBIGUOUS));
+    // A client that sees its own confirmed final first adopts it as
+    // provider-signed evidence, then observes it; neither rule alone skips both.
+    for (const AttemptState state : {AttemptState::USER_SIGNED,
+                                     AttemptState::USER_PSBT_ACCEPTED,
+                                     AttemptState::AMBIGUOUS}) {
+        BOOST_CHECK(CanAdoptProviderFinal(state));
+        BOOST_CHECK(!CanApplyChainObservation(state, AttemptState::MEMPOOL));
+    }
+    BOOST_CHECK(CanApplyChainObservation(AttemptState::PROVIDER_SIGNED, AttemptState::MEMPOOL));
+
+    const auto unknown_session = static_cast<SessionState>(0xff);
+    const auto unknown_attempt = static_cast<AttemptState>(0xff);
+    BOOST_CHECK(!CanApplyChainObservation(unknown_session, unknown_session));
+    BOOST_CHECK(!CanApplyChainObservation(unknown_attempt, unknown_attempt));
+    for (const SessionState state : SESSION_STATES) {
+        BOOST_CHECK(!CanApplyChainObservation(unknown_session, state));
+        BOOST_CHECK(!CanApplyChainObservation(state, unknown_session));
+    }
+    for (const AttemptState state : ATTEMPT_STATES) {
+        BOOST_CHECK(!CanApplyChainObservation(unknown_attempt, state));
+        BOOST_CHECK(!CanApplyChainObservation(state, unknown_attempt));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(unsigned_closure_releases_only_the_side_that_never_signed)
+{
+    using AttemptPair = std::pair<AttemptState, AttemptState>;
+    const std::set<AttemptPair> closed{
+        {AttemptState::REJECTED, AttemptState::REJECTED},
+        {AttemptState::QUOTE_EXPIRED, AttemptState::QUOTE_EXPIRED},
+        {AttemptState::QUOTE_EXPIRED, AttemptState::REJECTED},
+        {AttemptState::QUOTED, AttemptState::REJECTED},
+        {AttemptState::QUOTED, AttemptState::QUOTE_EXPIRED}};
+    std::set<AttemptPair> client{closed};
+    client.insert({AttemptState::CANDIDATE, AttemptState::REJECTED});
+    std::set<AttemptPair> provider{closed};
+    for (const AttemptState signed_by_user : {AttemptState::USER_SIGNED,
+                                              AttemptState::USER_PSBT_ACCEPTED}) {
+        provider.insert({signed_by_user, AttemptState::REJECTED});
+        provider.insert({signed_by_user, AttemptState::QUOTE_EXPIRED});
+    }
+    for (const AttemptState from : ATTEMPT_STATES) {
+        for (const AttemptState to : ATTEMPT_STATES) {
+            BOOST_CHECK_MESSAGE(CanCloseUnsigned(ClosureSide::CLIENT, from, to) ==
+                                    (client.count({from, to}) > 0),
+                                "client " << AttemptStateName(from) << " -> " << AttemptStateName(to));
+            BOOST_CHECK_MESSAGE(CanCloseUnsigned(ClosureSide::PROVIDER, from, to) ==
+                                    (provider.count({from, to}) > 0),
+                                "provider " << AttemptStateName(from) << " -> " << AttemptStateName(to));
+        }
+    }
+    // The provider closes an attempt the user signed but it never did; the
+    // client never releases its inputs after its own signature.
+    BOOST_CHECK(!CanTransition(AttemptState::USER_PSBT_ACCEPTED, AttemptState::QUOTE_EXPIRED));
+    BOOST_CHECK(CanCloseUnsigned(ClosureSide::PROVIDER, AttemptState::USER_PSBT_ACCEPTED,
+                                 AttemptState::QUOTE_EXPIRED));
+    BOOST_CHECK(CanTransition(AttemptState::USER_SIGNED, AttemptState::REJECTED));
+    BOOST_CHECK(!CanCloseUnsigned(ClosureSide::CLIENT, AttemptState::USER_SIGNED,
+                                  AttemptState::REJECTED));
+
+    const std::set<SessionState> before_pending{
+        SessionState::CREATED, SessionState::INPUTS_RESERVED,
+        SessionState::AWAITING_WALLET_UNLOCK, SessionState::AWAITING_USER_SIGNATURE,
+        SessionState::AUTHORIZED};
+    for (const SessionState from : SESSION_STATES) {
+        BOOST_CHECK_MESSAGE(CanCloseUnsigned(ClosureSide::CLIENT, from) == (before_pending.count(from) > 0),
+                            "client " << SessionStateName(from));
+        BOOST_CHECK_MESSAGE(CanCloseUnsigned(ClosureSide::PROVIDER, from) ==
+                                (before_pending.count(from) > 0 || from == SessionState::PENDING_PROVIDER),
+                            "provider " << SessionStateName(from));
+        BOOST_CHECK_MESSAGE(CanReturnUnsignedToReservation(from) ==
+                                (before_pending.count(from) > 0 && from != SessionState::CREATED),
+                            "return " << SessionStateName(from));
+    }
+    BOOST_CHECK(!CanTransition(SessionState::PENDING_PROVIDER, SessionState::FAILED));
+    BOOST_CHECK(!CanCloseUnsigned(ClosureSide::CLIENT, SessionState::PENDING_PROVIDER));
+    BOOST_CHECK(CanCloseUnsigned(ClosureSide::PROVIDER, SessionState::PENDING_PROVIDER));
+    BOOST_CHECK(!CanTransition(SessionState::AUTHORIZED, SessionState::INPUTS_RESERVED));
+    BOOST_CHECK(CanReturnUnsignedToReservation(SessionState::AUTHORIZED));
+
+    const auto unknown_side = static_cast<ClosureSide>(0xff);
+    const auto unknown_session = static_cast<SessionState>(0xff);
+    const auto unknown_attempt = static_cast<AttemptState>(0xff);
+    BOOST_CHECK(!CanReturnUnsignedToReservation(unknown_session));
+    for (const ClosureSide side : {ClosureSide::CLIENT, ClosureSide::PROVIDER, unknown_side}) {
+        BOOST_CHECK(!CanCloseUnsigned(side, unknown_session));
+        BOOST_CHECK(!CanCloseUnsigned(side, unknown_attempt, AttemptState::REJECTED));
+        BOOST_CHECK(!CanCloseUnsigned(side, AttemptState::QUOTED, unknown_attempt));
+    }
+    for (const SessionState state : SESSION_STATES) {
+        BOOST_CHECK(!CanCloseUnsigned(unknown_side, state));
+    }
+    for (const AttemptState from : ATTEMPT_STATES) {
+        for (const AttemptState to : ATTEMPT_STATES) {
+            BOOST_CHECK(!CanCloseUnsigned(unknown_side, from, to));
+        }
     }
 }
 

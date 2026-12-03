@@ -151,6 +151,80 @@ bool CanAdoptProviderFinal(AttemptState from)
            from == AttemptState::AMBIGUOUS;
 }
 
+namespace {
+
+/** No user signature has been sent; the order may still change provider. */
+bool IsBeforeProviderPending(SessionState state)
+{
+    return state == SessionState::CREATED ||
+           state == SessionState::INPUTS_RESERVED ||
+           state == SessionState::AWAITING_WALLET_UNLOCK ||
+           state == SessionState::AWAITING_USER_SIGNATURE ||
+           state == SessionState::AUTHORIZED;
+}
+
+bool IsSessionObservationTarget(SessionState state)
+{
+    return state == SessionState::STEMPOOL || state == SessionState::MEMPOOL ||
+           state == SessionState::CONFIRMED || state == SessionState::PENDING_PROVIDER ||
+           state == SessionState::CANCELED_SAFE || state == SessionState::CONFLICTED;
+}
+
+bool IsAttemptObservationTarget(AttemptState state)
+{
+    return state == AttemptState::BROADCAST || state == AttemptState::STEMPOOL ||
+           state == AttemptState::MEMPOOL || state == AttemptState::CONFLICTED;
+}
+
+} // namespace
+
+bool CanApplyChainObservation(SessionState from, SessionState to)
+{
+    if (!IsKnownState(from) || !IsKnownState(to)) return false;
+    const bool may_hold_final = from == SessionState::AUTHORIZED ||
+                                from == SessionState::DGB_COMMITTING ||
+                                IsSessionObservationTarget(from);
+    return may_hold_final && (from == to || IsSessionObservationTarget(to));
+}
+
+bool CanApplyChainObservation(AttemptState from, AttemptState to)
+{
+    if (!IsKnownState(from) || !IsKnownState(to)) return false;
+    const bool holds_final = from == AttemptState::PROVIDER_SIGNED ||
+                             from == AttemptState::FINAL_COMMITTED ||
+                             IsAttemptObservationTarget(from);
+    return holds_final && (from == to || IsAttemptObservationTarget(to));
+}
+
+bool CanCloseUnsigned(ClosureSide side, AttemptState from, AttemptState to)
+{
+    if (side != ClosureSide::CLIENT && side != ClosureSide::PROVIDER) return false;
+    if (to != AttemptState::REJECTED && to != AttemptState::QUOTE_EXPIRED) return false;
+    if (from == AttemptState::REJECTED) return to == AttemptState::REJECTED;
+    if (from == AttemptState::QUOTE_EXPIRED) return true;
+    if (from == AttemptState::QUOTED) return true;
+    if (side == ClosureSide::CLIENT) {
+        return from == AttemptState::CANDIDATE && to == AttemptState::REJECTED;
+    }
+    return from == AttemptState::USER_SIGNED || from == AttemptState::USER_PSBT_ACCEPTED;
+}
+
+bool CanCloseUnsigned(ClosureSide side, SessionState from)
+{
+    switch (side) {
+    case ClosureSide::CLIENT:
+        return IsBeforeProviderPending(from);
+    case ClosureSide::PROVIDER:
+        return IsBeforeProviderPending(from) || from == SessionState::PENDING_PROVIDER;
+    }
+    return false;
+}
+
+bool CanReturnUnsignedToReservation(SessionState from)
+{
+    return from != SessionState::CREATED && IsBeforeProviderPending(from);
+}
+
 std::string_view SessionStateName(SessionState state)
 {
     switch (state) {

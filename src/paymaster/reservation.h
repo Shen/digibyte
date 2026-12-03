@@ -549,6 +549,51 @@ bool CanTransition(AttemptState from, AttemptState to);
  * was lost or a negative reply made the attempt ambiguous. Only that evidence
  * moves USER_SIGNED, USER_PSBT_ACCEPTED or AMBIGUOUS to PROVIDER_SIGNED. */
 bool CanAdoptProviderFinal(AttemptState from);
+
+// The rules below name the evidence-backed paths the stores still take by
+// direct assignment. They check states only; each caller must still prove
+// the evidence from its records. Store call sites do not use them yet.
+
+/** The node, not a provider reply, reports where a session's exact payment
+ * or recovery final is. Only a session that may hold a final (AUTHORIZED or
+ * later, including CONFIRMED, CANCELED_SAFE and CONFLICTED) is observed, and
+ * the result is STEMPOOL, MEMPOOL, CONFIRMED, PENDING_PROVIDER (not seen, or
+ * a recovery in the mempool), CANCELED_SAFE or CONFLICTED. Observation may
+ * skip workflow steps, and after a reorganization it may leave CONFIRMED,
+ * CANCELED_SAFE or CONFLICTED because the active chain decides. It never
+ * yields FAILED or a state before AUTHORIZED, so it cannot release inputs. */
+bool CanApplyChainObservation(SessionState from, SessionState to);
+/** The node's report on an attempt's exact final: BROADCAST (kept, not
+ * seen), STEMPOOL, MEMPOOL (in the mempool or confirmed) or CONFLICTED.
+ * Only an attempt that holds that final is observed: PROVIDER_SIGNED, a
+ * later network state or CONFLICTED. Forward skips and demotions after a
+ * reorganization stay inside these states and never reach REJECTED,
+ * AMBIGUOUS or a state before the provider signature. */
+bool CanApplyChainObservation(AttemptState from, AttemptState to);
+
+/** Whose inputs an unsigned closure releases. */
+enum class ClosureSide : uint8_t {
+    CLIENT,   //!< the user's inputs; the user must not have signed
+    PROVIDER, //!< the provider's inputs; the provider must not have signed
+};
+
+/** Ending an attempt without a final, as REJECTED or QUOTE_EXPIRED. A
+ * client ends CANDIDATE (as REJECTED) and QUOTED attempts. A provider ends
+ * QUOTED, USER_SIGNED and USER_PSBT_ACCEPTED attempts, because the user's
+ * signature cannot complete without its own. A closed attempt keeps its
+ * state, except that an expired quote may be recorded as REJECTED when the
+ * client moves on to another provider. */
+bool CanCloseUnsigned(ClosureSide side, AttemptState from, AttemptState to);
+/** Closing a session as FAILED, which releases that side's inputs. A client
+ * closes a session before PENDING_PROVIDER. A provider may also close a
+ * PENDING_PROVIDER session whose attempt it never signed. A session that
+ * may hold a final, or is already terminal, is never closed this way. */
+bool CanCloseUnsigned(ClosureSide side, SessionState from);
+/** An unsigned client order whose attempt ended returns to INPUTS_RESERVED
+ * and keeps its inputs, so it can try another provider. Only states before
+ * PENDING_PROVIDER qualify. */
+bool CanReturnUnsignedToReservation(SessionState from);
+
 std::string_view SessionStateName(SessionState state);
 std::string_view PendingPhaseName(PendingPhase phase);
 std::string_view AttemptStateName(AttemptState state);

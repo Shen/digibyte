@@ -57,6 +57,41 @@ class BoundaryTests(unittest.TestCase):
         self.assertFalse(BOUNDARIES.change_errors([own], POLICY, {}))
         self.assertFalse(BOUNDARIES.change_errors(['src/validation.cpp'], POLICY, {}))
 
+    def test_state_assignment_ratchet(self):
+        count = BOUNDARIES.state_assignment_count
+        for source in ['session.state = SessionState::FAILED;',
+                       'observed_attempt->state = attempt_state;',
+                       'update.state = keep ? SessionState::INPUTS_RESERVED : SessionState::FAILED;',
+                       'attempt.state =\n    DigiDollar::Paymaster::AttemptState::MEMPOOL;',
+                       'if (ok) session.state = state;']:
+            with self.subTest(source=source):
+                self.assertEqual(count(source), 1)
+        for source in ['entry.state = PoolEntryState::AVAILABLE;',
+                       'if (session.state == SessionState::FAILED) return;',
+                       'ok = attempt.state != AttemptState::QUOTED;',
+                       '// session.state = SessionState::FAILED;',
+                       '/* attempt.state = AttemptState::REJECTED; */',
+                       'error = "session.state = SessionState::FAILED;";',
+                       'store.UpdateAttempt(request_id, update, error);']:
+            with self.subTest(source=source):
+                self.assertEqual(count(source), 0)
+
+        path = 'src/wallet/paymasterstore_client.cpp'
+        policy = {'state_assignments': {'sources': ['src/wallet/paymaster*'], 'maximum': {path: 2}}}
+        two = 'session.state = SessionState::FAILED;\nattempt.state = AttemptState::REJECTED;\n'
+        errors = BOUNDARIES.state_assignment_errors
+        self.assertFalse(errors(path, two, policy, exact=True))
+        self.assertTrue(errors(path, two + 'session.state = SessionState::CONFIRMED;', policy))
+        self.assertFalse(errors(path, 'session.state = SessionState::FAILED;', policy))
+        self.assertTrue(errors(path, 'session.state = SessionState::FAILED;', policy, exact=True))
+        self.assertTrue(errors('src/wallet/paymasternew.cpp', 'session.state = SessionState::FAILED;', policy))
+        self.assertFalse(errors('src/wallet/test/paymaster_x.cpp', two * 3, policy))
+        self.assertFalse(errors(path, two * 3, {}))
+        for path, limit in POLICY['state_assignments']['maximum'].items():
+            with self.subTest(path=path):
+                self.assertTrue(BOUNDARIES.matches(path, POLICY['state_assignments']['sources']))
+                self.assertGreater(limit, 0)
+
     def test_new_cycles_and_existing_cycles(self):
         namespace = {'__name__': 'cycle_fixture'}
         exec((HERE.parents[1] / BOUNDARIES.CYCLES).read_text(encoding='utf-8'), namespace)
@@ -104,10 +139,14 @@ class BoundaryTests(unittest.TestCase):
             candidate = json.loads(json.dumps(POLICY))
             candidate['dependencies'] = []
             candidate['forbidden'] = []
+            candidate['state_assignments']['maximum']['src/wallet/paymasterstore_client.cpp'] = 99
             target.write_text(json.dumps(candidate), encoding='utf-8')
             source = root / 'src/paymaster/bad.cpp'
             source.parent.mkdir(parents=True)
             source.write_text('#include <wallet/wallet.h>\n', encoding='utf-8')
+            store = root / 'src/wallet/paymasterstore_client.cpp'
+            store.parent.mkdir(parents=True)
+            store.write_text('session.state = SessionState::FAILED;\n' * 10, encoding='utf-8')
             (source.parent / 'a.h').write_text('#include \\\n"b.h"\n', encoding='utf-8')
             (source.parent / 'b.h').write_text('#include "a.h"\n', encoding='utf-8')
             helper.write_text('raise RuntimeError("Candidate helper must never execute")\n', encoding='utf-8')
@@ -116,6 +155,7 @@ class BoundaryTests(unittest.TestCase):
             errors = BOUNDARIES.check(root, base, git('rev-parse', 'HEAD'))
             self.assertTrue(any('forbidden dependency' in error for error in errors))
             self.assertTrue(any('new cyclic dependency' in error for error in errors))
+            self.assertTrue(any('exceed the ratchet of 9' in error for error in errors))
 
     def test_shared_dependencies_are_scanned(self):
         with tempfile.TemporaryDirectory(prefix='paymaster-shared-') as directory:

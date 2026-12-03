@@ -102,6 +102,22 @@
     "doc/design/paymaster-integration-boundaries.md",
     "contrib/devtools/circular-dependencies.py"
   ],
+  "state_assignments": {
+    "sources": [
+      "src/paymaster/*",
+      "src/wallet/paymaster*"
+    ],
+    "maximum": {
+      "src/wallet/paymasterclient.cpp": 1,
+      "src/wallet/paymasterprocessing.cpp": 4,
+      "src/wallet/paymasterstore_client.cpp": 9,
+      "src/wallet/paymasterstore_finalization.cpp": 17,
+      "src/wallet/paymasterstore_provider.cpp": 7,
+      "src/wallet/paymasterstore_reconciliation.cpp": 4,
+      "src/wallet/paymasterstore_recovery.cpp": 1,
+      "src/wallet/paymastertransactions.cpp": 1
+    }
+  },
   "dependencies": [
     {
       "sources": [

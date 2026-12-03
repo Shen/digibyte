@@ -596,6 +596,24 @@ python test/lint/lint-paymaster-boundaries.py
 if ($LASTEXITCODE -ne 0) { throw 'Dependency/cycle checks failed' }
 ```
 
+The checker also counts direct session and attempt `state` writes in each
+Paymaster source. It fails when a file has more than its maximum in
+`paymaster-boundaries.json`. The default run also fails when a file has fewer,
+until the maximum is lowered. `test_state_assignment_ratchet` covers the count,
+both limits and a candidate that raises its own maximum.
+
+`paymaster_reservation_tests` checks the named state rules in
+`src/paymaster/reservation.cpp` over every state pair.
+`chain_observation_moves_only_among_final_states` covers forward skips and
+demotions after a reorganization. `unsigned_closure_releases_only_the_side_that_never_signed`
+covers client and provider closure and the return to `INPUTS_RESERVED`. No
+store path calls these rules yet, so the suite checks the rules, not the stores:
+
+```powershell
+& ./build_msvc/x64/Release/test_digibyte.exe --run_test=paymaster_reservation_tests --report_level=detailed
+if ($LASTEXITCODE -ne 0) { throw 'Paymaster state rule regressions failed' }
+```
+
 For AUTO authorization, disconnect lifetime and delayed-result/maintenance
 recovery, rebuild the changed sources and all consumers of `paymaster/manager.h`
 before using these focused regressions:
@@ -1217,7 +1235,7 @@ unless another suite is named. Test names describe coverage, not executed passes
 | Finance v2 | Wallet identity/DB and `paymaster_wallet_finance_tests`: 100,000 events; 100/1,000/8,192 sessions; bounded/filter-bound pages, 256-job limit, unchanged-query scan counts, stale revisions, UTC periods, replay/reorg/abandon/delete, commit failure, atomic migration and restore. Qt `paymasterFinancePaging` covers page duplicates, rejected pages, cached navigation and provider/revision/period/wallet resets. `bench` logs measure actual reconciliation lock duration. |
 | Native service/RPC contract | `paymaster_application_tests` retains amount units, optional false/zero values, artifacts and structured errors. Identity `background_*` and load `periodic_paymaster_maintenance_persists_prebaseline_capacity_equivocation` cover malformed records, wallet/scheduler isolation and retained evidence. |
 | Checkpoint recovery and concurrency | Wallet identity/security tests: independent identities, shared clone locks, read/replace, rollback/restore and checkpoint-ahead failures. Security `checkpoint_initial_native_intent_*` covers preparation/final-commit failure, exact two-record replay, predecessor/nonce binding, stale clones, unknown/tampered intents and ordinary input selection while an intent remains unresolved. `checkpoint_native_journal_repairs_only_adjacent_exact_commit_gaps` repeats pending and completion repair failures without advancing the external file; `checkpoint_native_binding_and_completed_accounting_fail_closed` requires intact binding and exact after-accounting before completion cleanup. `checkpoint_legacy_native_execution_retains_exact_resume_contract` preserves the no-binding legacy token path. With SQLite, `checkpoint_sqlite_initial_native_commit_recovers_exact_intent` closes/reopens a real database after initial final-commit failure and retries failed recovery without changing external authority. |
-| Architecture controls | Boundary fixtures reject forbidden paths/dependencies, missing Core records, new cycles and candidate attempts to weaken trusted checks. |
+| Architecture controls | Boundary fixtures reject forbidden paths/dependencies, missing Core records, new cycles, direct session/attempt state writes above the ratchet and candidate attempts to weaken trusted checks. |
 | Ordinary behavior and migration | DGB/DD wallet/DB/Qt tests with Paymaster disabled, both DB backends, sanitizers/platform builds and historical compatibility below. |
 
 ## Functional selection

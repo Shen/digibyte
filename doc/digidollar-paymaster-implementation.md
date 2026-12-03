@@ -167,8 +167,19 @@ workflow one step at a time; it never lets `USER_SIGNED` or `AMBIGUOUS` reach
 `PROVIDER_SIGNED`. The client store skips that step only through
 `CanAdoptProviderFinal`, after a validated provider final for the exact template
 proves the acceptance and signature whose reply was lost or answered ambiguously.
-Chain observation, reorganization demotion and closure paths still assign their
-states directly in the store; they are not yet routed through one transition API.
+Chain observation, reorganization demotion, unsigned closure and the return of
+an unsigned client order to `INPUTS_RESERVED` still assign their states directly
+in the store. `CanApplyChainObservation`, `CanCloseUnsigned` and
+`CanReturnUnsignedToReservation` name those rules next to `CanTransition`, with
+table tests. They check states only; the caller still proves the evidence, such
+as an observed exact final or no signature from the side whose inputs it
+releases. No store path uses them yet, because switching one can change how an
+unexpected record fails. Each switch needs its store regression run first.
+Two known differences remain to be resolved then. `PruneSession` records
+`CANCELED_SAFE` for an observed recovery whatever the earlier state, and
+reconciliation does not check the observed attempt's earlier state. The
+boundary lint counts the remaining direct session and attempt state writes per
+file and refuses any increase.
 
 `PaymasterStore::ReconcileClientPaymentHistory` is the shared display-history
 operation for startup, result polling, local confirmation and recovery refresh/
