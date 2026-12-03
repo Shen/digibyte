@@ -419,6 +419,13 @@ pending markers remain blocked for review; do not clear the marker or delete the
 independent checkpoint to restart service. See the
 [recovery contract](digidollar-paymaster-implementation.md#wallet-lifecycle)
 for the implementation constraints.
+The independent checkpoint is a file in the data directory's
+`paymaster-checkpoints` folder. Migrate the whole data directory with the
+wallet. If that file is truly lost, unreadable or older than the wallet, capital
+can still be released once with `releasepaymastercapital` and
+`checkpoint_lost`. That permanently retires the identity in this wallet and
+never recreates the file; other copies are not fenced. See
+[releasing capital](paymaster-capital-release.md#restoration).
 `walletbroadcast=0` suppresses local Paymaster submission as well as ordinary
 wallet submission. Observations and protected commitments remain readable.
 Startup can reaccept exact pending finals locally when broadcasting is enabled;

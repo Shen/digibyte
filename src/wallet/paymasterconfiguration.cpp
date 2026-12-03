@@ -359,7 +359,7 @@ MaintenanceCancellationResult CancelProviderMaintenance(WalletContext& context, 
     return {execute, std::move(review), operations};
 }
 
-CapitalReleaseResult ReleaseProviderCapital(WalletContext& context, CWallet& wallet_ref, bool execute, const uint256& plan, bool recovery, bool cancel_uncreated)
+CapitalReleaseResult ReleaseProviderCapital(WalletContext& context, CWallet& wallet_ref, bool execute, const uint256& plan, bool recovery, bool cancel_uncreated, bool checkpoint_lost)
 {
     auto* wallet = &wallet_ref;
     if (!context.paymaster || !context.paymaster->Enabled())
@@ -377,7 +377,7 @@ CapitalReleaseResult ReleaseProviderCapital(WalletContext& context, CWallet& wal
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_MUST_BE_STOPPED");
     PaymasterCapitalRelease release;
     std::string error;
-    if (!ReleasePaymasterCapital(*wallet, execute, plan, GetTime(), release, error, recovery, cancel_uncreated))
+    if (!ReleasePaymasterCapital(*wallet, execute, plan, GetTime(), release, error, recovery, cancel_uncreated, checkpoint_lost))
         throw ApplicationError(ErrorKind::WALLET, error);
     return {execute, std::move(release)};
 }

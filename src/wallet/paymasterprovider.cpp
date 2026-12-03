@@ -2512,7 +2512,7 @@ static bool ProviderPoolInputIsLocked(const CWallet& wallet, const ProviderPoolE
 
 bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expected_plan,
                             int64_t now, PaymasterCapitalRelease& result, std::string& error,
-                            bool recovery, bool cancel_uncreated)
+                            bool recovery, bool cancel_uncreated, bool checkpoint_lost)
 {
     LOCK(wallet.cs_wallet);
     result = {};
@@ -2521,10 +2521,17 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
         error = "PAYMASTER_CAPITAL_RECOVERY_CANNOT_CANCEL_MAINTENANCE";
         return false;
     }
+    if (checkpoint_lost && !recovery) {
+        error = "PAYMASTER_CAPITAL_LOST_CHECKPOINT_REQUIRES_RECOVERY";
+        return false;
+    }
     uint256 checkpoint_revision;
     if (recovery) {
-        if (!CheckPaymasterCapitalRecoveryCheckpoint(wallet.GetDatabase(), checkpoint_revision, error)) return false;
+        // Without a usable checkpoint the revision is the observed evidence.
+        if (checkpoint_lost ? !CheckPaymasterLostCheckpointRecovery(wallet.GetDatabase(), checkpoint_revision, error)
+                            : !CheckPaymasterCapitalRecoveryCheckpoint(wallet.GetDatabase(), checkpoint_revision, error)) return false;
         result.recovery_release = true;
+        result.checkpoint_lost = checkpoint_lost;
     } else if (!CheckPaymasterProviderRestoreGuard(wallet, error)) {
         return false;
     }
@@ -2638,10 +2645,14 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
     // Bind the exact persisted state, identity, network and wallet. No preview
     // record or authorization is written; all prerequisites are rechecked above.
     result.uncreated_maintenance = uncreated_maintenance.size();
-    result.plan_id = (HashWriter{} << std::string{"DigiByte Paymaster capital release v3"}
+    HashWriter plan_hasher;
+    plan_hasher << std::string{"DigiByte Paymaster capital release v3"}
         << Params().GenesisBlock().GetHash() << wallet.GetName() << identity.provider_id
         << settings << liquidity << pool << maintenance << budgets
-        << recovery << checkpoint_revision << cancel_uncreated).GetHash();
+        << recovery << checkpoint_revision << cancel_uncreated;
+    // A release without a usable checkpoint is a separately reviewed action.
+    if (checkpoint_lost) plan_hasher << std::string{"lost checkpoint"};
+    result.plan_id = plan_hasher.GetHash();
     if (!execute) return true;
     if (expected_plan.IsNull() || expected_plan != result.plan_id) return fail("PAYMASTER_CAPITAL_PLAN_CHANGED");
     if (!uncreated_maintenance.empty()) maintenance = std::move(cancelled_maintenance);
@@ -2668,7 +2679,10 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
     // Recheck the independently retained revision under its OS/in-process
     // lock. Retirement advances before this release commits, fencing other
     // copies of the identity. No restoration/signing guard is cleared.
-    if (recovery && !batch.RetirePaymasterCheckpoint(checkpoint_revision)) {
+    // Without a usable checkpoint, recheck the evidence, guard this wallet
+    // and retire only its own copy before any other write.
+    if (recovery && !(checkpoint_lost ? batch.RetireLostPaymasterCheckpoint(checkpoint_revision)
+                                      : batch.RetirePaymasterCheckpoint(checkpoint_revision))) {
         batch.TxnAbort();
         return fail("PAYMASTER_CAPITAL_RECOVERY_CHECKPOINT_CHANGED");
     }

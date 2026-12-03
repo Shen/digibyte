@@ -614,6 +614,17 @@ belongs to the daemon; Qt/CLI control the same persisted state. Restoration
 sets a durable guard before load callbacks, and an independent checkpoint
 helps detect stale wallet copies. See the [threat model](paymaster-threat-model.md).
 
+Recovery release with `checkpoint_lost` is the only exit when this node holds
+no usable checkpoint. `CheckPaymasterLostCheckpointRecovery` accepts a missing,
+unreadable or older file. It refuses a file equal to or ahead of the wallet's
+copy, a pending marker, a journal, a native operation or a foreign guard. The
+plan binds evidence of both observations. `RetireLostPaymasterCheckpoint`
+rechecks it while owning the in-process file state, writes the restore guard if
+missing and advances only the wallet's copy to RETIRED. It creates no file,
+directory or lock file. `CheckPaymasterCheckpoint` then reports
+`PAYMASTER_PROVIDER_CHECKPOINT_RETIRED`, and adoption stays impossible. Other
+copies are not fenced.
+
 `paymaster/conflict.h` defines version-1 `pmconflictclosure` evidence (maximum
 4 MiB and 256 exact ancestor hops); the Merkle implementation stays separate
 from the value interface. The wallet verifier binds network, provider, immutable

@@ -501,6 +501,50 @@ bool ReadCurrent(DatabaseBatch& batch, const uint256& provider,
     return matches;
 }
 
+/** This node holds no usable checkpoint: the external file is missing,
+ * unreadable or older than the wallet's copy. A valid file equal to, at or
+ * ahead of that copy is refused. evidence binds both observations; retired is
+ * the wallet's copy advanced to RETIRED, still without a token. */
+bool ReadLostCheckpoint(DatabaseBatch& batch, const uint256& provider, PaymasterCheckpoint& retired,
+                        uint256& evidence, std::string& error)
+{
+    PaymasterCheckpoint own, external;
+    const auto own_status = ReadCheckpoint(batch, own);
+    const auto external_status = ReadFile(PaymasterCheckpointPath(Params().GenesisBlock().GetHash(), provider), external);
+    const bool have_own = own_status == DatabaseReadStatus::FOUND;
+    if ((!have_own && own_status != DatabaseReadStatus::NOT_FOUND) ||
+        (have_own && (!Valid(own, provider) || own.generation == (std::numeric_limits<uint64_t>::max)()))) {
+        error = "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED";
+        return false;
+    }
+    if (have_own && own.pending == 1) {
+        error = "PAYMASTER_PROVIDER_CHECKPOINT_INCOMPLETE_OPERATION";
+        return false;
+    }
+    const bool usable_file = external_status == DatabaseReadStatus::FOUND && Valid(external, provider);
+    if (usable_file && have_own && external == own) {
+        error = "PAYMASTER_PROVIDER_CHECKPOINT_CURRENT";
+        return false;
+    }
+    if (usable_file && (!have_own || external.generation >= own.generation)) {
+        error = "PAYMASTER_PROVIDER_CHECKPOINT_AHEAD";
+        return false;
+    }
+    HashWriter hasher;
+    hasher << std::string{"DigiByte/PaymasterCheckpoint/lost/v1"} << provider << have_own << usable_file
+           << static_cast<uint8_t>(external_status);
+    if (have_own) hasher << own;
+    if (usable_file) hasher << external;
+    evidence = hasher.GetHash();
+    retired = have_own ? own : PaymasterCheckpoint{};
+    retired.version = PaymasterCheckpoint::CURRENT_VERSION;
+    retired.genesis_hash = Params().GenesisBlock().GetHash();
+    retired.provider_id = provider;
+    ++retired.generation;
+    retired.pending = PaymasterCheckpoint::RETIRED;
+    return true;
+}
+
 void LockCheckpointFile(TransactionState& state, const uint256& provider, bool create)
 {
     state.file_state = FileState(state.path);
@@ -664,7 +708,13 @@ bool CheckPaymasterCheckpoint(WalletDatabase& database, std::string& error)
     PaymasterCheckpoint current;
     bool enrolled{false};
     if (status != DatabaseReadStatus::FOUND || !ReadCurrent(*batch, identity.provider_id, current, enrolled)) {
-        error = "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED";
+        // A release without a usable checkpoint retires only the wallet's
+        // copy; report that retirement rather than a reviewable mismatch.
+        PaymasterCheckpoint own;
+        const bool retired = status == DatabaseReadStatus::FOUND &&
+                             ReadCheckpoint(*batch, own) == DatabaseReadStatus::FOUND &&
+                             Valid(own, identity.provider_id) && own.pending == PaymasterCheckpoint::RETIRED;
+        error = retired ? "PAYMASTER_PROVIDER_CHECKPOINT_RETIRED" : "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED";
         return false;
     }
     if (enrolled && current.generation == (std::numeric_limits<uint64_t>::max)()) {
@@ -735,6 +785,40 @@ bool CheckPaymasterCapitalRecoveryCheckpoint(WalletDatabase& database,
     }
     revision = Checksum(current);
     return true;
+}
+
+bool CheckPaymasterLostCheckpointRecovery(WalletDatabase& database,
+                                          uint256& evidence, std::string& error)
+{
+    error.clear();
+    evidence.SetNull();
+    uint16_t journal_version{0};
+    if (database.MakeBatch()->ReadWithStatus(JOURNAL_KEY, journal_version) != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED";
+        return false;
+    }
+    WalletBatch batch{database};
+    DigiDollar::Paymaster::ProviderIdentityRecord identity, guard;
+    if (batch.ReadPaymasterIdentityWithStatus(identity) != DatabaseReadStatus::FOUND) {
+        error = "PAYMASTER_PROVIDER_IDENTITY_NOT_FOUND";
+        return false;
+    }
+    const auto guard_status = batch.ReadPaymasterRestoreGuardWithStatus(guard);
+    if (guard_status != DatabaseReadStatus::NOT_FOUND &&
+        (guard_status != DatabaseReadStatus::FOUND || guard.provider_id != identity.provider_id)) {
+        error = "PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED";
+        return false;
+    }
+    auto raw = database.MakeBatch();
+    NativeBinding binding;
+    PaymasterMaintenanceExecution execution;
+    if (raw->ReadWithStatus(NATIVE_BINDING_KEY, binding) != DatabaseReadStatus::NOT_FOUND ||
+        batch.ReadPaymasterMaintenanceExecutionWithStatus(execution) != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_PROVIDER_CHECKPOINT_INCOMPLETE_OPERATION";
+        return false;
+    }
+    PaymasterCheckpoint retired;
+    return ReadLostCheckpoint(*raw, identity.provider_id, retired, evidence, error);
 }
 
 void PaymasterCheckpointBegin(const WalletBatch* owner)
@@ -936,6 +1020,51 @@ bool WalletBatch::RetirePaymasterCheckpoint(const uint256& expected_revision)
     std::lock_guard<std::recursive_mutex> lock{state->mutex};
     if (state->dirty) return false;
     return TrackCheckpoint(this, *m_batch, m_database, true, expected_revision);
+}
+
+bool WalletBatch::RetireLostPaymasterCheckpoint(const uint256& expected_evidence)
+{
+    const auto transaction = FindTransaction(this);
+    if (!transaction || expected_evidence.IsNull()) return false;
+    std::lock_guard<std::recursive_mutex> lock{transaction->mutex};
+    auto& state = *transaction;
+    if (state.failed || state.dirty || state.owns_file) return false;
+    try {
+        DigiDollar::Paymaster::ProviderIdentityRecord identity, guard;
+        if (m_batch->ReadWithStatus(DBKeys::PAYMASTER_IDENTITY, identity) != DatabaseReadStatus::FOUND ||
+            identity.version != DigiDollar::Paymaster::ProviderIdentityRecord::CURRENT_VERSION ||
+            identity.provider_id.IsNull()) throw std::runtime_error("identity unavailable");
+        const auto guard_status = m_batch->ReadWithStatus(DBKeys::PAYMASTER_RESTORE_GUARD, guard);
+        if (guard_status != DatabaseReadStatus::NOT_FOUND &&
+            (guard_status != DatabaseReadStatus::FOUND || guard.provider_id != identity.provider_id))
+            throw std::runtime_error("restore guard mismatch");
+        // Own the in-process file state until this transaction ends, so no
+        // checkpoint transaction for the identity advances the file before
+        // this commit. Nothing creates the file, its directory or a lock file.
+        state.path = PaymasterCheckpointPath(Params().GenesisBlock().GetHash(), identity.provider_id);
+        state.file_state = FileState(state.path);
+        if (!state.file_state) throw std::runtime_error("invalid checkpoint path");
+        std::lock_guard<std::recursive_mutex> file_guard{state.file_state->mutex};
+        if (state.file_state->transaction_active) throw std::runtime_error("checkpoint busy");
+        state.file_state->transaction_active = true;
+        state.owns_file = true;
+        PaymasterCheckpoint retired;
+        uint256 evidence;
+        std::string error;
+        if (!ReadLostCheckpoint(*m_batch, identity.provider_id, retired, evidence, error) ||
+            evidence != expected_evidence) throw std::runtime_error("lost checkpoint changed");
+        retired.token = GetRandHash();
+        // The guard makes every later write of this transaction skip
+        // checkpoint I/O and blocks signing with this identity for good.
+        if (guard_status == DatabaseReadStatus::NOT_FOUND && !WritePaymasterRestoreGuard(identity))
+            throw std::runtime_error("restore guard write failed");
+        if (!m_batch->Write(CHECKPOINT_KEY, retired)) throw std::runtime_error("checkpoint write failed");
+        return true;
+    } catch (const std::exception& exception) {
+        LogPrint(BCLog::DIGIDOLLAR, "Paymaster lost checkpoint retirement refused: %s\n", exception.what());
+        state.failed = true;
+        return false;
+    }
 }
 
 bool WalletBatch::AdoptPaymasterCheckpoint(const uint256& expected_revision)

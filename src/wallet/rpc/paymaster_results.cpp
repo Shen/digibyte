@@ -394,6 +394,7 @@ UniValue ToJSON(const CapitalReleaseResult& value)
     result.pushKV("network_fee_satoshis", 0);
     result.pushKV("uncreated_maintenance", value.release.uncreated_maintenance);
     result.pushKV("recovery_release", value.release.recovery_release);
+    result.pushKV("checkpoint_lost", value.release.checkpoint_lost);
     return result;
 }
 

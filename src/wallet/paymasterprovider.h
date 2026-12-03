@@ -363,7 +363,11 @@ DigiDollar::Paymaster::ProviderPoolReadiness GetPaymasterProviderPoolReadiness(
  * preview nor execution signs, broadcasts, abandons or erases recovery data.
  * A changed plan (including a replay after success) must be reviewed again.
  * cancel_uncreated explicitly includes uncreated reserve funding in that
- * review; it cannot cancel signed/ambiguous work or be used for recovery. */
+ * review; it cannot cancel signed/ambiguous work or be used for recovery.
+ * checkpoint_lost, only with recovery, releases when this node holds no
+ * usable checkpoint (CheckPaymasterLostCheckpointRecovery). It guards the
+ * wallet as restored and retires the identity in this wallet only; the
+ * checkpoint file is never recreated, so other copies are not fenced. */
 struct PaymasterCapitalRelease {
     uint256 plan_id;
     int64_t dgb_satoshis{0};
@@ -371,10 +375,12 @@ struct PaymasterCapitalRelease {
     uint32_t entries{0};
     uint32_t uncreated_maintenance{0};
     bool recovery_release{false};
+    bool checkpoint_lost{false};
 };
 bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expected_plan,
                             int64_t now, PaymasterCapitalRelease& result, std::string& error,
-                            bool recovery = false, bool cancel_uncreated = false);
+                            bool recovery = false, bool cancel_uncreated = false,
+                            bool checkpoint_lost = false);
 
 struct PaymasterMaintenanceCancellation {
     uint256 plan_id;

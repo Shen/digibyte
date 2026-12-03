@@ -570,12 +570,14 @@ RPCHelpMan releasepaymastercapital()
         "With cancel_uncreated=true, the reviewed release also cancels planned reserve funding with no saved transaction. Signed, ambiguous and withdrawal work still blocks release. This option is unavailable for restored-wallet recovery.\n"
         "Execution requires the unchanged preview plan. Recurring paid-maintenance consent is revoked; identity, targets, budgets and recovery history remain.\n"
         "An explicitly restored wallet can request recovery release only with a matching independently retained checkpoint and no unfinished work. This permanently retires the provider identity; it never clears signing guards or sends funds.\n"
+        "If this node has no usable checkpoint (the file is missing, unreadable or older than the wallet), add checkpoint_lost=true to recovery. The wallet is then guarded as restored and the identity is retired in this wallet only; the checkpoint file is never recreated, so other copies are not fenced. A file equal to or ahead of the wallet refuses. Continue providing only with a new provider wallet.\n"
         "A replay after success fails PLAN_CHANGED; inspect pool state and obtain a new preview, never abandon signed work.\n",
         {{"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Explicit release approval", {
             {"execute", RPCArg::Type::BOOL, RPCArg::Default{false}, "Release the reviewed capital"},
             {"plan_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Unchanged preview plan id required for execution"},
             {"recovery", RPCArg::Type::BOOL, RPCArg::Default{false}, "Recover a matching restored wallet's capital while permanently retiring this provider identity"},
             {"cancel_uncreated", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include cancellation of provably uncreated reserve-funding tasks in this exact release plan"},
+            {"checkpoint_lost", RPCArg::Type::BOOL, RPCArg::Default{false}, "With recovery, release although this node has no usable checkpoint; retires the identity in this wallet without fencing other copies"},
         }}},
         RPCResult{RPCResult::Type::OBJ, "", "Capital release preview or receipt", {
             {RPCResult::Type::BOOL, "executed", "Whether the atomic wallet update completed"},
@@ -586,6 +588,7 @@ RPCHelpMan releasepaymastercapital()
             {RPCResult::Type::NUM, "network_fee_satoshis", "Always zero; wallet-local release"},
             {RPCResult::Type::NUM, "uncreated_maintenance", "Number of uncreated funding tasks to cancel, or cancelled by this execution"},
             {RPCResult::Type::BOOL, "recovery_release", "The reviewed release permanently retires this restored provider identity"},
+            {RPCResult::Type::BOOL, "checkpoint_lost", "The reviewed recovery proceeds without a usable checkpoint and does not fence other copies"},
         }},
         RPCExamples{HelpExampleCli("releasepaymastercapital", "")},
         PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
@@ -597,10 +600,12 @@ RPCHelpMan releasepaymastercapital()
                 {"execute", UniValueType(UniValue::VBOOL)}, {"plan_id", UniValueType(UniValue::VSTR)},
                 {"recovery", UniValueType(UniValue::VBOOL)},
                 {"cancel_uncreated", UniValueType(UniValue::VBOOL)},
+                {"checkpoint_lost", UniValueType(UniValue::VBOOL)},
             }, true, true);
             const bool execute = options.find_value("execute").isTrue();
             const bool recovery = options.find_value("recovery").isTrue();
             const bool cancel_uncreated = options.find_value("cancel_uncreated").isTrue();
+            const bool checkpoint_lost = options.find_value("checkpoint_lost").isTrue();
             uint256 plan;
             if (execute) {
                 if (options.find_value("plan_id").isNull())
@@ -609,7 +614,7 @@ RPCHelpMan releasepaymastercapital()
             } else if (!options.find_value("plan_id").isNull()) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_CAPITAL_PREVIEW_TAKES_NO_PLAN");
             }
-            return ToJSON(ReleaseProviderCapital(context, *wallet, execute, plan, recovery, cancel_uncreated));
+            return ToJSON(ReleaseProviderCapital(context, *wallet, execute, plan, recovery, cancel_uncreated, checkpoint_lost));
         }),
     };
 }

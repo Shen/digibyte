@@ -3364,6 +3364,163 @@ BOOST_AUTO_TEST_CASE(capital_recovery_release_is_atomic_and_retires_identity)
     }
 }
 
+BOOST_AUTO_TEST_CASE(lost_checkpoint_recovery_releases_capital_and_retires_identity)
+{
+    ScopedPaymasterMockTime clock{2000};
+    SyncWithValidationInterfaceQueue();
+    // A missing, unreadable or older file permits the reviewed release. A
+    // current or newer file, or an unfinished operation, refuses it.
+    enum : int { MISSING, UNREADABLE, OLDER, CURRENT, AHEAD, INCOMPLETE, SCENARIOS };
+    for (int scenario = 0; scenario < SCENARIOS; ++scenario) {
+        CWallet wallet{m_node.chain.get(), "lost-checkpoint-" + std::to_string(scenario), CreateMockableWalletDatabase()};
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet.SetupDescriptorScriptPubKeyMans();
+        ProviderIdentityRecord identity;
+        std::string error;
+        BOOST_REQUIRE(CreatePaymasterIdentity(wallet, "Lost checkpoint", 100, identity, error));
+        ProviderPolicy policy;
+        policy.funding_models = FUNDING_MODEL_SPONSORED;
+        policy.sponsorship_scope = SponsorshipScope::PUBLIC;
+        policy.min_payment = DDCents{100};
+        policy.max_payment = DDCents{100000};
+        policy.maximum_network_fee = DGBSatoshis{20000000};
+        BOOST_REQUIRE(SetPaymasterProviderPolicy(wallet, policy, 101, error));
+        ProviderLiquidityPolicy liquidity;
+        liquidity.updated_at = 102;
+        BOOST_REQUIRE(SetPaymasterProviderLiquidityPolicy(wallet, liquidity, 102, error));
+        const auto destination = wallet.GetNewDestination(OutputType::BECH32M, "lost checkpoint");
+        BOOST_REQUIRE(destination);
+        CMutableTransaction funding;
+        funding.vin.emplace_back(COutPoint{uint256S("ec"), 0});
+        funding.vout.emplace_back(20000000, GetScriptForDestination(*destination));
+        const auto tx = MakeTransactionRef(funding);
+        BOOST_REQUIRE(wallet.AddToWallet(tx, TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+        wallet.SetLastBlockProcessed(1, Params().GenesisBlock().GetHash());
+        ProviderPoolEntry entry;
+        entry.outpoint = COutPoint{tx->GetHash(), 0};
+        entry.purpose = PoolPurpose::OPERATIONAL;
+        entry.asset = PoolAsset::DGB;
+        entry.script_pub_key = funding.vout[0].scriptPubKey;
+        entry.dgb_value = DGBSatoshis{20000000};
+        entry.confirmation_height = 1;
+        entry.updated_at = 103;
+        WalletBatch batch{wallet.GetDatabase()};
+        BOOST_REQUIRE(batch.WritePaymasterProviderPool({entry}));
+        auto& database = GetMockableDatabase(wallet);
+        const auto path = PaymasterCheckpointPath(Params().GenesisBlock().GetHash(), identity.provider_id);
+        const auto saved = ReadBinaryFile(path);
+        BOOST_REQUIRE(saved.first);
+        CWallet original{m_node.chain.get(), "original-lost-copy", std::make_unique<MockableDatabase>(database.m_records)};
+        if (scenario == INCOMPLETE) {
+            PaymasterCheckpointOperation interrupted{wallet};
+            BOOST_REQUIRE(interrupted.Begin(error));
+        }
+        if (scenario == OLDER) {
+            // The wallet moves on; the file returns to an earlier generation.
+            ProviderSettings settings;
+            BOOST_REQUIRE(batch.ReadPaymasterSettings(settings));
+            ++settings.updated_at;
+            BOOST_REQUIRE(batch.WritePaymasterSettings(settings));
+            BOOST_REQUIRE(WriteBinaryFile(path, saved.second));
+        }
+        if (scenario == AHEAD) {
+            ProviderSettings settings;
+            BOOST_REQUIRE(WalletBatch{original.GetDatabase()}.ReadPaymasterSettings(settings));
+            ++settings.updated_at;
+            BOOST_REQUIRE(WalletBatch{original.GetDatabase()}.WritePaymasterSettings(settings));
+        }
+        if (scenario == UNREADABLE) {
+            bool guarded{false};
+            BOOST_REQUIRE(MarkPaymasterProviderRestored(database, guarded, error));
+            BOOST_REQUIRE(guarded);
+            BOOST_REQUIRE(WriteBinaryFile(path, saved.second + std::string(1, '\0')));
+        }
+        if (scenario == MISSING || scenario == INCOMPLETE) BOOST_REQUIRE(fs::remove(path));
+        const auto external = ReadBinaryFile(path);
+        const auto before = database.m_records;
+        PaymasterCapitalRelease preview;
+        BOOST_CHECK(!ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, false, false, true));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_LOST_CHECKPOINT_REQUIRES_RECOVERY");
+        if (scenario == CURRENT || scenario == AHEAD || scenario == INCOMPLETE) {
+            BOOST_CHECK(!ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, true, false, true));
+            BOOST_CHECK_EQUAL(error, scenario == CURRENT ? "PAYMASTER_PROVIDER_CHECKPOINT_CURRENT" :
+                scenario == AHEAD ? "PAYMASTER_PROVIDER_CHECKPOINT_AHEAD" : "PAYMASTER_PROVIDER_CHECKPOINT_INCOMPLETE_OPERATION");
+            BOOST_CHECK(database.m_records == before);
+            BOOST_CHECK(ReadBinaryFile(path) == external);
+            if (scenario == AHEAD) {
+                // A newer file that appears after the review refuses execution.
+                BOOST_REQUIRE(fs::remove(path));
+                BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, true, false, true), error);
+                const auto plan = preview.plan_id;
+                BOOST_REQUIRE(WriteBinaryFile(path, external.second));
+                BOOST_CHECK(!ReleasePaymasterCapital(wallet, true, plan, 2000, preview, error, true, false, true));
+                BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_RECOVERY_CHECKPOINT_CHANGED");
+                BOOST_CHECK(database.m_records == before);
+                BOOST_CHECK(ReadBinaryFile(path) == external);
+            }
+            continue;
+        }
+        // Neither ordinary nor checkpointed recovery release is available.
+        BOOST_CHECK(!CheckPaymasterCheckpoint(database, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED");
+        BOOST_CHECK(!ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error));
+        BOOST_CHECK_EQUAL(error, scenario == UNREADABLE ? "PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED" : "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED");
+        BOOST_CHECK(!ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, true));
+        BOOST_CHECK_EQUAL(error, scenario == UNREADABLE ? "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED" : "PAYMASTER_CAPITAL_RECOVERY_REQUIRES_RESTORED_WALLET");
+        BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, true, false, true), error);
+        BOOST_CHECK(preview.recovery_release);
+        BOOST_CHECK(preview.checkpoint_lost);
+        BOOST_CHECK_EQUAL(preview.entries, 1U);
+        BOOST_CHECK_EQUAL(preview.dgb_satoshis, 20000000);
+        BOOST_CHECK(database.m_records == before);
+        const auto plan = preview.plan_id;
+        BOOST_CHECK(!ReleasePaymasterCapital(wallet, true, uint256::ONE, 2000, preview, error, true, false, true));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_PLAN_CHANGED");
+        if (scenario == MISSING) {
+            // Each failure leaves no guard, no retirement and no file; a retry
+            // also shows the in-process checkpoint ownership was released.
+            for (int failure = 0; failure < 3; ++failure) {
+                if (failure == 0) database.FailWriteAt(1); // the retired wallet copy, after the guard
+                if (failure == 1) database.FailWriteAt(2); // the pool update after the retirement
+                if (failure == 2) database.FailCommit();
+                BOOST_CHECK(!ReleasePaymasterCapital(wallet, true, plan, 2000, preview, error, true, false, true));
+                BOOST_CHECK_EQUAL(error, failure == 0 ? "PAYMASTER_CAPITAL_RECOVERY_CHECKPOINT_CHANGED" :
+                    failure == 1 ? "PAYMASTER_DATABASE_WRITE" : "PAYMASTER_DATABASE_COMMIT");
+                database.ClearFailureInjection();
+                BOOST_CHECK(database.m_records == before);
+                BOOST_CHECK(!fs::exists(path));
+            }
+        }
+        BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(wallet, true, plan, 2000, preview, error, true, false, true), error);
+        BOOST_CHECK(preview.checkpoint_lost);
+        BOOST_CHECK_EQUAL(wallet.mapWallet.size(), 1U);
+        // The file is never created, repaired or advanced.
+        BOOST_CHECK(ReadBinaryFile(path) == external);
+        std::vector<ProviderPoolEntry> pool;
+        BOOST_REQUIRE(batch.ReadPaymasterProviderPool(pool));
+        BOOST_REQUIRE_EQUAL(pool.size(), 1U);
+        BOOST_CHECK(pool[0].state == PoolEntryState::RELEASED);
+        BOOST_CHECK(!CheckPaymasterProviderRestoreGuard(wallet, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED");
+        BOOST_CHECK(!CheckPaymasterCheckpoint(database, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_RETIRED");
+        BOOST_CHECK(!AdoptPaymasterBackup(wallet, false, {}, 2000, preview, error));
+        BOOST_CHECK(!ReleasePaymasterCapital(wallet, true, plan, 2000, preview, error, true, false, true));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_PLAN_CHANGED");
+        BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, true, false, true), error);
+        BOOST_CHECK_EQUAL(preview.entries, 0U);
+        // Returning the earlier file cannot reopen the retired wallet copy.
+        BOOST_REQUIRE(WriteBinaryFile(path, saved.second));
+        BOOST_CHECK(!CheckPaymasterCheckpoint(database, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_RETIRED");
+        BOOST_CHECK(!AdoptPaymasterBackup(wallet, false, {}, 2000, preview, error));
+        // Documented limit: this mode does not fence other copies. An
+        // unguarded copy whose matching file returns stays usable.
+        if (scenario == MISSING) BOOST_CHECK_MESSAGE(CheckPaymasterCheckpoint(original.GetDatabase(), error), error);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(current_backup_adoption_is_atomic_and_fences_old_copies)
 {
     ScopedPaymasterMockTime clock{2000};

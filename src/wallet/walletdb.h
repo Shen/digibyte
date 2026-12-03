@@ -363,6 +363,11 @@ public:
 
     bool SetPaymasterCheckpointPending(bool pending, const uint256& execution_hash = {});
     bool RetirePaymasterCheckpoint(const uint256& expected_revision);
+    /** Only inside a reviewed capital release without a usable checkpoint:
+     * rechecks the observed evidence, guards the wallet as restored and
+     * retires the wallet's own checkpoint copy. The external file is left
+     * exactly as observed, never created. */
+    bool RetireLostPaymasterCheckpoint(const uint256& expected_evidence);
     /** Only for a reviewed, quiescent restored provider; fences older copies
      * before atomically removing its restoration quarantine. */
     bool AdoptPaymasterCheckpoint(const uint256& expected_revision);

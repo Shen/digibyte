@@ -97,6 +97,15 @@ bool ErasePaymasterCheckpointPrefix(const WalletBatch* owner, DatabaseBatch& bat
  * The revision must be rechecked under the checkpoint lock at execution. */
 bool CheckPaymasterCapitalRecoveryCheckpoint(WalletDatabase& database,
                                             uint256& revision, std::string& error);
+/** Read-only proof for releasing capital when this node holds no usable
+ * checkpoint: the external file is missing, unreadable or older than the
+ * wallet's copy. A valid file equal to the wallet's copy is CURRENT (use the
+ * matching recovery); one at or ahead of it shows another copy of the
+ * identity (AHEAD). An unfinished journal or native operation, or a restore
+ * guard for another identity, also refuses. The wallet need not be restored
+ * yet. evidence binds both observations; nothing is written or recreated. */
+bool CheckPaymasterLostCheckpointRecovery(WalletDatabase& database,
+                                          uint256& evidence, std::string& error);
 
 // WalletBatch transaction notifications. Ordinary wallet writes do not perform
 // checkpoint I/O, except that a manual coin-lock or wallet-flag change first

@@ -85,6 +85,27 @@ helps detect an unmarked stale wallet copy. `adoptpaymasterbackup` supports only
 reviewed matching/quiescent states and cannot manufacture missing commit or
 budget history. Do not delete guards/checkpoints to make release succeed.
 
+The checkpoint is a file under `paymaster-checkpoints` in the data directory,
+not inside the wallet. When moving a provider to another machine, move the
+whole data directory, including that folder. A wallet copied without it cannot
+release through ordinary or restored-wallet recovery.
+
+If the file is truly gone, unreadable or older than the wallet, use recovery
+release with `checkpoint_lost`. Preview first:
+
+```json
+{"method":"releasepaymastercapital","params":[{"recovery":true,"checkpoint_lost":true}]}
+```
+
+Then execute that exact `plan_id` with `execute: true` and the same two
+options. It still needs a persistent stop, no open work
+and confirmed unspent entries. It marks this wallet as restored and retires the
+identity in this wallet only. The file is never created or repaired. Continue
+providing only with a new provider wallet. A file equal to or ahead of the
+wallet refuses with `PAYMASTER_PROVIDER_CHECKPOINT_CURRENT` or `..._AHEAD`:
+that file belongs to a working or newer copy. This mode does not fence other
+copies. Before using it, make sure no other copy of the wallet runs anywhere.
+
 See [operator guide](digidollar-paymaster-operator.md),
 [threat model](paymaster-threat-model.md) and [tests](digidollar-paymaster-testing.md).
 The [test coverage map](digidollar-paymaster-testing.md#coverage-map) indexes

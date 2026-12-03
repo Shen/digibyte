@@ -106,6 +106,8 @@ changes with selected regression evidence, not proof against every variant.
 - Independent checkpoints do not defeat rollback of the whole data directory
   or coordinated wallet/checkpoint snapshots. Cloned provider stores must not
   operate independently under one identity.
+- Releasing capital with `checkpoint_lost` retires only the local wallet's
+  copy. A copy elsewhere, with its own current checkpoint, is not fenced.
 - Announcements can outlive capacity. Transport failure or quote expiry does
   not establish that no transaction was signed/broadcast.
 - Public sponsorship intentionally spends provider DGB. Fee limits and request
