@@ -696,8 +696,16 @@ external intent replays only against its exact prior rows; corrupt, unknown,
 restored or conflicting state stays fenced. Recovery creates no new signature
 and never accepts an arbitrary one-generation checkpoint gap. Keep a compatible
 build while either kind of journal is pending. With a committed intent pending,
-reload before making further wallet changes: even an independently edited
-captured flag or lock is then a divergent prior row and must not be overwritten.
+an independently edited captured flag or lock would be a divergent prior row
+that replay must not overwrite. While `PaymasterCheckpointIntentMayBeCommitted`
+reports such an intent (or cannot classify it), `WalletBatch` therefore refuses
+manual coin-lock owner changes and wallet-flag changes outside that intent
+before writing; `CWallet` keeps its in-memory state and `lockunspent` or
+`setwalletflag` name the pending recovery. No-op lock updates and rewriting
+unchanged flag bytes stay allowed. DD and Paymaster lock owners are never
+refused, so internal protection always persists; if such a write touches a
+captured row, replay still refuses and loading stays fenced for review. Reload
+to finish the intent.
 An invalid journal or a newly added restore guard fails wallet loading rather
 than silently adopting a committed mutation.
 

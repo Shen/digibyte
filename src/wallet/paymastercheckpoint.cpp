@@ -1202,6 +1202,33 @@ void DiscardUncommittedPaymasterCheckpointJournal(WalletDatabase& database)
     }
 }
 
+bool PaymasterCheckpointIntentMayBeCommitted(DatabaseBatch& batch)
+{
+    MutationJournal journal;
+    const auto status = batch.ReadWithStatus(JOURNAL_KEY, journal);
+    if (status == DatabaseReadStatus::NOT_FOUND) return false;
+    if (status != DatabaseReadStatus::FOUND || !ValidJournal(journal)) return true;
+    try {
+        PaymasterCheckpoint external;
+        const auto external_status = ReadFile(
+            PaymasterCheckpointPath(journal.next.genesis_hash, journal.next.provider_id), external);
+        // Same classification as ResolvePaymasterCheckpointJournal: only an
+        // external checkpoint still at the intent's predecessor proves that
+        // the intent was never committed.
+        const bool uncommitted = journal.before
+            ? external_status == DatabaseReadStatus::FOUND && external == *journal.before
+            : external_status == DatabaseReadStatus::NOT_FOUND;
+        return !uncommitted;
+    } catch (const std::exception&) {
+        return true;
+    }
+}
+
+bool PaymasterCheckpointIntentMayBeCommitted(WalletDatabase& database)
+{
+    return PaymasterCheckpointIntentMayBeCommitted(*database.MakeBatch());
+}
+
 bool PaymasterCheckpointPrepareCommit(const WalletBatch* owner)
 {
     const auto transaction = FindTransaction(owner);

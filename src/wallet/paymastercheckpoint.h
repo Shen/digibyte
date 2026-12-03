@@ -72,6 +72,15 @@ void DiscardUncommittedPaymasterCheckpointJournal(WalletDatabase& database);
 /** Only a proven absent intent permits interpreting missing native execution
  * as unused capacity. Unknown/corrupt/unreadable intent retains the fence. */
 bool PaymasterCheckpointJournalIsAbsent(DatabaseBatch& batch);
+/** True while a durable intent exists whose external checkpoint may already
+ * have advanced, or whose state cannot be read. Its next load replays the
+ * captured rows only against their exact prior bytes, so a write outside that
+ * intent must not change a captured manual coin lock or the wallet flags
+ * meanwhile. An intent whose checkpoint provably never advanced returns false:
+ * it is discarded and ordinary writes win. Reads the journal row, and the
+ * external checkpoint file only when a journal exists. */
+bool PaymasterCheckpointIntentMayBeCommitted(DatabaseBatch& batch);
+bool PaymasterCheckpointIntentMayBeCommitted(WalletDatabase& database);
 
 // Record the complete raw mutation of a WalletBatch transaction, including
 // ordinary flags and coin-lock rows sharing a Paymaster financial transition.
@@ -90,7 +99,9 @@ bool CheckPaymasterCapitalRecoveryCheckpoint(WalletDatabase& database,
                                             uint256& revision, std::string& error);
 
 // WalletBatch transaction notifications. Ordinary wallet writes do not perform
-// checkpoint I/O. State belongs to this Paymaster module, not to WalletBatch.
+// checkpoint I/O, except that a manual coin-lock or wallet-flag change first
+// asks PaymasterCheckpointIntentMayBeCommitted. State belongs to this
+// Paymaster module, not to WalletBatch.
 void PaymasterCheckpointBegin(const WalletBatch* owner);
 bool PaymasterCheckpointWrite(const WalletBatch* owner, DatabaseBatch& batch, WalletDatabase& database);
 bool PaymasterCheckpointPrepareCommit(const WalletBatch* owner);

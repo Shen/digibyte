@@ -1697,6 +1697,98 @@ BOOST_AUTO_TEST_CASE(uncommitted_checkpoint_intent_does_not_outlive_ordinary_wri
     BOOST_CHECK(database.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
 }
 
+BOOST_AUTO_TEST_CASE(committed_checkpoint_intent_refuses_manual_lock_and_flag_changes)
+{
+    const auto environment = MakeProviderEnvironment(200000, 2000);
+    auto database = std::make_unique<CheckpointJournalFailureDatabase>();
+    auto& db = *database;
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterIdentity(environment.identity));
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSettings(environment.settings));
+    BOOST_REQUIRE(WalletBatch{db}.WriteWalletFlags(0));
+    const auto path = PaymasterCheckpointPath(Params().GenesisBlock().GetHash(), environment.identity.provider_id);
+    const auto external = ReadBinaryFile(path);
+    const COutPoint captured{uint256S("211"), 1};
+    const COutPoint manual{uint256S("212"), 0};
+    const COutPoint protected_dd{uint256S("213"), 0};
+    auto settings = environment.settings;
+    settings.autostart = true;
+    ++settings.updated_at;
+
+    // Without a journal, and with one whose checkpoint never advanced,
+    // ordinary lock writes are unaffected.
+    BOOST_CHECK(!PaymasterCheckpointIntentMayBeCommitted(db));
+    db.ResetJournalFailure();
+    // Initial transaction, intent transaction, then final transaction begin.
+    db.fail_begin_at = 3;
+    BOOST_CHECK(!WalletBatch{db}.WritePaymasterSettings(settings));
+    db.ResetJournalFailure();
+    BOOST_REQUIRE(db.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+    BOOST_CHECK(ReadBinaryFile(path) == external);
+    BOOST_CHECK(!PaymasterCheckpointIntentMayBeCommitted(db));
+    BOOST_CHECK(WalletBatch{db}.WriteLockedUTXO(manual));
+    BOOST_CHECK(WalletBatch{db}.EraseLockedUTXO(manual));
+    DiscardUncommittedPaymasterCheckpointJournal(db);
+    BOOST_REQUIRE(!db.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+
+    // The independent checkpoint advances, then the final wallet commit fails.
+    db.ResetJournalFailure();
+    db.fail_commit_at = 2;
+    {
+        WalletBatch batch{db};
+        BOOST_REQUIRE(batch.TxnBegin());
+        BOOST_REQUIRE(batch.WriteWalletFlags(WALLET_FLAG_PAYMASTER_AUTHORIZATION));
+        BOOST_REQUIRE(batch.WriteLockedUTXO(captured));
+        BOOST_REQUIRE(batch.WritePaymasterLockedUTXO(captured));
+        BOOST_REQUIRE(batch.WritePaymasterSettings(settings));
+        BOOST_CHECK(!batch.TxnCommit());
+    }
+    db.ResetJournalFailure();
+    BOOST_REQUIRE(ReadBinaryFile(path) != external);
+    BOOST_REQUIRE(PaymasterCheckpointIntentMayBeCommitted(db));
+
+    // Manual lock changes outside the intent are refused before any write. A
+    // removal the row does not hold and rewriting the stored flags stay no-ops.
+    const auto pending = db.m_records;
+    BOOST_CHECK(!WalletBatch{db}.WriteLockedUTXO(captured));
+    BOOST_CHECK(!WalletBatch{db}.WriteLockedUTXO(manual));
+    BOOST_CHECK(WalletBatch{db}.EraseLockedUTXO(manual));
+    BOOST_CHECK(WalletBatch{db}.WriteWalletFlags(0));
+    BOOST_CHECK(!WalletBatch{db}.WriteWalletFlags(WALLET_FLAG_AVOID_REUSE));
+    BOOST_CHECK(db.m_records == pending);
+
+    wallet::CWallet wallet{m_node.chain.get(), "committed-intent-fence", std::move(database)};
+    {
+        LOCK(wallet.cs_wallet);
+        WalletBatch batch{wallet.GetDatabase()};
+        BOOST_CHECK(!wallet.LockCoin(manual, &batch));
+        BOOST_CHECK(!wallet.IsLockedCoin(manual));
+        // Internal DD protection is never refused by this fence.
+        BOOST_CHECK(wallet.LockDigiDollarCoin(protected_dd, &batch));
+    }
+    // A refused flag write leaves the in-memory flags unchanged.
+    BOOST_CHECK_EXCEPTION(wallet.SetWalletFlag(WALLET_FLAG_AVOID_REUSE), std::runtime_error,
+        [](const std::runtime_error& e) {
+            return std::string{e.what()}.rfind("Paymaster checkpoint recovery is pending", 0) == 0;
+        });
+    BOOST_CHECK(!wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE));
+
+    // Load-time replay still finds its exact prior rows, then writes resume.
+    BOOST_REQUIRE(wallet.LoadWallet() == DBErrors::LOAD_OK);
+    BOOST_CHECK(!PaymasterCheckpointIntentMayBeCommitted(db));
+    BOOST_CHECK(wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_AUTHORIZATION));
+    {
+        LOCK(wallet.cs_wallet);
+        BOOST_CHECK(wallet.IsManuallyLockedCoin(captured));
+        BOOST_CHECK(wallet.IsDigiDollarLockedCoin(protected_dd));
+        WalletBatch batch{wallet.GetDatabase()};
+        BOOST_CHECK(wallet.LockCoin(manual, &batch));
+    }
+    wallet.SetWalletFlag(WALLET_FLAG_AVOID_REUSE);
+    BOOST_CHECK(wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE));
+    std::string error;
+    BOOST_CHECK_MESSAGE(CheckPaymasterCheckpoint(db, error), error);
+}
+
 BOOST_AUTO_TEST_CASE(checkpoint_journal_corruption_and_restoration_never_authorize_replay)
 {
     const auto environment = MakeProviderEnvironment(200000, 2000);

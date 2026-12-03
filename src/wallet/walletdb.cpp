@@ -369,6 +369,14 @@ bool WalletBatch::UpdateLockedUTXO(const COutPoint& output, CoinLockReason reaso
     if (locked) owners.reasons |= bit;
     else owners.reasons &= ~bit;
     if (owners.reasons == previous) return true;
+    // A Paymaster intent that may already be bound externally replays its
+    // captured lock rows exactly on the next load. Until then only its own
+    // transaction may change the manual owner. DD and Paymaster owners keep
+    // their writes, so internal protection is never refused here.
+    if (reason == CoinLockReason::ORDINARY && !PaymasterCheckpointInTransaction(this) &&
+        PaymasterCheckpointIntentMayBeCommitted(*m_batch)) {
+        return false;
+    }
     if (owners.reasons == 0) return EraseIC(key);
     return WriteIC(key, owners.Encoded());
 }
@@ -2016,6 +2024,14 @@ bool WalletBatch::WriteHDChain(const CHDChain& chain)
 
 bool WalletBatch::WriteWalletFlags(const uint64_t flags)
 {
+    // Same rule for the flags row. Rewriting the stored value stays allowed:
+    // replay compares exact bytes, and key imports rewrite unchanged flags.
+    if (!PaymasterCheckpointInTransaction(this) && PaymasterCheckpointIntentMayBeCommitted(*m_batch)) {
+        uint64_t stored{0};
+        if (m_batch->ReadWithStatus(DBKeys::FLAGS, stored) != DatabaseReadStatus::FOUND || stored != flags) {
+            return false;
+        }
+    }
     return WriteIC(DBKeys::FLAGS, flags);
 }
 

@@ -2070,12 +2070,23 @@ void CWallet::EnsureDDWallet()
     }
 }
 
+//! Name the Paymaster replay fence instead of a generic write failure.
+[[noreturn]] static void ThrowWalletFlagsWriteFailure(WalletDatabase& database, const char* function)
+{
+    if (PaymasterCheckpointIntentMayBeCommitted(database)) {
+        throw std::runtime_error("Paymaster checkpoint recovery is pending; reload the wallet before changing wallet flags");
+    }
+    throw std::runtime_error(std::string(function) + ": writing wallet flags failed");
+}
+
 void CWallet::SetWalletFlag(uint64_t flags)
 {
     LOCK(cs_wallet);
-    m_wallet_flags |= flags;
-    if (!WalletBatch(GetDatabase()).WriteWalletFlags(m_wallet_flags))
-        throw std::runtime_error(std::string(__func__) + ": writing wallet flags failed");
+    // Publish only stored flags, so a refused write (for example while a
+    // Paymaster intent awaits replay) leaves memory and database in agreement.
+    const uint64_t updated{m_wallet_flags | flags};
+    if (!WalletBatch(GetDatabase()).WriteWalletFlags(updated)) ThrowWalletFlagsWriteFailure(GetDatabase(), __func__);
+    m_wallet_flags = updated;
 }
 
 void CWallet::UnsetWalletFlag(uint64_t flag)
@@ -2087,9 +2098,9 @@ void CWallet::UnsetWalletFlag(uint64_t flag)
 void CWallet::UnsetWalletFlagWithDB(WalletBatch& batch, uint64_t flag)
 {
     LOCK(cs_wallet);
-    m_wallet_flags &= ~flag;
-    if (!batch.WriteWalletFlags(m_wallet_flags))
-        throw std::runtime_error(std::string(__func__) + ": writing wallet flags failed");
+    const uint64_t updated{m_wallet_flags & ~flag};
+    if (!batch.WriteWalletFlags(updated)) ThrowWalletFlagsWriteFailure(GetDatabase(), __func__);
+    m_wallet_flags = updated;
 }
 
 void CWallet::UnsetBlankWalletFlag(WalletBatch& batch)

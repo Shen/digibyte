@@ -8,6 +8,7 @@
 #include <script/script.h>
 #include <util/moneystr.h>
 #include <wallet/coincontrol.h>
+#include <wallet/paymastercheckpoint.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/spend.h>
@@ -314,11 +315,16 @@ RPCHelpMan lockunspent()
     bool fUnlock = request.params[0].get_bool();
 
     const bool persistent{request.params[2].isNull() ? false : request.params[2].get_bool()};
+    // Name the Paymaster replay fence instead of a generic write failure.
+    const auto lock_error = [&](const std::string& fallback) {
+        return JSONRPCError(RPC_WALLET_ERROR, PaymasterCheckpointIntentMayBeCommitted(pwallet->GetDatabase())
+            ? "Paymaster checkpoint recovery is pending; reload the wallet before changing persistent coin locks"
+            : fallback);
+    };
 
     if (request.params[1].isNull()) {
         if (fUnlock) {
-            if (!pwallet->UnlockAllCoins())
-                throw JSONRPCError(RPC_WALLET_ERROR, "Unlocking coins failed");
+            if (!pwallet->UnlockAllCoins()) throw lock_error("Unlocking coins failed");
         }
         return true;
     }
@@ -386,9 +392,9 @@ RPCHelpMan lockunspent()
         if (fUnlock) {
             // UnlockCoin removes only manual ownership. Persisted DD and
             // Paymaster reasons remain locked, as do ordinary DD spend guards.
-            if (!pwallet->UnlockCoin(outpt, batch.get())) throw JSONRPCError(RPC_WALLET_ERROR, "Unlocking coin failed");
+            if (!pwallet->UnlockCoin(outpt, batch.get())) throw lock_error("Unlocking coin failed");
         } else {
-            if (!pwallet->LockCoin(outpt, batch.get())) throw JSONRPCError(RPC_WALLET_ERROR, "Locking coin failed");
+            if (!pwallet->LockCoin(outpt, batch.get())) throw lock_error("Locking coin failed");
         }
     }
 
