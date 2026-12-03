@@ -121,6 +121,34 @@ bool ObserveProviderRecoveryHistoryCompletion(
     }
     return true;
 }
+
+// Saved deadline of an unsigned client recovery: its capacity request before
+// a response is validated, then the validated response. Signed phases have no
+// such deadline; they never expire into a release.
+int64_t ClientRecoveryDeadline(const AlternativeRecoveryRecord& recovery)
+{
+    return recovery.phase >= AlternativeRecoveryPhase::RESPONSE_VALIDATED
+        ? recovery.recovery_response.expires_at
+        : recovery.capacity_request.expires_at;
+}
+
+// An expiring client recovery with an accepted authorization holds exactly
+// one RESERVED fee entry for its own commit key and amount. Release it.
+bool ReleaseExpiredClientRecoveryFee(ClientFeeLedger& ledger,
+    const AlternativeRecoveryRecord& recovery, int64_t now, std::string& error)
+{
+    const uint256& commit_key = recovery.recovery_response.recovery_commit_key;
+    const auto reservation = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+        [&](const ClientFeeReservation& entry) { return entry.commit_key == commit_key; });
+    if (reservation == ledger.reservations.end() ||
+        reservation->service_fee != recovery.recovery_response.manifest.service_fee ||
+        reservation->state != BudgetReservationState::RESERVED ||
+        !ReleaseClientFee(ledger, commit_key, now, error)) {
+        if (error.empty()) error = "PAYMASTER_CLIENT_FEE_PREAUTHORIZATION_MISSING";
+        return false;
+    }
+    return true;
+}
 } // namespace
 
 bool PaymasterStore::GetSelfRecovery(const std::string& request_id,
@@ -1047,10 +1075,9 @@ bool PaymasterStore::ExpireAlternativeRecoveries(
             continue;
         }
         const int64_t expires_at =
-            recovery.phase >= AlternativeRecoveryPhase::RESPONSE_VALIDATED
-                ? (recovery.provider_side ? std::min(recovery.recovery_response.expires_at, recovery.capacity_snapshot.expires_at)
-                                          : recovery.recovery_response.expires_at)
-                : recovery.capacity_request.expires_at;
+            recovery.provider_side && recovery.phase >= AlternativeRecoveryPhase::RESPONSE_VALIDATED
+                ? std::min(recovery.recovery_response.expires_at, recovery.capacity_snapshot.expires_at)
+                : ClientRecoveryDeadline(recovery);
         if (expires_at > now) continue;
         if (recovery.provider_side &&
             recovery.phase != AlternativeRecoveryPhase::RESPONSE_VALIDATED &&
@@ -1178,26 +1205,9 @@ bool PaymasterStore::ExpireAlternativeRecoveries(
                     BudgetReservationState::RESERVED, true, error) ||
                 !ValidateProviderRecoveryReleaseBindings(recovery, pool, error) ||
                 !ReleaseProviderUnsignedBindings(commit_key, inputs, now, recovery.capacity_snapshot.expires_at, pool, provider_ledger, error)) return false;
-        } else if (!recovery.accepted_recovery_authorization_commitment.IsNull()) {
-            const uint256& commit_key =
-                recovery.recovery_response.recovery_commit_key;
-            const auto reservation = std::find_if(
-                client_fee_ledger.reservations.begin(),
-                client_fee_ledger.reservations.end(),
-                [&](const ClientFeeReservation& entry) {
-                    return entry.commit_key == commit_key;
-                });
-            if (reservation == client_fee_ledger.reservations.end() ||
-                reservation->service_fee !=
-                    recovery.recovery_response.manifest.service_fee ||
-                reservation->state != BudgetReservationState::RESERVED ||
-                !ReleaseClientFee(client_fee_ledger, commit_key, now,
-                                  error)) {
-                if (error.empty()) {
-                    error = "PAYMASTER_CLIENT_FEE_PREAUTHORIZATION_MISSING";
-                }
-                return false;
-            }
+        } else if (!recovery.accepted_recovery_authorization_commitment.IsNull() &&
+                   !ReleaseExpiredClientRecoveryFee(client_fee_ledger, recovery, now, error)) {
+            return false;
         }
     }
 
@@ -1256,6 +1266,73 @@ bool PaymasterStore::ExpireAlternativeRecoveries(
     }
     expired_recoveries = expiring.size();
     page.Complete(next);
+    return true;
+}
+
+bool PaymasterStore::ExpireDueClientAlternativeRecovery(
+    const std::string& request_id,
+    int64_t now,
+    bool& expired,
+    std::string& error)
+{
+    expired = false;
+    error.clear();
+    if (now <= 0) {
+        error = "PAYMASTER_INVALID_RECOVERY_EXPIRY_TIME";
+        return false;
+    }
+
+    LOCK(m_wallet.cs_wallet);
+    AlternativeRecoveryRecord recovery;
+    const DatabaseReadStatus status = GetAlternativeRecoveryWithStatus(request_id, recovery);
+    if (status == DatabaseReadStatus::NOT_FOUND) return true;
+    if (status != DatabaseReadStatus::FOUND) {
+        error = status == DatabaseReadStatus::UNSUPPORTED_VERSION
+            ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_RECOVERY_DATABASE_READ";
+        return false;
+    }
+    // The chain-tip pass applies exactly this transition; it only arrives
+    // late here. Signed phases and records still inside their deadline stay.
+    if (recovery.expired ||
+        recovery.phase > AlternativeRecoveryPhase::RESPONSE_VALIDATED ||
+        ClientRecoveryDeadline(recovery) > now) {
+        return true;
+    }
+    recovery.expired = true;
+    recovery.updated_at = std::max(recovery.updated_at, now);
+    if (!ValidateAlternativeRecoveryRecordShape(recovery, error)) {
+        if (error.empty()) error = "PAYMASTER_INVALID_EXPIRED_RECOVERY";
+        return false;
+    }
+
+    WalletBatch batch{m_wallet.GetDatabase()};
+    if (recovery.phase == AlternativeRecoveryPhase::RESPONSE_VALIDATED &&
+        !RequireNoAuthorizationEvidence(batch, recovery.recovery_response.recovery_commit_key, error)) {
+        return false;
+    }
+    ClientFeeLedger client_fee_ledger;
+    const bool release_fee = !recovery.accepted_recovery_authorization_commitment.IsNull();
+    if (release_fee) {
+        if (batch.ReadPaymasterClientFeeLedgerWithStatus(client_fee_ledger) != DatabaseReadStatus::FOUND) {
+            error = "PAYMASTER_INVALID_CLIENT_SAFETY_STATE";
+            return false;
+        }
+        if (!ReleaseExpiredClientRecoveryFee(client_fee_ledger, recovery, now, error)) return false;
+    }
+
+    // The record stays as an expired replay barrier until the retention
+    // pruning; only the payment's locator moves on, as in the tip pass.
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterAlternativeRecovery(recovery, true) ||
+        !batch.ErasePaymasterAlternativeRecoveryRequest(recovery.request_id) ||
+        (release_fee && !batch.WritePaymasterClientFeeLedger(client_fee_ledger))) {
+        return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    }
+    if (!batch.TxnCommit()) {
+        error = "PAYMASTER_DATABASE_COMMIT";
+        return false;
+    }
+    expired = true;
     return true;
 }
 

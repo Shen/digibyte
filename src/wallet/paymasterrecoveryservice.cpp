@@ -207,12 +207,29 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
     const auto& accepted_commitment = options.authorization_commitment;
 
     AlternativeRecoveryRecord recovery;
-    const DatabaseReadStatus recovery_status =
-        store.GetAlternativeRecoveryWithStatus(session.request_id, recovery);
-    if (recovery_status != DatabaseReadStatus::FOUND && recovery_status != DatabaseReadStatus::NOT_FOUND) {
-        throw ApplicationError(ErrorKind::WALLET,
-            recovery_status == DatabaseReadStatus::UNSUPPORTED_VERSION
-                ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_RECOVERY_DATABASE_READ");
+    DatabaseReadStatus recovery_status{DatabaseReadStatus::NOT_FOUND};
+    const auto read_recovery = [&] {
+        // A fresh recovery is built in place; never inherit a detached one.
+        recovery = AlternativeRecoveryRecord{};
+        recovery_status = store.GetAlternativeRecoveryWithStatus(session.request_id, recovery);
+        if (recovery_status != DatabaseReadStatus::FOUND && recovery_status != DatabaseReadStatus::NOT_FOUND) {
+            throw ApplicationError(ErrorKind::WALLET,
+                recovery_status == DatabaseReadStatus::UNSUPPORTED_VERSION
+                    ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_RECOVERY_DATABASE_READ");
+        }
+    };
+    read_recovery();
+    // An unsigned recovery past its saved deadline can no longer complete.
+    // The paged chain-tip pass would expire it and detach it from this
+    // payment; apply that transition now so cancel_to_self starts afresh
+    // instead of refusing until the pass reaches the record.
+    if (recovery_status == DatabaseReadStatus::FOUND && !recovery.expired &&
+        recovery.phase <= AlternativeRecoveryPhase::RESPONSE_VALIDATED) {
+        bool expired_now{false};
+        if (!store.ExpireDueClientAlternativeRecovery(session.request_id, now, expired_now, error)) {
+            throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        if (expired_now) read_recovery();
     }
     std::optional<DirectMessageLease> result_lease;
     const auto retain_result = [&] {

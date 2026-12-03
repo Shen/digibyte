@@ -391,6 +391,12 @@ Expired unsigned client recoveries use the same bounded retention cleanup.
 Cleanup rechecks independent signature/commit evidence and fee liabilities,
 and removes a request locator only if it still belongs to that exact record.
 A newer recovery of the same original payment survives old-record cleanup.
+Expiry itself detaches the record from its payment: it releases the
+recovery's own fee reservation and erases the request locator, while the
+original inputs stay reserved. The paged chain-tip pass can reach a record
+some blocks after its deadline, so `cancel_to_self` applies the same
+transition (`ExpireDueClientAlternativeRecovery`) to its payment's unsigned
+recovery once the deadline has passed and then starts a fresh recovery.
 Signed or ambiguous client recoveries never expire into a release.
 At 240 confirmations, maintenance can atomically move at most 64 fully validated
 provider recovery finals into `pmaltarchive`, with a `pmaltlocator` consistency

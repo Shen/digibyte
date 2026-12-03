@@ -690,6 +690,16 @@ public:
     bool ExpireAlternativeRecoveries(int64_t now,
                                      size_t& expired_recoveries,
                                      std::string& error);
+    /** Apply the same expiry to the client recovery of one payment when its
+     * unsigned deadline has passed, without waiting for the paged chain-tip
+     * pass. It releases the recovery's own fee reservation and detaches the
+     * record from the payment, so cancel_to_self can start a fresh recovery.
+     * The original payment's inputs stay reserved. Signed phases, records not
+     * yet due and payments without a recovery are left unchanged. */
+    bool ExpireDueClientAlternativeRecovery(const std::string& request_id,
+                                            int64_t now,
+                                            bool& expired,
+                                            std::string& error);
     /** Provider-only expiry of an exact recovery that has no provider payment
      * signature. Client USER_SIGNED recovery authority is never closed here. */
     bool CloseExpiredProviderRecovery(const uint256& recovery_id, int64_t now,

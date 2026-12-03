@@ -6287,6 +6287,92 @@ BOOST_AUTO_TEST_CASE(expired_client_recoveries_are_pruned_without_erasing_replac
     BOOST_CHECK(IsPaymasterInputReserved(m_wallet, artifacts.user_input));
 }
 
+BOOST_AUTO_TEST_CASE(due_client_recovery_expires_without_waiting_for_the_tip_pass)
+{
+    ScopedRecoveryMockTime mock_time{104};
+    PaymasterStore store{m_wallet};
+    PaymentSession session;
+    ValidClientResultArtifacts artifacts;
+    SeedResultlessClientPayment(m_wallet, "550e8400-e29b-41d4-a716-4466554400e2", session, artifacts);
+    std::string error;
+    {
+        LOCK(m_wallet.cs_wallet);
+        WalletBatch batch{m_wallet.GetDatabase()};
+        BOOST_REQUIRE(batch.WritePaymasterReservation({InputReservation::CURRENT_VERSION,
+            artifacts.user_input, session.request_id, session.session_id, ReservationRole::USER_DD, true, 101}));
+    }
+    auto& database = GetMockableDatabase(m_wallet);
+    bool expired_now{true};
+    // A payment without a recovery has nothing to expire.
+    auto before = database.m_records;
+    BOOST_REQUIRE_MESSAGE(store.ExpireDueClientAlternativeRecovery(session.request_id, 151, expired_now, error), error);
+    BOOST_CHECK(!expired_now);
+    BOOST_CHECK(database.m_records == before);
+
+    auto recovery = MakeClientViewRecovery(session, artifacts);
+    recovery.recovery_provider_endpoint = "127.0.0.1:14022";
+    auto& request = recovery.capacity_request;
+    request.genesis_hash = Params().GenesisBlock().GetHash();
+    request.provider_id = recovery.recovery_provider_id;
+    request.request_id = recovery.request_id;
+    request.session_id = recovery.session_id;
+    request.client_nonce = recovery.client_nonce;
+    request.funding_model = FundingModel::USER_PAID;
+    request.requested_slots = 1;
+    request.created_at = 102;
+    request.expires_at = 150;
+    BOOST_REQUIRE_MESSAGE(store.PrepareAlternativeRecovery(recovery, error), error);
+
+    // Inside its deadline the recovery keeps the payment, so cancel_to_self
+    // continues it rather than replacing it.
+    before = database.m_records;
+    expired_now = true;
+    BOOST_REQUIRE_MESSAGE(store.ExpireDueClientAlternativeRecovery(session.request_id, 149, expired_now, error), error);
+    BOOST_CHECK(!expired_now);
+    BOOST_CHECK(database.m_records == before);
+
+    database.FailCommit();
+    BOOST_CHECK(!store.ExpireDueClientAlternativeRecovery(session.request_id, 150, expired_now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_DATABASE_COMMIT");
+    database.ClearFailureInjection();
+    BOOST_CHECK(database.m_records == before);
+
+    // At the deadline the same transition as the tip pass applies at once:
+    // the record stays as an expired replay barrier, the payment is detached
+    // and the original inputs remain reserved.
+    BOOST_REQUIRE_MESSAGE(store.ExpireDueClientAlternativeRecovery(session.request_id, 150, expired_now, error), error);
+    BOOST_CHECK(expired_now);
+    AlternativeRecoveryRecord old;
+    BOOST_REQUIRE(store.GetAlternativeRecoveryById(recovery.recovery_id, old));
+    BOOST_CHECK(old.expired);
+    BOOST_CHECK_EQUAL(old.updated_at, 150);
+    AlternativeRecoveryRecord current;
+    BOOST_CHECK(store.GetAlternativeRecoveryWithStatus(session.request_id, current) == DatabaseReadStatus::NOT_FOUND);
+    BOOST_CHECK(IsPaymasterInputReserved(m_wallet, artifacts.user_input));
+    before = database.m_records;
+    BOOST_REQUIRE_MESSAGE(store.ExpireDueClientAlternativeRecovery(session.request_id, 151, expired_now, error), error);
+    BOOST_CHECK(!expired_now);
+    BOOST_CHECK(database.m_records == before);
+
+    // A fresh recovery binds the payment; the later tip pass neither expires
+    // the old record again nor detaches the replacement.
+    auto replacement = recovery;
+    replacement.client_nonce = uint256S("e3");
+    replacement.created_at = replacement.updated_at = 152;
+    replacement.capacity_request.client_nonce = replacement.client_nonce;
+    replacement.capacity_request.created_at = 152;
+    replacement.capacity_request.expires_at = 400;
+    replacement.recovery_id = GetAlternativeRecoveryId(replacement.request_id, replacement.session_id,
+        replacement.recovery_provider_id, replacement.client_nonce);
+    BOOST_REQUIRE_MESSAGE(store.PrepareAlternativeRecovery(replacement, error), error);
+    size_t expired{1};
+    BOOST_REQUIRE_MESSAGE(store.ExpireAlternativeRecoveries(153, expired, error), error);
+    BOOST_CHECK_EQUAL(expired, 0U);
+    BOOST_REQUIRE(store.GetAlternativeRecoveryWithStatus(session.request_id, current) == DatabaseReadStatus::FOUND);
+    BOOST_CHECK(current.recovery_id == replacement.recovery_id);
+    BOOST_CHECK(!current.expired);
+}
+
 BOOST_AUTO_TEST_CASE(conflicting_signed_quotes_are_persisted_atomically)
 {
     PaymasterStore store{m_wallet};
