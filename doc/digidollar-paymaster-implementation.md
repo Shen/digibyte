@@ -812,8 +812,16 @@ reconciles a fresh observation. The store validator reuses the durable accepted
 manifest time rule and session binding; local availability failures preserve the
 final for retry. Producing operations return typed finalization failures; neither
 an unreadable/damaged local authority record nor a rejected transaction creates
-a financial conflict marker. Only an observed native exact-transaction/witness
-mismatch permits that marker. Diagnostic strings are not transition authority.
+a financial conflict marker. Diagnostic strings are not transition authority.
+A copy that the node itself admitted to the mempool or stempool, or holds in an
+active-chain block, is the same payment when `IsSamePaymasterFinalTemplate`
+holds: equal txid and identical serialization without witness. A re-signed
+provider or client input therefore counts as present or confirmed, never as a
+conflict; the wallet keeps the exact bytes as local authority and broadcast
+reannounces the pooled copy. Only a wallet row or caller-supplied copy whose
+witness matches neither the exact bytes nor that node-validated copy permits the
+marker. A wallet row holding an earlier variant that no pool or active-chain
+block holds any more is still treated as such a conflict.
 Startup uses nonblocking index checks. Neither entry point renews authorization
 or permits safety-depth pruning.
 `PersistExactPaymasterWalletTransaction` is shared by exact final insertion,

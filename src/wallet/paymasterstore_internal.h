@@ -7,6 +7,7 @@
 #ifndef DIGIBYTE_WALLET_PAYMASTERSTORE_INTERNAL_H
 #define DIGIBYTE_WALLET_PAYMASTERSTORE_INTERNAL_H
 
+#include <kernel/cs_main.h>
 #include <paymaster/psbt.h>
 #include <streams.h>
 #include <version.h>
@@ -251,11 +252,21 @@ struct ExactFinalObservation {
     bool in_mempool{false};
 };
 
+//! Whether `copy` is the instance of its txid that the node validated: its
+//! mempool or stempool entry, or the transaction in the active-chain block
+//! named by `record`, the wallet row for this txid (may be null).
+bool IsNodeValidatedFinalCopy(const CWallet& wallet, const CWalletTx* record,
+                              const CTransaction& copy) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+//! Observe the wallet row for an exact final. A row holding another witness
+//! for the same template is accepted only as the node-validated copy.
 bool ObserveExactWalletArtifact(const CWallet& wallet,
                                 const ExactFinalArtifact& artifact,
                                 ExactFinalObservation& observation,
                                 std::string& error);
-bool ValidateExactObservedTransaction(const CTransaction& transaction,
+//! Accept `transaction` as an observation of `artifact`: these exact bytes, or
+//! the node-validated copy of the same template (requires cs_wallet).
+bool ValidateExactObservedTransaction(const CWallet& wallet,
+                                      const CTransaction& transaction,
                                       const ExactFinalArtifact& artifact,
                                       std::string& error);
 

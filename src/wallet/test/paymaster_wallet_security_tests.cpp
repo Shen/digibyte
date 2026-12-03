@@ -1034,6 +1034,35 @@ bool BuildDurableClientFinalFixture(
     return true;
 }
 
+//! Re-sign a BIP86 key-path input with fresh BIP340 auxiliary randomness. The
+//! result spends the same inputs to the same outputs (same txid) under another
+//! consensus-valid witness, as a provider's later re-signature would.
+CMutableTransaction ResignKeyPathInput(const CMutableTransaction& transaction,
+    std::vector<CTxOut> spent_outputs, size_t input_index, const CKey& key)
+{
+    CMutableTransaction variant{transaction};
+    BOOST_REQUIRE(input_index < variant.vin.size());
+    BOOST_REQUIRE_EQUAL(spent_outputs.size(), variant.vin.size());
+    const auto& original_witness = variant.vin[input_index].scriptWitness.stack;
+    BOOST_REQUIRE_EQUAL(original_witness.size(), 1U);
+    BOOST_REQUIRE_EQUAL(original_witness.front().size(), 64U);
+    const CTransaction unsigned_view{variant};
+    PrecomputedTransactionData txdata;
+    txdata.Init(unsigned_view, std::move(spent_outputs), /*force=*/true);
+    ScriptExecutionData execution;
+    execution.m_annex_init = true;
+    execution.m_annex_present = false;
+    uint256 sighash;
+    BOOST_REQUIRE(SignatureHashSchnorr(sighash, execution, unsigned_view, input_index,
+        SIGHASH_DEFAULT, SigVersion::TAPROOT, txdata, MissingDataBehavior::FAIL));
+    std::vector<unsigned char> signature(64);
+    const uint256 key_path_root;
+    BOOST_REQUIRE(key.SignSchnorr(sighash, signature, &key_path_root, uint256::ONE));
+    BOOST_REQUIRE(signature != original_witness.front());
+    variant.vin[input_index].scriptWitness.stack = {signature};
+    return variant;
+}
+
 // Quote retries still pass the real readiness gates. Reuse one setup for the
 // classification matrix and the actual automatic service cycle below.
 struct QuoteRequestProcessingSetup : TestChain100Setup {
@@ -9039,7 +9068,7 @@ static void ExerciseProviderConflictClosures(ClientRecoveryReadSetup& setup, wal
 static void ExerciseDurablePaymentExecutor(TestChain100Setup& chain_setup,
     wallet::CWallet& client, ProviderQuoteFixture& original,
     PaymentSession session, const PaymasterResult& result, const CMutableTransaction& final_transaction,
-    int64_t now, WalletContext& context, bool receive_only = false)
+    const CMutableTransaction& witness_variant, int64_t now, WalletContext& context, bool receive_only = false)
 {
     BOOST_REQUIRE(context.paymaster);
     auto& manager = *context.paymaster;
@@ -9380,6 +9409,58 @@ static void ExerciseDurablePaymentExecutor(TestChain100Setup& chain_setup,
         BOOST_CHECK(IsPaymasterInputReserved(conflicted, session.user_inputs.front()));
     }
 
+    // A consensus-valid witness variant of the same signed template is the
+    // same payment. Once the node admitted it, execution reports the payment
+    // as accepted instead of recording a conflict, whether the wallet row holds
+    // the exact bytes or that admitted variant. The exact bytes stay the
+    // local authority, and the pool keeps the copy it validated.
+    {
+        const CTransactionRef variant = MakeTransactionRef(witness_variant);
+        BOOST_REQUIRE(variant->GetHash() == final.GetHash());
+        BOOST_REQUIRE(variant->GetWitnessHash() != final.GetWitnessHash());
+        auto& pool = *client.chain().context()->mempool;
+        {
+            LOCK(cs_main);
+            const auto admitted = client.chain().context()->chainman->ProcessTransaction(variant, /*test_accept=*/false);
+            BOOST_REQUIRE_MESSAGE(admitted.m_result_type == MempoolAcceptResult::ResultType::VALID,
+                admitted.m_state.ToString());
+        }
+        for (const bool variant_row : {false, true}) {
+            BOOST_TEST_CONTEXT("admitted witness variant, variant wallet row " << variant_row) {
+                wallet::CWallet observed{client.chain().context()->chain.get(), "executor-witness-variant",
+                    DuplicateSecurityFixtureDatabase(client.GetDatabase())};
+                BOOST_REQUIRE(observed.LoadWallet() == DBErrors::LOAD_OK);
+                observed.SetBroadcastTransactions(true);
+                if (variant_row) {
+                    LOCK(observed.cs_wallet);
+                    BOOST_REQUIRE(observed.AddToWallet(variant, TxStateInMempool{}));
+                }
+                const auto executed = paymaster_app::ExecuteDurableClientFinal(observed, final.GetHash(), now + 1,
+                    nullptr, ExactFinalTxIndexMode::NONBLOCKING, ExactFinalBroadcastMode::SUBMIT_LOCAL);
+                BOOST_REQUIRE(executed.transaction);
+                BOOST_CHECK(SerializePaymasterSecurityObject(*executed.transaction) == bytes);
+                BOOST_CHECK(!executed.already_confirmed);
+                const auto pooled = pool.get(final.GetHash());
+                BOOST_REQUIRE(pooled);
+                BOOST_CHECK(pooled->GetWitnessHash() == variant->GetWitnessHash());
+                PaymasterStore observed_store{observed};
+                PaymentSession observed_session;
+                ProviderAttempt observed_attempt;
+                BOOST_REQUIRE(observed_store.GetSessionByRequestId(session.request_id, observed_session));
+                BOOST_REQUIRE(observed_store.GetAttempt(original.attempt.attempt_id, observed_attempt));
+                BOOST_CHECK(observed_session.state == SessionState::MEMPOOL);
+                BOOST_CHECK(observed_attempt.state == AttemptState::MEMPOOL);
+                BOOST_CHECK(observed_attempt.final_transaction == bytes);
+                BOOST_CHECK(IsPaymasterInputReserved(observed, session.user_inputs.front()));
+                PaymasterSessionObservation view;
+                BOOST_REQUIRE_MESSAGE(observed_store.GetSessionObservation(observed_session, view, error), error);
+                BOOST_CHECK(view.payment.in_mempool);
+            }
+        }
+        WITH_LOCK(pool.cs, pool.removeRecursive(*variant, MemPoolRemovalReason::CONFLICT));
+        BOOST_REQUIRE(!pool.get(final.GetHash()));
+    }
+
     // Temporary local admission policy does not revoke an exact signed final.
     // A negative fee delta changes the real node's admission policy without
     // bypassing any of its consensus, script or mempool checks.
@@ -9624,8 +9705,10 @@ static void ExerciseDurablePaymentExecutor(TestChain100Setup& chain_setup,
     BOOST_CHECK(SerializePaymasterSecurityObject(fees) == spent_fees);
 
     // A synced index can still have pending BlockConnected callbacks. Mine
-    // the real final while withholding only its index notification: its inputs
-    // are spent, but neither pool nor the stale index can locate it yet.
+    // the payment while withholding only its index notification: its inputs
+    // are spent, but neither pool nor the stale index can locate it yet. The
+    // block carries the provider's valid witness variant while the wallet
+    // holds the exact bytes; the block's copy confirms the same payment.
     IndexWaitSynced(*g_txindex);
     struct PausedIndex {
         TxIndex& index;
@@ -9638,7 +9721,7 @@ static void ExerciseDurablePaymentExecutor(TestChain100Setup& chain_setup,
     } paused{*g_txindex};
     const auto index_before = g_txindex->GetSummary();
     const auto confirmed = std::make_shared<CBlock>(
-        chain_setup.CreateAndProcessBlock({final_transaction}, CScript() << OP_TRUE));
+        chain_setup.CreateAndProcessBlock({witness_variant}, CScript() << OP_TRUE));
     const auto* confirmed_index = WITH_LOCK(cs_main,
         return client.chain().context()->chainman->ActiveChain().Tip());
     BOOST_REQUIRE(g_txindex->GetSummary().synced);
@@ -9657,6 +9740,14 @@ static void ExerciseDurablePaymentExecutor(TestChain100Setup& chain_setup,
     const auto confirmed_execution = paymaster_app::ExecuteDurableClientFinal(client,
         final.GetHash(), now + 6, nullptr, ExactFinalTxIndexMode::NONBLOCKING);
     BOOST_CHECK(confirmed_execution.already_confirmed);
+    BOOST_REQUIRE(confirmed_execution.transaction);
+    BOOST_CHECK(SerializePaymasterSecurityObject(*confirmed_execution.transaction) == bytes);
+    PaymentSession confirmed_session;
+    BOOST_REQUIRE(store.GetSessionByRequestId(session.request_id, confirmed_session));
+    BOOST_CHECK(confirmed_session.state == SessionState::CONFIRMED);
+    BOOST_REQUIRE(store.GetAttempt(original.attempt.attempt_id, retained_attempt));
+    BOOST_CHECK(retained_attempt.state == AttemptState::MEMPOOL);
+    BOOST_CHECK(retained_attempt.final_transaction == bytes);
     BOOST_REQUIRE(WalletBatch{client.GetDatabase()}.ReadPaymasterClientFeeLedger(fees));
     BOOST_CHECK(SerializePaymasterSecurityObject(fees) == spent_fees);
 
@@ -9877,7 +9968,21 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
                 BOOST_REQUIRE(client.AddToWallet(minted.vtx.at(1),
                     TxStateConfirmed{minted.GetHash(), mint_height, 1}));
             }
-            ExerciseDurablePaymentExecutor(setup, client, original, session, unused_result, unused_final, now, context, receive_only);
+            const COutPoint provider_input{funding.vtx.at(3)->GetHash(), 0};
+            std::vector<CTxOut> spent_outputs;
+            size_t provider_index{unused_final.vin.size()};
+            for (size_t index = 0; index < unused_final.vin.size(); ++index) {
+                const COutPoint& prevout = unused_final.vin[index].prevout;
+                const CTransactionRef creating = prevout.hash == minted.vtx.at(1)->GetHash() ?
+                    minted.vtx.at(1) : prevout.hash == funding.vtx.at(3)->GetHash() ? funding.vtx.at(3) : nullptr;
+                BOOST_REQUIRE(creating && prevout.n < creating->vout.size());
+                spent_outputs.push_back(creating->vout[prevout.n]);
+                if (prevout == provider_input) provider_index = index;
+            }
+            const CMutableTransaction witness_variant = ResignKeyPathInput(unused_final,
+                std::move(spent_outputs), provider_index, environment.identity_key);
+            ExerciseDurablePaymentExecutor(setup, client, original, session, unused_result, unused_final,
+                witness_variant, now, context, receive_only);
             return;
         }
         attempt.state = AttemptState::USER_SIGNED;

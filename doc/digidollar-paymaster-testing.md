@@ -96,6 +96,11 @@ The observation test uses real admission and completed disconnect callbacks;
 record/budget tests separately retain their explicit persistence-fixture scope.
 Require no stale receipt or new conflict from local read failures, unchanged
 reservations, exact same-tip retry and bounded quarantine before wallet authentication.
+The executor case also admits a re-signed, consensus-valid provider witness to
+the real mempool and confirms it in a block. Both wallet-row variants must report
+`MEMPOOL`, then `CONFIRMED`, with the exact bytes retained and no conflict marker.
+The store case `current_wallet_observation_vetoes_stale_payment_pruning` accepts
+a pooled variant and rejects one that no pool or block holds.
 For Qt select `paymasterLiquidityObservationContract` and
 `paymasterLiquidityUnavailableStillAllowsRevocation`, then neighboring refill,
 reserve-reduction and capital cases. Partial readbacks must leave availability

@@ -47,6 +47,32 @@ namespace wallet {
 using namespace DigiDollar::Paymaster;
 using namespace paymaster_store::internal;
 
+bool paymaster_store::internal::IsNodeValidatedFinalCopy(const CWallet& wallet,
+    const CWalletTx* record, const CTransaction& copy)
+{
+    AssertLockHeld(cs_main);
+    const auto* node = wallet.chain().context();
+    if (!node || !node->chainman) return false;
+    const uint256 txid{copy.GetHash()};
+    const uint256 wtxid{copy.GetWitnessHash()};
+    for (const CTxMemPool* pool : {node->mempool.get(), node->stempool.get()}) {
+        if (!pool) continue;
+        const CTransactionRef pooled = pool->get(txid);
+        if (pooled && pooled->GetWitnessHash() == wtxid) return true;
+    }
+    // A block never changes its transactions, so the copy in the active-chain
+    // block that the wallet row names is the one consensus accepted.
+    const auto* confirmed = record ? record->state<TxStateConfirmed>() : nullptr;
+    if (!confirmed) return false;
+    const CBlockIndex* index = node->chainman->ActiveChain()[confirmed->confirmed_block_height];
+    if (!index || index->GetBlockHash() != confirmed->confirmed_block_hash) return false;
+    CBlock block;
+    if (!node->chainman->m_blockman.ReadBlockFromDisk(block, *index)) return false;
+    return std::any_of(block.vtx.begin(), block.vtx.end(), [&](const CTransactionRef& included) {
+        return included->GetHash() == txid && included->GetWitnessHash() == wtxid;
+    });
+}
+
 bool paymaster_store::internal::ObserveExactWalletArtifact(const CWallet& wallet,
                                 const ExactFinalArtifact& artifact,
                                 ExactFinalObservation& observation,
@@ -57,9 +83,10 @@ bool paymaster_store::internal::ObserveExactWalletArtifact(const CWallet& wallet
     if (artifact.txid.IsNull()) return true;
     const auto wallet_tx = wallet.mapWallet.find(artifact.txid);
     if (wallet_tx == wallet.mapWallet.end()) return true;
-    if (!wallet_tx->second.tx ||
-        CanonicalBytes(*wallet_tx->second.tx) != artifact.bytes ||
-        wallet_tx->second.tx->GetWitnessHash() != artifact.wtxid) {
+    const CTransactionRef& record = wallet_tx->second.tx;
+    const bool exact = record && CanonicalBytes(*record) == artifact.bytes &&
+                       record->GetWitnessHash() == artifact.wtxid;
+    if (!record || (!exact && !IsSamePaymasterFinalTemplate(*record, CTransaction{artifact.transaction}))) {
         error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
         return false;
     }
@@ -69,6 +96,13 @@ bool paymaster_store::internal::ObserveExactWalletArtifact(const CWallet& wallet
         return false;
     }
     LOCK(cs_main);
+    // The wallet keeps the first bytes it saw for a txid. Another witness for
+    // the same template is the same payment only while the node holds exactly
+    // that copy; an unvalidated local witness is never payment evidence.
+    if (!exact && !IsNodeValidatedFinalCopy(wallet, &wallet_tx->second, *record)) {
+        error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
+        return false;
+    }
     const auto& chain = node->chainman->ActiveChain();
     // Native wallet state may lag a disconnect or contain an interrupted old
     // observation. Height arithmetic alone is not current confirmation evidence.
@@ -87,7 +121,11 @@ bool paymaster_store::internal::ObserveExactWalletArtifact(const CWallet& wallet
         if (node && node->stempool) {
             const CTransactionRef stem_transaction = node->stempool->get(artifact.txid);
             if (stem_transaction) {
-                if (!ValidateExactObservedTransaction(*stem_transaction, artifact, error)) return false;
+                // A stem entry passed the node's own admission checks.
+                if (!IsSamePaymasterFinalTemplate(*stem_transaction, CTransaction{artifact.transaction})) {
+                    error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
+                    return false;
+                }
                 // RefreshMempoolStatus uses the same accepted-pool semantics:
                 // a current stem entry is accepted without being confirmed.
                 observation.in_mempool = true;
@@ -98,17 +136,24 @@ bool paymaster_store::internal::ObserveExactWalletArtifact(const CWallet& wallet
     return true;
 }
 
-bool paymaster_store::internal::ValidateExactObservedTransaction(const CTransaction& transaction,
+bool paymaster_store::internal::ValidateExactObservedTransaction(const CWallet& wallet,
+                                      const CTransaction& transaction,
                                       const ExactFinalArtifact& artifact,
                                       std::string& error)
 {
+    AssertLockHeld(wallet.cs_wallet);
     if (artifact.txid.IsNull() || transaction.GetHash() != artifact.txid) {
         return false;
     }
     if (CanonicalBytes(transaction) != artifact.bytes ||
         transaction.GetWitnessHash() != artifact.wtxid) {
-        error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
-        return false;
+        const auto record = wallet.mapWallet.find(artifact.txid);
+        if (!IsSamePaymasterFinalTemplate(transaction, CTransaction{artifact.transaction}) ||
+            !WITH_LOCK(cs_main, return IsNodeValidatedFinalCopy(wallet,
+                record == wallet.mapWallet.end() ? nullptr : &record->second, transaction))) {
+            error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
+            return false;
+        }
     }
     error.clear();
     return true;
@@ -792,14 +837,14 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 return false;
             }
             if (observed_payment &&
-                !ValidateExactObservedTransaction(transaction, payment_artifact, error)) {
+                !ValidateExactObservedTransaction(m_wallet, transaction, payment_artifact, error)) {
                 if (error.empty()) {
                     error = "PAYMASTER_FINAL_TRANSACTION_BINDING_MISMATCH";
                 }
                 return false;
             }
             if (observed_recovery &&
-                !ValidateExactObservedTransaction(transaction, recovery_artifact, error)) {
+                !ValidateExactObservedTransaction(m_wallet, transaction, recovery_artifact, error)) {
                 if (error.empty()) {
                     error = "PAYMASTER_RECOVERY_FINAL_MISMATCH";
                 }

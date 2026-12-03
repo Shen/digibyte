@@ -302,6 +302,36 @@ bool MatchDurableFinalTransaction(const CTransactionRef& known,
     return true;
 }
 
+//! Match the copy the node itself admitted to a pool or holds in an
+//! active-chain block. A different witness for the same signed template is the
+//! same payment, not a conflict.
+bool MatchConsensusFinalCopy(const CTransactionRef& observed,
+                             const CTransactionRef& expected,
+                             std::string& error)
+{
+    if (observed && IsSamePaymasterFinalTemplate(*observed, *expected)) return true;
+    error = "PAYMASTER_FINAL_TRANSACTION_CONFLICT";
+    return false;
+}
+
+//! A wallet row may hold the exact final, or the witness variant whose wtxid
+//! the node validated (`consensus_wtxid`; null while no pool or active-chain
+//! block holds the txid). Any other local witness remains a conflict.
+bool MatchWalletFinalRecord(const CWalletTx& record,
+                            const CTransactionRef& expected,
+                            const uint256& consensus_wtxid,
+                            std::string& error)
+{
+    if (MatchDurableFinalTransaction(record.tx, expected, error)) return true;
+    if (consensus_wtxid.IsNull() || !record.tx ||
+        record.tx->GetWitnessHash() != consensus_wtxid ||
+        !IsSamePaymasterFinalTemplate(*record.tx, *expected)) {
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 bool PreflightExactPaymasterFinalTransactionImpl(
     CWallet& wallet,
     const CTransactionRef& transaction,
@@ -325,22 +355,24 @@ bool PreflightExactPaymasterFinalTransactionImpl(
     const CTransactionRef mempool_transaction =
         node->mempool->get(transaction->GetHash());
     if (mempool_transaction) {
-        if (!MatchDurableFinalTransaction(mempool_transaction, transaction, error)) {
+        if (!MatchConsensusFinalCopy(mempool_transaction, transaction, error)) {
             result.failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
             return false;
         }
         result.presence = ExactFinalTransactionPresence::MEMPOOL;
+        result.consensus_wtxid = mempool_transaction->GetWitnessHash();
         return true;
     }
     if (node->stempool) {
         const CTransactionRef stem_transaction =
             node->stempool->get(transaction->GetHash());
         if (stem_transaction) {
-            if (!MatchDurableFinalTransaction(stem_transaction, transaction, error)) {
+            if (!MatchConsensusFinalCopy(stem_transaction, transaction, error)) {
                 result.failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
                 return false;
             }
             result.presence = ExactFinalTransactionPresence::STEMPOOL;
+            result.consensus_wtxid = stem_transaction->GetWitnessHash();
             return true;
         }
     }
@@ -374,7 +406,7 @@ bool PreflightExactPaymasterFinalTransactionImpl(
             }
         }
         if (confirmed) {
-            if (!MatchDurableFinalTransaction(known, transaction, error)) {
+            if (!MatchConsensusFinalCopy(known, transaction, error)) {
                 result.failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
                 return false;
             }
@@ -393,11 +425,12 @@ bool PreflightExactPaymasterFinalTransactionImpl(
                 error = "PAYMASTER_FINAL_BLOCK_READ";
                 return false;
             }
-            if (!MatchDurableFinalTransaction(*position, transaction, error)) {
+            if (!MatchConsensusFinalCopy(*position, transaction, error)) {
                 result.failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
                 return false;
             }
             result.presence = ExactFinalTransactionPresence::CONFIRMED;
+            result.consensus_wtxid = (*position)->GetWitnessHash();
             result.confirmed_block = block_hash;
             result.confirmed_height = confirmed_height;
             result.confirmed_position =
@@ -419,23 +452,21 @@ bool PreflightExactPaymasterFinalTransactionImpl(
     if (preflight.m_result_type == MempoolAcceptResult::ResultType::VALID) {
         return true;
     }
-    if (preflight.m_result_type == MempoolAcceptResult::ResultType::MEMPOOL_ENTRY) {
-        const CTransactionRef accepted = node->mempool->get(transaction->GetHash());
-        if (!accepted) {
-            error = "PAYMASTER_EXACT_FINAL_PROOF_STALE";
-            return false;
-        }
-        if (!MatchDurableFinalTransaction(accepted, transaction, error)) {
+    // The pool may have admitted this txid after the first lookup, either as
+    // these exact bytes or as a witness variant it validated itself. Both carry
+    // the same payment, so neither is a rejection or a conflict.
+    if (const CTransactionRef accepted = node->mempool->get(transaction->GetHash())) {
+        if (!MatchConsensusFinalCopy(accepted, transaction, error)) {
             result.failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
             return false;
         }
         result.presence = ExactFinalTransactionPresence::MEMPOOL;
+        result.consensus_wtxid = accepted->GetWitnessHash();
         return true;
     }
-    if (preflight.m_result_type ==
-        MempoolAcceptResult::ResultType::DIFFERENT_WITNESS) {
-        result.failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
-        error = "PAYMASTER_FINAL_WITNESS_CONFLICT";
+    if (preflight.m_result_type == MempoolAcceptResult::ResultType::MEMPOOL_ENTRY ||
+        preflight.m_result_type == MempoolAcceptResult::ResultType::DIFFERENT_WITNESS) {
+        error = "PAYMASTER_EXACT_FINAL_PROOF_STALE";
         return false;
     }
     if (preflight.m_state.GetResult() == TxValidationResult::TX_MEMPOOL_POLICY) {
@@ -460,6 +491,7 @@ bool PreflightExactPaymasterFinalTransactionImpl(
 bool AddExactDurableTransactionToWallet(CWallet& wallet,
                                         const CTransactionRef& transaction,
                                         const TxState& state,
+                                        const uint256& consensus_wtxid,
                                         std::string& error,
                                         PaymasterFinalizationFailure* failure)
 {
@@ -471,7 +503,9 @@ bool AddExactDurableTransactionToWallet(CWallet& wallet,
     TxState intermediate_state{TxStateInactive{}};
     const CWalletTx* existing = wallet.GetWalletTx(transaction->GetHash());
     if (existing) {
-        if (!MatchDurableFinalTransaction(existing->tx, transaction, error)) {
+        // The wallet keeps the first bytes it saw for a txid. A row holding
+        // the copy the node validated stays; any other witness is a conflict.
+        if (!MatchWalletFinalRecord(*existing, transaction, consensus_wtxid, error)) {
             if (failure) *failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
             return false;
         }
@@ -488,7 +522,7 @@ bool AddExactDurableTransactionToWallet(CWallet& wallet,
             marker != existing->mapValue.end() && marker->second == "1") {
             // Recovery still checks exact bytes and current chain/pool presence.
             // An unchanged observation needs no cache invalidation or UI event.
-            return PersistExactPaymasterWalletTransaction(wallet, transaction, error);
+            return PersistExactPaymasterWalletTransaction(wallet, transaction, error, consensus_wtxid);
         }
         if (same_type && !same_state) {
             require_intermediate_state = true;
@@ -521,7 +555,7 @@ bool AddExactDurableTransactionToWallet(CWallet& wallet,
         error = "PAYMASTER_WALLET_TRANSACTION_DATABASE_WRITE";
         return false;
     }
-    return PersistExactPaymasterWalletTransaction(wallet, transaction, error);
+    return PersistExactPaymasterWalletTransaction(wallet, transaction, error, consensus_wtxid);
 }
 
 TxState DurableWalletState(const ExactFinalTransactionPreflight& preflight)
@@ -587,27 +621,22 @@ TransactionError BroadcastExactDurableTransaction(
         return TransactionError::P2P_DISABLED;
     }
 
-    // BroadcastTransaction reannounces a pre-existing same-txid mempool
-    // entry without comparing its witness. Hold cs_main from this exact check
-    // through broadcast so an adversarial witness cannot win that race.
+    // BroadcastTransaction reannounces a pre-existing same-txid pool entry
+    // without comparing its witness. Hold cs_main from this check through
+    // broadcast so the announced entry is the one checked here. A pooled
+    // witness variant of the same template is relayed as the node holds it.
     LOCK(::cs_main);
-    if (const CTransactionRef known =
-            node.mempool->get(transaction->GetHash())) {
-        if (!MatchDurableFinalTransaction(known, transaction, error)) {
-            return TransactionError::MEMPOOL_REJECTED;
-        }
+    const CTransactionRef mempool_copy = node.mempool->get(transaction->GetHash());
+    const CTransactionRef stem_copy = node.stempool->get(transaction->GetHash());
+    if ((mempool_copy && !MatchConsensusFinalCopy(mempool_copy, transaction, error)) ||
+        (stem_copy && !MatchConsensusFinalCopy(stem_copy, transaction, error))) {
+        return TransactionError::MEMPOOL_REJECTED;
     }
-    if (const CTransactionRef known =
-            node.stempool->get(transaction->GetHash())) {
-        if (!MatchDurableFinalTransaction(known, transaction, error)) {
-            return TransactionError::MEMPOOL_REJECTED;
-        }
-    }
+    const CTransactionRef pooled = mempool_copy ? mempool_copy : stem_copy;
     if (!relay) {
         // BroadcastTransaction(relay=false) still routes through Dandelion.
         // Startup must only reaccept locally, including when Dandelion is on.
-        if (node.mempool->get(transaction->GetHash()) || node.stempool->get(transaction->GetHash()))
-            return TransactionError::OK;
+        if (pooled) return TransactionError::OK;
         const auto accepted = node.chainman->ProcessTransaction(transaction, /*test_accept=*/false);
         if (accepted.m_result_type == MempoolAcceptResult::ResultType::VALID)
             return TransactionError::OK;
@@ -615,7 +644,7 @@ TransactionError BroadcastExactDurableTransaction(
         return TransactionError::MEMPOOL_REJECTED;
     }
     return node::BroadcastTransaction(
-        node, transaction, error, /*max_tx_fee=*/0, /*relay=*/true,
+        node, pooled ? pooled : transaction, error, /*max_tx_fee=*/0, /*relay=*/true,
         /*wait_callback=*/false);
 }
 
@@ -676,7 +705,8 @@ ExactFinalWalletObservation::ExactFinalWalletObservation(const CTransactionRef& 
     const ChainstateManager& chainman, const uint256& tip,
     const ExactFinalTransactionPreflight& snapshot)
     : m_transaction{transaction}, m_chainman{&chainman}, m_tip{tip},
-      m_presence{snapshot.presence}, m_confirmed_block{snapshot.confirmed_block},
+      m_presence{snapshot.presence}, m_consensus_wtxid{snapshot.consensus_wtxid},
+      m_confirmed_block{snapshot.confirmed_block},
       m_confirmed_height{snapshot.confirmed_height}, m_confirmed_position{snapshot.confirmed_position},
       m_confirmation_depth{snapshot.confirmation_depth}
 {
@@ -693,6 +723,20 @@ bool paymaster_app::ProviderTxIndexIsReady(CWallet& wallet, bool wait_for_sync)
     const IndexSummary index = g_txindex->GetSummary();
     return index.synced && index.best_block_height == tip->nHeight &&
            index.best_block_hash == tip->GetBlockHash();
+}
+
+bool IsSamePaymasterFinalTemplate(const CTransaction& observed, const CTransaction& expected)
+{
+    if (observed.GetHash() != expected.GetHash()) return false;
+    // The txid commits to this serialization. Compare the bytes anyway so the
+    // rule never rests on hash equality alone.
+    const auto stripped = [](const CTransaction& transaction) {
+        CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS};
+        stream << transaction;
+        const auto bytes = MakeUCharSpan(stream);
+        return std::vector<unsigned char>{bytes.begin(), bytes.end()};
+    };
+    return stripped(observed) == stripped(expected);
 }
 
 bool PreflightExactPaymasterFinalTransaction(
@@ -719,7 +763,9 @@ bool ApplyExactPaymasterFinalObservation(CWallet& wallet,
     auto* node = wallet.chain().context();
     if (!node || !node->chainman || !node->mempool || observation.m_chainman != node->chainman.get() ||
         !observation.m_transaction || snapshot.failure != PaymasterFinalizationFailure::NONE ||
-        snapshot.presence != observation.m_presence || snapshot.confirmed_block != observation.m_confirmed_block ||
+        snapshot.presence != observation.m_presence ||
+        snapshot.consensus_wtxid != observation.m_consensus_wtxid ||
+        snapshot.confirmed_block != observation.m_confirmed_block ||
         snapshot.confirmed_height != observation.m_confirmed_height ||
         snapshot.confirmed_position != observation.m_confirmed_position ||
         snapshot.confirmation_depth != observation.m_confirmation_depth ||
@@ -738,11 +784,12 @@ bool ApplyExactPaymasterFinalObservation(CWallet& wallet,
     if (!tip || tip->GetBlockHash() != observation.m_tip) return stale();
     const auto pooled = node->mempool->get(transaction->GetHash());
     const auto stemmed = node->stempool ? node->stempool->get(transaction->GetHash()) : nullptr;
-    if ((pooled && !MatchDurableFinalTransaction(pooled, transaction, error)) ||
-        (stemmed && !MatchDurableFinalTransaction(stemmed, transaction, error))) {
+    if ((pooled && !MatchConsensusFinalCopy(pooled, transaction, error)) ||
+        (stemmed && !MatchConsensusFinalCopy(stemmed, transaction, error))) {
         if (failure) *failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
         return false;
     }
+    // The validated copy named by the snapshot must still be the one held.
     switch (observation.m_presence) {
     case ExactFinalTransactionPresence::CONFIRMED: {
         const auto* block = chain[observation.m_confirmed_height];
@@ -751,26 +798,28 @@ bool ApplyExactPaymasterFinalObservation(CWallet& wallet,
         break;
     }
     case ExactFinalTransactionPresence::MEMPOOL:
-        if (!pooled) return stale();
+        if (!pooled || pooled->GetWitnessHash() != observation.m_consensus_wtxid) return stale();
         break;
     case ExactFinalTransactionPresence::STEMPOOL:
-        if (pooled || !stemmed) return stale();
+        if (pooled || !stemmed || stemmed->GetWitnessHash() != observation.m_consensus_wtxid) return stale();
         break;
     case ExactFinalTransactionPresence::NONE:
         if (pooled || stemmed) return stale();
         break;
     }
-    if (!AddExactDurableTransactionToWallet(wallet, transaction, DurableWalletState(snapshot), error, failure)) return false;
+    if (!AddExactDurableTransactionToWallet(wallet, transaction, DurableWalletState(snapshot),
+            observation.m_consensus_wtxid, error, failure)) return false;
     if (failure) *failure = PaymasterFinalizationFailure::NONE;
     return true;
 }
 
 bool PersistExactPaymasterWalletTransaction(CWallet& wallet,
-    const CTransactionRef& transaction, std::string& error)
+    const CTransactionRef& transaction, std::string& error,
+    const uint256& consensus_wtxid)
 {
     LOCK(wallet.cs_wallet);
     const auto* saved = transaction ? wallet.GetWalletTx(transaction->GetHash()) : nullptr;
-    if (!saved || !MatchDurableFinalTransaction(saved->tx, transaction, error)) {
+    if (!saved || !MatchWalletFinalRecord(*saved, transaction, consensus_wtxid, error)) {
         if (!saved) error = "PAYMASTER_FINAL_TRANSACTION_MISSING";
         return false;
     }

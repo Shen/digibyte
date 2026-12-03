@@ -2771,8 +2771,20 @@ BOOST_FIXTURE_TEST_CASE(current_wallet_observation_vetoes_stale_payment_pruning,
         LOCK(m_node.stempool->cs);
         m_node.stempool->addUnchecked(entry.FromTx(MakeTransactionRef(altered_witness)));
     }
+    // As above, the explicit insertion stands for pool admission. A pooled
+    // witness variant of the same template is the same accepted payment, not a
+    // conflict, while the exact signed bytes remain the local authority.
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(*exact_final, 0, false, 104, error), error);
+    BOOST_REQUIRE(store.GetSessionByRequestId(session.request_id, session));
+    BOOST_CHECK(session.state == SessionState::MEMPOOL);
+    BOOST_CHECK(IsPaymasterInputReserved(m_wallet, artifacts.user_input));
+    // The caller-supplied variant matches the pooled copy; another witness
+    // that no pool or block holds is never accepted as an observation.
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(CTransaction{altered_witness}, 0, false, 104, error), error);
+    CMutableTransaction unpooled_witness{validated};
+    unpooled_witness.vin.front().scriptWitness.stack.front().front() ^= 1;
     const auto before_witness_conflict = GetMockableDatabase(m_wallet).m_records;
-    BOOST_CHECK(!store.ReconcileFinalTransaction(*exact_final, 0, false, 104, error));
+    BOOST_CHECK(!store.ReconcileFinalTransaction(CTransaction{unpooled_witness}, 0, false, 104, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH");
     BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == before_witness_conflict);
     {

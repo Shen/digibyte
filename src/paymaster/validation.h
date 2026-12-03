@@ -22,9 +22,11 @@ namespace DigiDollar::Paymaster {
 
 class ExactFinalPreflight;
 
-/** Evidence issued only by the canonical exact-final preflight for a locally
- * observed final transaction. It is bound to its complete witness, chainstate
- * and observed tip; it grants no new signing authority and is not persisted. */
+/** Evidence issued only by the canonical exact-final preflight that a final
+ * transaction is present locally, as these bytes or as a witness variant of the
+ * same template that the node validated. It is bound to the exact bytes,
+ * chainstate and observed tip; it grants no new signing authority and is not
+ * persisted. */
 class ExactFinalTransactionProof final {
 public:
     const CTransaction& Transaction() const { return *m_transaction; }

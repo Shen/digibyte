@@ -111,6 +111,7 @@ private:
     const ChainstateManager* m_chainman;
     uint256 m_tip;
     ExactFinalTransactionPresence m_presence;
+    uint256 m_consensus_wtxid;
     uint256 m_confirmed_block;
     int m_confirmed_height;
     int m_confirmed_position;
@@ -118,13 +119,16 @@ private:
 };
 
 /** Authoritative result of checking an exact final transaction against all
- * local transaction locations and the mempool policy engine. The full raw
- * transaction, txid and wtxid are compared whenever the txid is already
- * known. */
+ * local transaction locations and the mempool policy engine. A copy that the
+ * node holds in a pool or an active-chain block counts as present when it
+ * carries the same signed template (IsSamePaymasterFinalTemplate). */
 struct ExactFinalTransactionPreflight {
     PaymasterFinalizationFailure failure{PaymasterFinalizationFailure::LOCAL_UNAVAILABLE};
     ExactFinalTransactionPresence presence{
         ExactFinalTransactionPresence::NONE};
+    //! wtxid of the copy behind `presence`: the final's own wtxid, or that of
+    //! a witness variant the node validated. Null while presence is NONE.
+    uint256 consensus_wtxid;
     uint256 confirmed_block;
     int confirmed_height{-1};
     int confirmed_position{-1};
@@ -133,9 +137,17 @@ struct ExactFinalTransactionPreflight {
     std::optional<ExactFinalWalletObservation> wallet_observation;
 };
 
+/** Whether `observed` carries the same signed template as `expected`: equal
+ * txid and identical serialization without witness data. Such a copy spends
+ * the same inputs to the same outputs. It may stand in for the exact final
+ * only when the node itself validated it, in a pool or an active-chain block;
+ * a local wallet row or a caller-supplied copy never qualifies on its own. */
+bool IsSamePaymasterFinalTemplate(const CTransaction& observed, const CTransaction& expected);
+
 /** Shared final-transaction firewall used by RPC, recovery and background
- * processing. A same-txid/different-witness entry is always a hard conflict;
- * an otherwise unknown transaction must pass test-accept. */
+ * processing. A pool or active-chain copy with the same txid but a different
+ * template is a hard conflict; a validated witness variant is the same
+ * payment. An otherwise unknown transaction must pass test-accept. */
 bool PreflightExactPaymasterFinalTransaction(
     CWallet& wallet,
     const CTransactionRef& transaction,
@@ -175,9 +187,12 @@ ClientFinalExecutionResult ExecuteDurableClientFinal(
 
 /** Persist the exact current native wallet record before acknowledging a
  * Paymaster operation. AddToWallet may retain memory after a failed write.
+ * The row must hold `transaction` itself, or the validated witness variant
+ * named by a current preflight's `consensus_wtxid`.
  * This does not authorize insertion, signing, broadcasting or accounting. */
 bool PersistExactPaymasterWalletTransaction(CWallet& wallet,
-    const CTransactionRef& transaction, std::string& error);
+    const CTransactionRef& transaction, std::string& error,
+    const uint256& consensus_wtxid = uint256{});
 
 /** A new provider signature must not reuse inputs retained by unresolved
  * maintenance. Exact durable signature replay does not call this guard. */
@@ -186,9 +201,10 @@ bool CheckPaymasterMaintenanceInputsAvailable(
     std::string& error);
 
 /** Insert and broadcast one exact, fully-authorized Paymaster transaction.
- * Existing wallet, mempool, stempool, and confirmed entries with the same
- * txid must have identical witness bytes. The mempool/stempool comparison is
- * held through broadcast under cs_main, closing the different-witness race. */
+ * Mempool, stempool and confirmed entries with the same txid must carry the
+ * same signed template; a wallet row must hold these bytes or the validated
+ * variant. The pool comparison is held through broadcast under cs_main, so the
+ * announced entry is the one compared. */
 bool InsertAndBroadcastExactPaymasterTransaction(
     CWallet& wallet,
     const CTransactionRef& transaction,
