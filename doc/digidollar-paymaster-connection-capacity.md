@@ -32,7 +32,11 @@ Clearnet and Onion arrivals each have a separate admission ceiling of 16
 connection starts per 16 seconds. Onion forwarding has no source group, so an
 Onion flood exhausts only the Onion ceiling and never the Clearnet one. The two
 ceilings together can admit twice the former single global rate. Concurrent
-handshake work stays bounded by the unchanged eight handshake slots.
+handshake work stays bounded by the unchanged eight handshake slots. The higher
+combined rate is deliberate: a connection start is cheap compared with the
+handshake work that the slots bound. Halving each ceiling would keep the former
+combined rate but would leave honest arrivals in a flooded class with half
+their former capacity.
 
 Each class keeps half of the handshake slots, rounded up, and may borrow free
 slots from the other. Under pressure, a pending admission can be replaced after

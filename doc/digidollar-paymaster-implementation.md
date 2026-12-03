@@ -834,7 +834,11 @@ conflict; the wallet keeps the exact bytes as local authority and broadcast
 reannounces the pooled copy. Only a wallet row or caller-supplied copy whose
 witness matches neither the exact bytes nor that node-validated copy permits the
 marker. A wallet row holding an earlier variant that no pool or active-chain
-block holds any more is still treated as such a conflict.
+block holds any more is still treated as such a conflict. This is deliberate:
+without a pooled or confirmed copy the node has not validated that witness. The
+conflict releases nothing; the attempt stays ambiguous with its inputs
+protected, and any recovery spends the same client inputs, so at most one of
+the two transactions can confirm.
 Startup uses nonblocking index checks. Neither entry point renews authorization
 or permits safety-depth pruning.
 `PersistExactPaymasterWalletTransaction` is shared by exact final insertion,
@@ -1079,6 +1083,16 @@ provider's cached announcement, admitted capacity, exact quote, signed commit
 and confirmed payment are separate artifacts. Timeout or UI cancellation must
 not collapse them into one success/failure flag. The detailed
 [client contract](digidollar-paymaster-integration.md) specifies API decisions.
+
+A change to the provider's wallet-local safety policy applies to new quotes. A
+quote that already reserved its exact budget keeps that reservation under the
+policy hash it was admitted with (`allow_historical_policy`); every other
+reservation and manifest field must still match exactly. It can receive the
+user's authorization until the quote deadline and the provider's signature until
+`retry_until`. Stopping the provider or replacing its advertised policy is the
+fail-closed boundary: `AcceptUserAuthorization` refuses a new authorization and
+`ValidateProviderPreSignatureAuthorization` refuses a new signature, while exact
+replay of persisted artifacts stays available.
 
 ## Change ownership and verification
 
