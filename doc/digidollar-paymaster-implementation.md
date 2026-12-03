@@ -986,6 +986,9 @@ already-started wallet operation or authorize its repetition. Wallet generations
 invalidate late replies; shutdown joins started workers before destroying their
 dependencies. Provider components own their panel state and workflows; the send
 controller owns session transitions and emits effects for the widget to execute.
+It closes a failed order only on the `unsigned_closed` token that
+`LoadClientSessionView` proves for detail reads; its own field checks can veto
+that token but never replace it.
 Both reuse shared formatting and backend financial rules.
 Provider RPC completion also contains exceptions from result/error handlers.
 The queue contains a throwing completion both for queued callbacks and for a

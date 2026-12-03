@@ -678,7 +678,7 @@ reorg, and settle through frontend/background only at the existing safety depth.
 Run Qt functions individually. A colon selects a **data row**, not several test
 functions; a combined selector can exit successfully after init/cleanup without
 executing a requested case. Verify the named PASS rows, excluding init/cleanup.
-These functions cover 24 distinct cases/data rows:
+These functions cover 25 distinct cases/data rows:
 
 ```powershell
 $env:DIGIBYTE_QT_TEST_SUITE = 'PaymasterWidgetTests'
@@ -701,7 +701,14 @@ The Core-encoder/controller contract test distinguishes pruned order dismissal
 from payment proof and rejects mixed live artifacts, extra actions and fabricated
 timestamps. The lost-cancellation-response UI test waits for the queued fresh
 observation to finish before asserting editability; it still requires an empty
-selected request and all original safety assertions.
+selected request and all original safety assertions. Its `core_unproven` row
+gives a snapshot whose fields all look closed but whose Core `unsigned_closed`
+is false; the order must stay open. The other contradiction rows keep the
+token and check that a conflicting field still vetoes closure. On the Core
+side, `client_session_pages_bound_raw_rows_before_filtering` checks that
+summaries never prove closure. It also checks that a detail read proves it with
+point reads only, and that a self-recovery record withholds it and demands
+attention.
 
 
 For current-observation pruning, maintenance history, compose input intent and

@@ -29,6 +29,11 @@ struct ClientSessionView {
     bool has_retriable_final{false};
     bool authorization_may_exist{false};
     bool requires_attention{false};
+    /** Detail reads only: the session failed without ever producing payment
+     * authority. Every attempt is unsigned, no artifact, recovery or provider
+     * result remains and independent authorization evidence is absent. A
+     * frontend may close the order on this token; it never derives it. */
+    bool unsigned_closed{false};
     std::vector<std::string> allowed_actions;
 };
 /** Summary mode performs bounded point reads and exposes refresh only. Full

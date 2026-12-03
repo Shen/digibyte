@@ -478,6 +478,29 @@ bool LoadClientSessionView(PaymasterStore& store,
         (view.artifact == "final_transaction" &&
          !view.has_retriable_final) ||
         (view.recovery && !IsTerminal(session.state));
+
+    // Unsigned closure is proven here, not reconstructed from display fields.
+    // Recheck the indexed authorization evidence with point reads; evidence
+    // that contradicts the session record demands attention, not closure.
+    // A recovery needs a signed original attempt, so the unsigned attempts
+    // above already exclude one; the full recovery scan stays with release.
+    if (!summary_only && session.state == SessionState::FAILED &&
+        session.pending_phase == PendingPhase::NONE &&
+        session.final_txid.IsNull() && session.recovery_txid.IsNull() &&
+        !view.authorization_may_exist && !view.requires_attention &&
+        view.artifact == "none" && !view.recovery && !view.provider_result &&
+        std::all_of(attempts.begin(), attempts.end(), IsUnsignedAttempt) &&
+        view.allowed_actions == std::vector<std::string>{"refresh"}) {
+        if (store.CheckClientSessionSummaryEvidence(session, error)) {
+            view.unsigned_closed = true;
+        } else if (error == "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST") {
+            error.clear();
+            view.authorization_may_exist = true;
+            view.requires_attention = true;
+        } else {
+            return false;
+        }
+    }
     return true;
 }
 

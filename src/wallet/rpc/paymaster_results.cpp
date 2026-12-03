@@ -895,6 +895,7 @@ UniValue ToJSON(const ClientRecoveryResult& value)
         result.pushKV("result_sequence", UniValue{UniValue::VNULL});
     }
     result.pushKV("requires_attention", view.requires_attention);
+    result.pushKV("unsigned_closed", view.unsigned_closed);
     result.pushKV("allowed_actions", AllowedActionsToJSON(view));
     result.pushKV("observed_at", view.observed_at);
     if (value.queued) result.pushKV("queued", *value.queued);

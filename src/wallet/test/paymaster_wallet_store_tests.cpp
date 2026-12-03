@@ -1380,13 +1380,43 @@ BOOST_AUTO_TEST_CASE(client_session_pages_bound_raw_rows_before_filtering)
     BOOST_CHECK(observed.entries.front().view.requires_attention);
     BOOST_REQUIRE_EQUAL(observed.entries.front().view.allowed_actions.size(), 1U);
     BOOST_CHECK_EQUAL(observed.entries.front().view.allowed_actions.front(), "refresh");
+    BOOST_CHECK(!observed.entries.front().view.unsigned_closed); // Summaries never prove closure.
     BOOST_CHECK_EQUAL(db.recovery_scans, 0U);
     PaymasterStore store{wallet};
     wallet::paymaster_app::ClientSessionView detailed;
     std::string error;
     BOOST_REQUIRE_MESSAGE(wallet::paymaster_app::LoadClientSessionView(store, historical, 110, detailed, error), error);
     BOOST_CHECK(!wallet::paymaster_app::IsActiveClientSession(historical, detailed));
+    // The detail read proves unsigned closure with point reads only.
+    BOOST_CHECK(detailed.unsigned_closed);
+    BOOST_CHECK(!detailed.requires_attention);
     BOOST_CHECK_EQUAL(db.recovery_scans, 1U);
+    // A self-recovery record is authorization evidence that the session record
+    // and the rest of the view do not show. The view demands attention and
+    // withholds closure instead of trusting the display fields.
+    PaymentSession closed_unsigned;
+    BOOST_REQUIRE(batch.ReadPaymasterSession("550e8400-e29b-41d4-a716-000000000102", closed_unsigned));
+    closed_unsigned.state = SessionState::FAILED;
+    BOOST_REQUIRE(batch.WritePaymasterSession(closed_unsigned));
+    wallet::paymaster_app::ClientSessionView closed_view;
+    BOOST_REQUIRE_MESSAGE(wallet::paymaster_app::LoadClientSessionView(store, closed_unsigned, 110, closed_view, error), error);
+    BOOST_CHECK(closed_view.unsigned_closed);
+    SelfRecoveryRecord self_recovery;
+    self_recovery.request_id = closed_unsigned.request_id;
+    self_recovery.session_id = closed_unsigned.session_id;
+    self_recovery.user_inputs = {input};
+    self_recovery.recovery_txid = uint256S("5e1f");
+    self_recovery.raw_transaction_hash = uint256S("5e20");
+    self_recovery.final_transaction = {1};
+    self_recovery.created_at = 105;
+    BOOST_REQUIRE(batch.WritePaymasterRecovery(self_recovery));
+    wallet::paymaster_app::ClientSessionView contradicted;
+    BOOST_REQUIRE_MESSAGE(wallet::paymaster_app::LoadClientSessionView(store, closed_unsigned, 110, contradicted, error), error);
+    BOOST_CHECK(!contradicted.unsigned_closed);
+    BOOST_CHECK(contradicted.authorization_may_exist);
+    BOOST_CHECK(contradicted.requires_attention);
+    BOOST_CHECK_EQUAL(db.recovery_scans, 1U);
+    BOOST_REQUIRE(batch.ErasePaymasterRecovery(closed_unsigned.request_id));
     // A malformed later row must fail that page rather than masquerade as EOF.
     BOOST_REQUIRE(db.MakeBatch()->Write(std::make_pair(DBKeys::PAYMASTER_SESSION,
         std::string{"550e8400-e29b-41d4-a716-999999999999"}), uint16_t{65535}));

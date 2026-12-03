@@ -449,6 +449,9 @@ UniValue PaymasterSessionView(const std::string& state,
     }
     result.pushKV("requires_attention",
                   state == "FAILED" || state == "CONFLICTED");
+    // Core proves unsigned closure only when a failed session needs no
+    // attention; fixtures that model that closure set the token themselves.
+    result.pushKV("unsigned_closed", false);
     UniValue actions{UniValue::VARR};
     actions.push_back("refresh");
     if (artifact == "none" && state != "FAILED" &&
@@ -3984,6 +3987,7 @@ void PaymasterWidgetTests::paymasterClientAuthorizationIsTwoStageAndFailClosed()
                 if (params[1].get_str() == "abandon_unsigned") {
                     auto result = PaymasterSessionView("FAILED", "none", "REJECTED");
                     result.pushKV("requires_attention", false);
+                    result.pushKV("unsigned_closed", true);
                     return result;
                 }
                 return PaymasterSessionView(
@@ -4144,6 +4148,7 @@ void PaymasterWidgetTests::paymasterClientLiveSendProgressesAcrossAsyncPhases()
                 if (outcome == QStringLiteral("quote_expires") && sends.size() >= 4) {
                     result = PaymasterSessionView("FAILED", "none", "REJECTED");
                     result.pushKV("requires_attention", false);
+                    result.pushKV("unsigned_closed", true);
                     // Core retains the historical inputs even after releasing
                     // reservations; requires_attention proves none remain live.
                     UniValue session = result.find_value("session");
@@ -4160,6 +4165,7 @@ void PaymasterWidgetTests::paymasterClientLiveSendProgressesAcrossAsyncPhases()
                 if (canceled) {
                     result = PaymasterSessionView("FAILED", "none", "REJECTED");
                     result.pushKV("requires_attention", false);
+                    result.pushKV("unsigned_closed", true);
                 }
                 UniValue session = result.find_value("session");
                 session.pushKV("request_id", request_id.toStdString());
@@ -5001,7 +5007,8 @@ void PaymasterWidgetTests::paymasterClientRecipientlessCancellation_data()
     QTest::addColumn<QString>("outcome");
     for (const char* outcome : {"cancel", "lost_response", "already_closed",
                                 "not_final", "attention", "signed", "attempt",
-                                "reserved", "txid", "pending", "actions", "missing_count"}) {
+                                "reserved", "txid", "pending", "actions", "missing_count",
+                                "core_unproven"}) {
         QTest::newRow(outcome) << QString::fromLatin1(outcome);
     }
 }
@@ -5061,9 +5068,12 @@ void PaymasterWidgetTests::paymasterClientRecipientlessCancellation()
 
             // Match Core's post-abandon snapshot, including the absence of an
             // attempt, recipient and any reserved inputs. FAILED alone is not
-            // proof that another transfer can safely be composed.
+            // proof that another transfer can safely be composed. Only Core's
+            // unsigned_closed proves it; every other row keeps that token and
+            // checks that a contradicting field still vetoes closure.
             UniValue result = PaymasterSessionView("FAILED", "none", "", false);
             result.pushKV("requires_attention", false);
+            result.pushKV("unsigned_closed", outcome != QStringLiteral("core_unproven"));
             UniValue session = result.find_value("session");
             session.pushKV("provider_attempts", 0);
             session.pushKV("reserved_user_inputs", UniValue{UniValue::VARR});
@@ -9245,6 +9255,7 @@ void PaymasterWidgetTests::paymasterClientReviewCancellation()
         if (closed || outcome == QLatin1String("already_closed")) {
             result = PaymasterSessionView("FAILED", "none", "REJECTED");
             result.pushKV("requires_attention", false);
+            result.pushKV("unsigned_closed", true);
             if (outcome == QLatin1String("malformed_cancellation")) result.pushKV("requires_attention", UniValue{});
         }
         if (outcome == "expired_denied") {
@@ -17192,7 +17203,10 @@ void PaymasterWidgetTests::paymasterClientPreparationCancellation()
         auto result = closed ? PaymasterSessionView("FAILED", "none", "REJECTED") :
             outcome == "signed_elsewhere" ? PaymasterSessionView("PENDING_PROVIDER", "user_psbt", "USER_SIGNED") :
             PaymasterSessionView("AWAITING_USER_SIGNATURE", "none", "QUOTED");
-        if (closed) result.pushKV("requires_attention", false);
+        if (closed) {
+            result.pushKV("requires_attention", false);
+            result.pushKV("unsigned_closed", true);
+        }
         auto session = result.find_value("session");
         session.pushKV("request_id", request_id.toStdString());
         result.pushKV("session", session);

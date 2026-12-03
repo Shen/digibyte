@@ -955,13 +955,21 @@ bool SendController::decodeSnapshot(const UniValue& result,
         }
 
         // Only Core can prove that a failed unsigned session has no remaining
-        // authorization or live reservation. FAILED alone is insufficient.
+        // authorization or live reservation; it reports that as
+        // unsigned_closed. FAILED alone is insufficient, and an absent token
+        // proves nothing. The fields below only veto a token they contradict.
+        const UniValue& core_unsigned_closed = result.find_value("unsigned_closed");
+        if (!core_unsigned_closed.isNull() && !core_unsigned_closed.isBool()) {
+            error = QStringLiteral("unsigned_closed is not a boolean");
+            return false;
+        }
         const bool unsigned_attempt = attempt.isNull() ||
                                       snapshot.attempt_state == QStringLiteral("CANDIDATE") ||
                                       snapshot.attempt_state == QStringLiteral("QUOTED") ||
                                       snapshot.attempt_state == QStringLiteral("QUOTE_EXPIRED") ||
                                       snapshot.attempt_state == QStringLiteral("REJECTED");
-        snapshot.unsigned_closed = snapshot.state == QStringLiteral("FAILED") &&
+        snapshot.unsigned_closed = core_unsigned_closed.isTrue() &&
+                                   snapshot.state == QStringLiteral("FAILED") &&
                                    payment_status == QStringLiteral("failed") && unsigned_attempt &&
                                    snapshot.reported_final && snapshot.artifact == QStringLiteral("none") &&
                                    !requires_attention.get_bool() && (payment_confirmed.isBool() && !payment_confirmed.get_bool()) &&

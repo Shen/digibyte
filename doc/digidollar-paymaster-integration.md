@@ -239,6 +239,16 @@ authorization, result and recovery records are checked before every unsigned
 release, including expiry and repeated cancellation; unreadable records keep
 inputs protected.
 
+`resolvepaymastersession` returns `unsigned_closed: true` only when Core has
+proven that a `FAILED` session never produced payment authority. Every attempt
+is unsigned, and no artifact, recovery, provider result, pending phase,
+transaction or live reservation remains. The wallet's indexed authorization,
+commit, result and recovery records are rechecked as well. Contradicting
+evidence sets `requires_attention` instead. Close an order and offer a new
+transfer only on this value; never infer it from `FAILED`, an empty
+`allowed_actions` list or other display fields. Session list summaries omit
+the field.
+
 ## Capability and readiness query
 
 `supported` describes binary support. `ready` and `readiness_errors` describe

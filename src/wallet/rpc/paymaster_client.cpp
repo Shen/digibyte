@@ -406,6 +406,7 @@ RPCHelpMan resolvepaymastersession()
                                                                                                                                                                           }, /*skip_type_check=*/true},
                                                                                        {RPCResult::Type::STR, "artifact", "none, user_psbt, final_transaction, or alternative_recovery"},
                                                                                        {RPCResult::Type::BOOL, "requires_attention", "Whether durable state requires explicit user attention"},
+                                                                                       {RPCResult::Type::BOOL, "unsigned_closed", "Core proved that this failed session never produced payment authority; frontends may close the order only on this value"},
                                                                                        {RPCResult::Type::ARR, "allowed_actions", "Core-derived actions returned for every resolve action; Qt may only remove entries", {{RPCResult::Type::STR, "", "Action name"}}},
                                                                                        {RPCResult::Type::NUM_TIME, "observed_at", "Time the current action capabilities were evaluated"},
                                                                                        {RPCResult::Type::OBJ, "recovery", /*optional=*/false, "Persistent alternative-recovery authority and state, or null when none exists", {
