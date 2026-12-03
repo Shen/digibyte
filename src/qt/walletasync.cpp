@@ -148,7 +148,14 @@ void WorkQueue::run(std::function<RpcReply()> work, Completion completion)
         if (reply.error.failed && reply.error.message.isEmpty()) reply.error.message = QStringLiteral("RPC failed");
         if (!guard) return;
         QMetaObject::invokeMethod(guard, [guard, completion = std::move(completion), reply = std::move(reply)]() mutable {
-            if (guard && !guard->m_stopping && completion) completion(std::move(reply));
+            if (!guard || guard->m_stopping || !completion) return;
+            try {
+                completion(std::move(reply));
+            } catch (...) {
+                // As in complete(): a failed UI delivery must not escape into
+                // the event loop, and finished work is never replayed.
+                qWarning("Wallet asynchronous result callback failed");
+            }
         }, Qt::QueuedConnection);
     });
     track(worker);

@@ -17638,6 +17638,30 @@ void PaymasterWidgetTests::paymasterAsyncPreservesStructuredErrors()
     QCOMPARE(observed.error.message, QStringLiteral("An operator-facing message"));
 }
 
+void PaymasterWidgetTests::paymasterAsyncDirectCompletionFailureIsContained()
+{
+    using namespace PaymasterQt;
+    WorkQueue queue;
+    std::atomic<int> runs{0};
+    bool delivered{false};
+    // A completion handed straight to run() is delivered on the GUI thread.
+    // Its failure must stay inside the queue, like a queued callback's.
+    queue.run([&] {
+        ++runs;
+        return RpcReply{};
+    }, [&](RpcReply) {
+        delivered = true;
+        throw std::runtime_error("result callback failure");
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(delivered, 5000);
+    bool later{false};
+    queue.submit({WorkQueue::Kind::MUTATION, false}, {}, [&](WorkQueue::Completion complete) {
+        queue.run([] { return RpcReply{}; }, std::move(complete));
+    }, [&](RpcReply) { later = true; });
+    QTRY_VERIFY_WITH_TIMEOUT(later, 5000);
+    QCOMPARE(runs.load(), 1);
+}
+
 void PaymasterWidgetTests::paymasterSendControllerSnapshotBinding()
 {
     PaymasterQt::SendController controller;

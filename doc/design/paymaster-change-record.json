@@ -141,10 +141,10 @@
       "regressions": "Shared queue ordering/coalescing/shutdown tests; ordinary WalletTests and DGB/DD widget suites; clean build after WalletModel layout change."
     },
     "src/qt/walletasync.cpp": {
-      "purpose": "Own generic wallet RPC replies and asynchronous worker lifetime independently of Paymaster; preserve existing QThread execution and shutdown joins.",
-      "reused_api": "Existing wallet-bound queue, QObject ownership, QThread workers and RPC callbacks.",
-      "ordinary_callers": "WalletModel background work for ordinary DGB/DD and Paymaster; no domain rules in the shared bridge.",
-      "regressions": "Shared queue ordering/coalescing/shutdown tests; ordinary WalletTests and DGB/DD widget suites; clean build after WalletModel layout change."
+      "purpose": "Own generic wallet RPC replies and asynchronous worker lifetime independently of Paymaster; preserve existing QThread execution and shutdown joins. Review c4a2 N-14: contain an exception from a completion that run() delivers on the GUI thread, as complete() already does for queued callbacks; the finished work is not replayed.",
+      "reused_api": "Existing wallet-bound queue, QObject ownership, QThread workers and RPC callbacks. Existing qWarning callback-failure report; no new API.",
+      "ordinary_callers": "WalletModel background work for ordinary DGB/DD and Paymaster; no domain rules in the shared bridge. Direct run() callers keep their delivery order; only an escaping exception changes from reaching the event loop to a warning.",
+      "regressions": "Shared queue ordering/coalescing/shutdown tests; ordinary WalletTests and DGB/DD widget suites; clean build after WalletModel layout change. paymasterAsyncDirectCompletionFailureIsContained: a throwing direct completion stays inside the queue, later work completes and the work ran once."
     },
     "src/Makefile.test.include": {
       "purpose": "Register native Paymaster RPC-contract and incremental-finance tests. Review 3b9e AP2/AP5: distribute the test-only checkpoint failure helper and legacy fixture accessor headers used by existing native/Qt tests.",

@@ -988,6 +988,9 @@ dependencies. Provider components own their panel state and workflows; the send
 controller owns session transitions and emits effects for the widget to execute.
 Both reuse shared formatting and backend financial rules.
 Provider RPC completion also contains exceptions from result/error handlers.
+The queue contains a throwing completion both for queued callbacks and for a
+completion that `run()` delivers directly on the GUI thread; neither failure
+replays the finished work.
 It restores the handler depth and active-call state, invalidates mutation
 observations/previews and discards unfinished follow-up calls and reviews.
 A wallet change or widget destruction prevents cleanup against a new owner;

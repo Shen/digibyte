@@ -197,6 +197,7 @@ private Q_SLOTS:
     void paymasterAsyncLimitsAndCoalescing();
     void paymasterAsyncShutdownDrainsWorkers();
     void paymasterAsyncPreservesStructuredErrors();
+    void paymasterAsyncDirectCompletionFailureIsContained();
     void paymasterSendFailureDecisions();
     void paymasterSendControllerSnapshotBinding();
     void paymasterSendControllerClosureFreshness();
