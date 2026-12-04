@@ -407,7 +407,10 @@ PaymentResult SubmitPaymasterTransactionWithGuard(CWallet& target, PartiallySign
             throw ApplicationError(ErrorKind::WALLET,
                                "Paymaster session cannot accept a user authorization");
         }
-        attempt.state = DigiDollar::Paymaster::AttemptState::USER_SIGNED;
+        if (!ApplyState(attempt, DigiDollar::Paymaster::AttemptState::USER_SIGNED,
+                        DigiDollar::Paymaster::StateRule::WORKFLOW)) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+        }
         attempt.user_signed_psbt = canonical_user_psbt;
         attempt.updated_at = std::max(attempt.updated_at, now);
         if (!store.UpdateAttempt(session.request_id, attempt, error)) {
@@ -517,7 +520,12 @@ PaymentResult SubmitPaymasterTransactionWithGuard(CWallet& target, PartiallySign
                 error);
         }
         signed_now = true;
-        attempt.state = DigiDollar::Paymaster::AttemptState::PROVIDER_SIGNED;
+        // Pre-signature validation already required USER_PSBT_ACCEPTED. A
+        // refusal here drops the unpublished signature with this copy.
+        if (!ApplyState(attempt, DigiDollar::Paymaster::AttemptState::PROVIDER_SIGNED,
+                        DigiDollar::Paymaster::StateRule::WORKFLOW)) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+        }
         attempt.final_transaction = SerializeTransaction(final_transaction);
         attempt.final_txid = CTransaction{final_transaction}.GetHash();
         const int64_t provider_signed_at =
@@ -2470,7 +2478,9 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     attempt.session_id = response.session_id;
     attempt.provider_id = response.quote.provider_id;
     attempt.provider_identity_key = identity.identity_key;
-    attempt.state = AttemptState::QUOTED;
+    if (!ApplyState(attempt, AttemptState::QUOTED, StateRule::WORKFLOW)) {
+        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+    }
     attempt.client_nonce = quote_request->intent.client_nonce;
     attempt.intent_hash = response.quote.intent_hash;
     attempt.quote_id = response.quote.quote_id;
@@ -3136,7 +3146,10 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
                     DigiDollar::Paymaster::PendingPhase::NONE, {}, operation_now, error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
-            attempt.state = DigiDollar::Paymaster::AttemptState::USER_SIGNED;
+            if (!ApplyState(attempt, DigiDollar::Paymaster::AttemptState::USER_SIGNED,
+                            DigiDollar::Paymaster::StateRule::WORKFLOW)) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+            }
             attempt.user_signed_psbt = signed_psbt;
             attempt.updated_at = std::max(attempt.updated_at, operation_now);
             if (!store.UpdateAttempt(session.request_id, attempt, error)) {

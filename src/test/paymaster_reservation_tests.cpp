@@ -393,6 +393,101 @@ BOOST_AUTO_TEST_CASE(unsigned_closure_releases_only_the_side_that_never_signed)
     }
 }
 
+BOOST_AUTO_TEST_CASE(apply_state_changes_only_what_the_named_rule_allows)
+{
+    const std::vector<StateRule> rules{StateRule::WORKFLOW, StateRule::PROVIDER_FINAL,
+        StateRule::CHAIN_OBSERVATION, StateRule::CLIENT_UNSIGNED_CLOSURE,
+        StateRule::PROVIDER_UNSIGNED_CLOSURE, StateRule::RETURN_TO_RESERVATION};
+    const auto session_rule = [](StateRule rule, SessionState from, SessionState to) {
+        if (from == to) return true;
+        switch (rule) {
+        case StateRule::WORKFLOW: return CanTransition(from, to);
+        case StateRule::PROVIDER_FINAL: return false;
+        case StateRule::CHAIN_OBSERVATION: return CanApplyChainObservation(from, to);
+        case StateRule::CLIENT_UNSIGNED_CLOSURE:
+            return to == SessionState::FAILED && CanCloseUnsigned(ClosureSide::CLIENT, from);
+        case StateRule::PROVIDER_UNSIGNED_CLOSURE:
+            return to == SessionState::FAILED && CanCloseUnsigned(ClosureSide::PROVIDER, from);
+        case StateRule::RETURN_TO_RESERVATION:
+            return to == SessionState::INPUTS_RESERVED && CanReturnUnsignedToReservation(from);
+        }
+        return false;
+    };
+    const auto attempt_rule = [](StateRule rule, AttemptState from, AttemptState to) {
+        if (from == to) return true;
+        switch (rule) {
+        case StateRule::WORKFLOW: return CanTransition(from, to);
+        case StateRule::PROVIDER_FINAL: return to == AttemptState::PROVIDER_SIGNED && CanAdoptProviderFinal(from);
+        case StateRule::CHAIN_OBSERVATION: return CanApplyChainObservation(from, to);
+        case StateRule::CLIENT_UNSIGNED_CLOSURE: return CanCloseUnsigned(ClosureSide::CLIENT, from, to);
+        case StateRule::PROVIDER_UNSIGNED_CLOSURE: return CanCloseUnsigned(ClosureSide::PROVIDER, from, to);
+        case StateRule::RETURN_TO_RESERVATION: return false;
+        }
+        return false;
+    };
+    for (const StateRule rule : rules) {
+        for (const SessionState from : SESSION_STATES) {
+            for (const SessionState to : SESSION_STATES) {
+                const bool allowed = session_rule(rule, from, to);
+                BOOST_CHECK_EQUAL(StateRuleAllows(rule, from, to), allowed);
+                PaymentSession session;
+                session.state = from;
+                BOOST_CHECK_EQUAL(ApplyState(session, to, rule), allowed);
+                BOOST_CHECK(session.state == (allowed ? to : from));
+            }
+        }
+        for (const AttemptState from : ATTEMPT_STATES) {
+            for (const AttemptState to : ATTEMPT_STATES) {
+                const bool allowed = attempt_rule(rule, from, to);
+                BOOST_CHECK_EQUAL(StateRuleAllows(rule, from, to), allowed);
+                ProviderAttempt attempt;
+                attempt.state = from;
+                BOOST_CHECK_EQUAL(ApplyState(attempt, to, rule), allowed);
+                BOOST_CHECK(attempt.state == (allowed ? to : from));
+            }
+        }
+        // Unknown values never change a record, not even to themselves.
+        const auto unknown_session = static_cast<SessionState>(0xff);
+        const auto unknown_attempt = static_cast<AttemptState>(0xff);
+        BOOST_CHECK(!StateRuleAllows(rule, unknown_session, unknown_session));
+        BOOST_CHECK(!StateRuleAllows(rule, SessionState::CREATED, unknown_session));
+        BOOST_CHECK(!StateRuleAllows(rule, unknown_attempt, unknown_attempt));
+        BOOST_CHECK(!StateRuleAllows(rule, AttemptState::CANDIDATE, unknown_attempt));
+    }
+    // An unknown rule allows only the unchanged state.
+    const auto unknown_rule = static_cast<StateRule>(0xff);
+    BOOST_CHECK(StateRuleAllows(unknown_rule, SessionState::CREATED, SessionState::CREATED));
+    BOOST_CHECK(!StateRuleAllows(unknown_rule, SessionState::CREATED, SessionState::INPUTS_RESERVED));
+    BOOST_CHECK(!StateRuleAllows(unknown_rule, AttemptState::CANDIDATE, AttemptState::QUOTED));
+
+    PaymentSession client;
+    BOOST_CHECK(UnsignedClosureRule(client) == StateRule::CLIENT_UNSIGNED_CLOSURE);
+    client.provider_side = true;
+    BOOST_CHECK(UnsignedClosureRule(client) == StateRule::PROVIDER_UNSIGNED_CLOSURE);
+}
+
+BOOST_AUTO_TEST_CASE(tombstone_restore_copies_the_final_without_a_transition)
+{
+    IdempotencyTombstone tombstone;
+    tombstone.request_id = "550e8400-e29b-41d4-a716-446655440000";
+    tombstone.session_id = uint256::ONE;
+    tombstone.final_txid = uint256S("aa");
+    for (const SessionState final_state : {SessionState::CONFIRMED, SessionState::FAILED,
+                                           SessionState::CANCELED_SAFE, SessionState::CONFLICTED}) {
+        tombstone.final_state = final_state;
+        PaymentSession session;
+        session.attempt_ids = {uint256S("bb")};
+        RestoreSessionFromTombstone(session, tombstone);
+        BOOST_CHECK(session.state == final_state);
+        BOOST_CHECK_EQUAL(session.request_id, tombstone.request_id);
+        BOOST_CHECK(session.session_id == tombstone.session_id);
+        BOOST_CHECK(session.attempt_ids == std::vector<uint256>{uint256S("bb")});
+        const bool canceled = final_state == SessionState::CANCELED_SAFE;
+        BOOST_CHECK(session.recovery_txid == (canceled ? tombstone.final_txid : uint256{}));
+        BOOST_CHECK(session.final_txid == (canceled ? uint256{} : tombstone.final_txid));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(final_attempt_states_cannot_be_overwritten_by_negative_results)
 {
     for (const AttemptState state : {AttemptState::FINAL_COMMITTED,

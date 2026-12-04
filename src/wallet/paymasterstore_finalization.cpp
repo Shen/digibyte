@@ -172,10 +172,14 @@ bool PaymasterStore::AcceptUserAuthorization(
     if (!batch.WritePaymasterUserAuthorization(authorization, false)) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     }
-    attempt.state = AttemptState::USER_PSBT_ACCEPTED;
+    if (!ApplyState(attempt, AttemptState::USER_PSBT_ACCEPTED, StateRule::WORKFLOW)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+    }
     attempt.updated_at = std::max(attempt.updated_at, now);
     if (!batch.WritePaymasterAttempt(attempt)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
-    session.state = SessionState::PENDING_PROVIDER;
+    if (!ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+    }
     session.pending_phase = PendingPhase::USER_SIGNATURE_SENT;
     session.updated_at = std::max(session.updated_at, now);
     if (!batch.WritePaymasterSession(session)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
@@ -565,10 +569,14 @@ bool PaymasterStore::CommitProviderFinalTransaction(
         !batch.WritePaymasterFinanceEvents(finance_ledger, {finance_event}, error)) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     }
-    attempt.state = AttemptState::FINAL_COMMITTED;
+    if (!ApplyState(attempt, AttemptState::FINAL_COMMITTED, StateRule::WORKFLOW)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+    }
     attempt.updated_at = std::max(attempt.updated_at, commit.committed_at);
     if (!batch.WritePaymasterAttempt(attempt)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
-    session.state = SessionState::PENDING_PROVIDER;
+    if (!ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+    }
     session.pending_phase = PendingPhase::PENDING_NETWORK;
     session.final_txid = commit.final_txid;
     session.updated_at = std::max(session.updated_at, commit.committed_at);
@@ -1145,14 +1153,20 @@ bool PaymasterStore::StoreClientResultInternal(const PaymasterResult& result,
         // The validated final is the evidence the central rule requires; the
         // ordinary single-step workflow would refuse this adoption.
         if (CanAdoptProviderFinal(attempt.state)) {
-            attempt.state = AttemptState::PROVIDER_SIGNED;
+            if (!ApplyState(attempt, AttemptState::PROVIDER_SIGNED, StateRule::PROVIDER_FINAL)) {
+                error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
+                return false;
+            }
             write_attempt = true;
         }
         if (session.state == SessionState::AUTHORIZED ||
             session.state == SessionState::PENDING_PROVIDER) {
             if (session.state != SessionState::PENDING_PROVIDER ||
                 session.pending_phase != PendingPhase::PROVIDER_SIGNED_KNOWN) {
-                session.state = SessionState::PENDING_PROVIDER;
+                if (!ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW)) {
+                    error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+                    return false;
+                }
                 session.pending_phase = PendingPhase::PROVIDER_SIGNED_KNOWN;
                 write_session = true;
             }
@@ -1169,14 +1183,20 @@ bool PaymasterStore::StoreClientResultInternal(const PaymasterResult& result,
             // session recoverable instead of treating that response as proof
             // that spending risk disappeared.
             if (attempt.state != AttemptState::AMBIGUOUS) {
-                attempt.state = AttemptState::AMBIGUOUS;
+                if (!ApplyState(attempt, AttemptState::AMBIGUOUS, StateRule::WORKFLOW)) {
+                    error = "PAYMASTER_RESULT_SEQUENCE_REGRESSION";
+                    return false;
+                }
                 write_attempt = true;
             }
             if (session.state == SessionState::AUTHORIZED ||
                 session.state == SessionState::PENDING_PROVIDER) {
                 if (session.state != SessionState::PENDING_PROVIDER ||
                     session.pending_phase == PendingPhase::NONE) {
-                    session.state = SessionState::PENDING_PROVIDER;
+                    if (!ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW)) {
+                        error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+                        return false;
+                    }
                     session.pending_phase = PendingPhase::USER_SIGNATURE_SENT;
                     write_session = true;
                 }
@@ -1185,11 +1205,10 @@ bool PaymasterStore::StoreClientResultInternal(const PaymasterResult& result,
                 return false;
             }
         } else if (attempt.state != AttemptState::REJECTED) {
-            if (!CanTransition(attempt.state, AttemptState::REJECTED)) {
+            if (!ApplyState(attempt, AttemptState::REJECTED, StateRule::WORKFLOW)) {
                 error = "PAYMASTER_RESULT_SEQUENCE_REGRESSION";
                 return false;
             }
-            attempt.state = AttemptState::REJECTED;
             write_attempt = true;
         }
     }
@@ -1359,11 +1378,17 @@ bool PaymasterStore::MarkClientFinalValidationFailureRecoverable(
         return true;
     }
     if (write_attempt) {
-        attempt.state = AttemptState::AMBIGUOUS;
+        if (!ApplyState(attempt, AttemptState::AMBIGUOUS, StateRule::WORKFLOW)) {
+            error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
+            return false;
+        }
         attempt.updated_at = std::max(attempt.updated_at, now);
     }
     if (write_session) {
-        session.state = SessionState::PENDING_PROVIDER;
+        if (!ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW)) {
+            error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+            return false;
+        }
         session.pending_phase = PendingPhase::PENDING_NETWORK;
         session.updated_at = std::max(session.updated_at, now);
     }
@@ -1468,12 +1493,13 @@ bool PaymasterStore::RecordClientFinalConflict(const std::string& request_id,
     const bool write_attempt = attempt.state != AttemptState::CONFLICTED;
     const bool write_session = session.state != SessionState::CONFLICTED ||
                                session.pending_phase != PendingPhase::NONE;
-    if (write_attempt) {
-        attempt.state = AttemptState::CONFLICTED;
-        attempt.updated_at = std::max(attempt.updated_at, now);
+    if (!ApplyState(attempt, AttemptState::CONFLICTED, StateRule::WORKFLOW) ||
+        !ApplyState(session, SessionState::CONFLICTED, StateRule::WORKFLOW)) {
+        error = "PAYMASTER_INVALID_FINAL_CONFLICT_TRANSITION";
+        return false;
     }
+    if (write_attempt) attempt.updated_at = std::max(attempt.updated_at, now);
     if (write_session) {
-        session.state = SessionState::CONFLICTED;
         session.pending_phase = PendingPhase::NONE;
         session.updated_at = std::max(session.updated_at, now);
     }
@@ -1543,15 +1569,17 @@ bool PaymasterStore::RecordClientFinalObservation(const std::string& request_id,
         // A successful node submission proves the intermediate
         // FINAL_COMMITTED/BROADCAST states in one external operation. Publish
         // the highest durable observation together with the session state.
-        attempt.state = AttemptState::MEMPOOL;
+        if (!ApplyState(attempt, AttemptState::MEMPOOL, StateRule::CHAIN_OBSERVATION)) {
+            error = "PAYMASTER_INVALID_FINAL_OBSERVATION_STATE";
+            return false;
+        }
         attempt.updated_at = std::max(attempt.updated_at, now);
     }
     if (write_session) {
-        if (!CanTransition(session.state, target_session)) {
+        if (!ApplyState(session, target_session, StateRule::WORKFLOW)) {
             error = "PAYMASTER_INVALID_SESSION_TRANSITION";
             return false;
         }
-        session.state = target_session;
         session.pending_phase = PendingPhase::NONE;
         session.updated_at = std::max(session.updated_at, now);
     }
@@ -1605,7 +1633,13 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
     // every final witness. An unsigned txid or terminal state is not a receipt.
     attempt.final_txid = wallet_tx->tx->GetHash();
     attempt.final_transaction = CanonicalBytes(*wallet_tx->tx);
-    attempt.state = AttemptState::MEMPOOL;
+    // The confirmed exact final is the evidence for adopting the provider
+    // signature; observing it in the chain then moves it to MEMPOOL.
+    if (!ApplyState(attempt, AttemptState::PROVIDER_SIGNED, StateRule::PROVIDER_FINAL) ||
+        !ApplyState(attempt, AttemptState::MEMPOOL, StateRule::CHAIN_OBSERVATION)) {
+        error = "PAYMASTER_CLIENT_OBSERVATION_NOT_AUTHORIZED";
+        return false;
+    }
     CMutableTransaction validated;
     if (!ValidateClientFinalForExecution(attempt, wallet_tx->tx->GetWitnessHash(),
                                          validated, error)) return false;
@@ -1646,7 +1680,10 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
     }
     attempt.updated_at = std::max(attempt.updated_at, now);
     session.final_txid = attempt.final_txid;
-    session.state = SessionState::CONFIRMED;
+    if (!ApplyState(session, SessionState::CONFIRMED, StateRule::CHAIN_OBSERVATION)) {
+        error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+        return false;
+    }
     session.pending_phase = PendingPhase::NONE;
     session.updated_at = std::max(session.updated_at, now);
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");

@@ -636,7 +636,10 @@ bool PaymasterStore::CommitProviderQuote(
     session.canonical_request_hash = canonical_request_hash;
     session.fee_mode_requested = FeeMode::PAYMASTER;
     session.fee_mode_used = FeeMode::PAYMASTER;
-    session.state = SessionState::INPUTS_RESERVED;
+    if (!ApplyState(session, SessionState::INPUTS_RESERVED, StateRule::WORKFLOW)) {
+        error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+        return false;
+    }
     session.user_inputs = request.intent.user_dd_inputs;
     session.attempt_ids = {attempt.attempt_id};
     session.created_at = attempt.created_at;
@@ -1072,7 +1075,9 @@ bool PaymasterStore::UpdateAttempt(const std::string& request_id, const Provider
     if (authorization_risk &&
         (session.state == SessionState::AUTHORIZED ||
          session.state == SessionState::PENDING_PROVIDER)) {
-        session.state = SessionState::PENDING_PROVIDER;
+        if (!ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW)) {
+            return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+        }
         session.pending_phase = AttemptHasReached(update.state, AttemptState::PROVIDER_SIGNED) ? PendingPhase::PROVIDER_SIGNED_KNOWN : PendingPhase::USER_SIGNATURE_SENT;
         if (!session.provider_side) {
             for (const auto& outpoint : session.user_inputs) {
@@ -1592,9 +1597,14 @@ bool PaymasterStore::CloseProviderAttempt(const uint256& attempt_id, ProviderClo
     if (!ReleaseProviderUnsignedBindings(attempt.commit_key, inputs, now, capacity_expires_at, pool, ledger, error, closed)) return false;
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
     if (!closed) {
-        attempt.state = reason == ProviderClosure::EXPIRED ? AttemptState::QUOTE_EXPIRED : AttemptState::REJECTED;
+        if (!ApplyState(attempt, reason == ProviderClosure::EXPIRED ? AttemptState::QUOTE_EXPIRED : AttemptState::REJECTED,
+                        StateRule::PROVIDER_UNSIGNED_CLOSURE)) {
+            return Abort(batch, error, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+        }
         attempt.updated_at = std::max(attempt.updated_at, now);
-        session.state = SessionState::FAILED;
+        if (!ApplyState(session, SessionState::FAILED, StateRule::PROVIDER_UNSIGNED_CLOSURE)) {
+            return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+        }
         session.pending_phase = PendingPhase::NONE;
         session.updated_at = std::max(session.updated_at, now);
     }
@@ -1784,9 +1794,16 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                 }
 
                 const bool keep_reserved{other_live_attempt || order_may_resume(session)};
-                attempt.state = AttemptState::QUOTE_EXPIRED;
+                if (!ApplyState(attempt, AttemptState::QUOTE_EXPIRED, UnsignedClosureRule(session))) {
+                    error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
+                    return false;
+                }
                 attempt.updated_at = std::max(attempt.updated_at, now);
-                session.state = keep_reserved ? SessionState::INPUTS_RESERVED : SessionState::FAILED;
+                if (!(keep_reserved ? ApplyState(session, SessionState::INPUTS_RESERVED, StateRule::RETURN_TO_RESERVATION)
+                                    : ApplyState(session, SessionState::FAILED, UnsignedClosureRule(session)))) {
+                    error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+                    return false;
+                }
                 session.pending_phase = PendingPhase::NONE;
                 session.updated_at = std::max(session.updated_at, now);
                 if (!batch.TxnBegin()) {
@@ -1833,7 +1850,10 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                 }
                 if (!live_attempt) {
                     if (!RequireNoClientAuthorizationEvidence(batch, session, error)) return false;
-                    session.state = SessionState::FAILED;
+                    if (!ApplyState(session, SessionState::FAILED, UnsignedClosureRule(session))) {
+                        error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+                        return false;
+                    }
                     session.pending_phase = PendingPhase::NONE;
                     session.updated_at = std::max(session.updated_at, now);
                     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");

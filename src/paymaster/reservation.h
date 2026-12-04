@@ -550,9 +550,9 @@ bool CanTransition(AttemptState from, AttemptState to);
  * moves USER_SIGNED, USER_PSBT_ACCEPTED or AMBIGUOUS to PROVIDER_SIGNED. */
 bool CanAdoptProviderFinal(AttemptState from);
 
-// The rules below name the evidence-backed paths the stores still take by
-// direct assignment. They check states only; each caller must still prove
-// the evidence from its records. Store call sites do not use them yet.
+// The rules below name the evidence-backed paths beside the workflow. They
+// check states only; each caller must still prove the evidence from its
+// records. Stores apply every rule through ApplyState below.
 
 /** The node, not a provider reply, reports where a session's exact payment
  * or recovery final is. Only a session that may hold a final (AUTHORIZED or
@@ -593,6 +593,31 @@ bool CanCloseUnsigned(ClosureSide side, SessionState from);
  * and keeps its inputs, so it can try another provider. Only states before
  * PENDING_PROVIDER qualify. */
 bool CanReturnUnsignedToReservation(SessionState from);
+
+/** The named rule that authorizes one state change. */
+enum class StateRule : uint8_t {
+    WORKFLOW,                  //!< CanTransition
+    PROVIDER_FINAL,            //!< CanAdoptProviderFinal; attempts only, to PROVIDER_SIGNED
+    CHAIN_OBSERVATION,         //!< CanApplyChainObservation
+    CLIENT_UNSIGNED_CLOSURE,   //!< CanCloseUnsigned(CLIENT, ...); a session closes as FAILED
+    PROVIDER_UNSIGNED_CLOSURE, //!< CanCloseUnsigned(PROVIDER, ...); a session closes as FAILED
+    RETURN_TO_RESERVATION,     //!< CanReturnUnsignedToReservation; sessions only
+};
+/** Whether `rule` allows from -> to. An unchanged known state is always
+ * allowed, because it changes nothing. A rule that does not apply to the
+ * record type allows nothing else. */
+bool StateRuleAllows(StateRule rule, SessionState from, SessionState to);
+bool StateRuleAllows(StateRule rule, AttemptState from, AttemptState to);
+/** The only way stores change a persisted state. Applies `to` when `rule`
+ * allows it from the current state; otherwise the record stays unchanged. */
+[[nodiscard]] bool ApplyState(PaymentSession& session, SessionState to, StateRule rule);
+[[nodiscard]] bool ApplyState(ProviderAttempt& attempt, AttemptState to, StateRule rule);
+/** The unsigned-closure rule for the side that owns `session`. */
+StateRule UnsignedClosureRule(const PaymentSession& session);
+/** A tombstone stands for a session that already ended, so its fields are
+ * restored without a transition. The database accepts only tombstones with a
+ * terminal state. Other session fields are left as they are. */
+void RestoreSessionFromTombstone(PaymentSession& session, const IdempotencyTombstone& tombstone);
 
 std::string_view SessionStateName(SessionState state);
 std::string_view PendingPhaseName(PendingPhase phase);

@@ -931,12 +931,23 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 continue;
             }
             if (write_session) {
-                session.state = state;
+                if (!ApplyState(session, state, StateRule::CHAIN_OBSERVATION)) {
+                    error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+                    return false;
+                }
                 session.pending_phase = phase;
                 session.updated_at = std::max(session.updated_at, now);
             }
             if (write_attempt) {
-                observed_attempt->state = attempt_state;
+                // The node observed the exact final this attempt stores. That
+                // is the evidence for adopting a provider final not yet
+                // recorded, before applying the observation itself.
+                if ((CanAdoptProviderFinal(observed_attempt->state) &&
+                     !ApplyState(*observed_attempt, AttemptState::PROVIDER_SIGNED, StateRule::PROVIDER_FINAL)) ||
+                    !ApplyState(*observed_attempt, attempt_state, StateRule::CHAIN_OBSERVATION)) {
+                    error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
+                    return false;
+                }
                 observed_attempt->updated_at =
                     std::max(observed_attempt->updated_at, now);
             }
@@ -1252,7 +1263,10 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             error = "PAYMASTER_RECOVERY_OBSERVATION_BINDING_MISMATCH";
             return false;
         }
-        session.state = SessionState::CANCELED_SAFE;
+        if (!ApplyState(session, SessionState::CANCELED_SAFE, StateRule::CHAIN_OBSERVATION)) {
+            error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+            return false;
+        }
         session.recovery_txid = observed_transaction->GetHash();
     }
     if (conflict_proof) {
@@ -1261,7 +1275,10 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             error = "PAYMASTER_CONFLICT_SESSION_BINDING";
             return false;
         }
-        session.state = SessionState::CONFLICTED;
+        if (!ApplyState(session, SessionState::CONFLICTED, StateRule::CHAIN_OBSERVATION)) {
+            error = "PAYMASTER_INVALID_SESSION_TRANSITION";
+            return false;
+        }
         session.pending_phase = PendingPhase::NONE;
     }
     if (session.state == SessionState::CONFLICTED && !conflict_proof) {

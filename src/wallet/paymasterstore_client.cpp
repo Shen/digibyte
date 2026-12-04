@@ -98,21 +98,7 @@ CreatePaymasterSessionResult PaymasterStore::CreateOrJoinSession(
             error = "PAYMASTER_REQUEST_ID_CONFLICT";
             return CreatePaymasterSessionResult::CONFLICT;
         }
-        session.request_id = tombstone.request_id;
-        session.session_id = tombstone.session_id;
-        session.canonical_request_hash = tombstone.canonical_request_hash;
-        session.fee_mode_requested = tombstone.fee_mode_requested;
-        session.fee_mode_used = tombstone.fee_mode_used;
-        session.requested_amount = tombstone.requested_amount;
-        session.subtract_paymaster_fee_from_amount =
-            tombstone.subtract_paymaster_fee_from_amount;
-        session.send_all_spendable_dd = tombstone.send_all_spendable_dd;
-        session.state = tombstone.final_state;
-        if (tombstone.final_state == SessionState::CANCELED_SAFE) {
-            session.recovery_txid = tombstone.final_txid;
-        } else {
-            session.final_txid = tombstone.final_txid;
-        }
+        RestoreSessionFromTombstone(session, tombstone);
         return CreatePaymasterSessionResult::FINAL_TOMBSTONE;
     }
     if (tombstone_status != DatabaseReadStatus::NOT_FOUND) {
@@ -247,21 +233,7 @@ DatabaseReadStatus PaymasterStore::GetSessionByRequestIdWithStatus(
     const auto tombstone_status = batch.ReadPaymasterTombstoneWithStatus(key, tombstone);
     if (tombstone_status != DatabaseReadStatus::FOUND) return tombstone_status;
     session = {};
-    session.request_id = tombstone.request_id;
-    session.session_id = tombstone.session_id;
-    session.canonical_request_hash = tombstone.canonical_request_hash;
-    session.fee_mode_requested = tombstone.fee_mode_requested;
-    session.fee_mode_used = tombstone.fee_mode_used;
-    session.requested_amount = tombstone.requested_amount;
-    session.subtract_paymaster_fee_from_amount =
-        tombstone.subtract_paymaster_fee_from_amount;
-    session.send_all_spendable_dd = tombstone.send_all_spendable_dd;
-    session.state = tombstone.final_state;
-    if (tombstone.final_state == SessionState::CANCELED_SAFE) {
-        session.recovery_txid = tombstone.final_txid;
-    } else {
-        session.final_txid = tombstone.final_txid;
-    }
+    RestoreSessionFromTombstone(session, tombstone);
     return DatabaseReadStatus::FOUND;
 }
 
@@ -604,7 +576,9 @@ bool PaymasterStore::ReserveInputs(
     }
     session.user_inputs = std::move(user_inputs);
     session.fee_mode_used = used_mode;
-    session.state = SessionState::INPUTS_RESERVED;
+    if (!ApplyState(session, SessionState::INPUTS_RESERVED, StateRule::WORKFLOW)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+    }
     session.updated_at = now;
     if (!batch.WritePaymasterSession(session)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     if (!batch.TxnCommit()) {
@@ -628,7 +602,8 @@ bool PaymasterStore::TransitionSession(const std::string& request_id, SessionSta
         error = "PAYMASTER_SESSION_NOT_FOUND";
         return false;
     }
-    if (!CanTransition(session.state, state)) {
+    // Applied to the local copy; nothing persists unless every check passes.
+    if (!ApplyState(session, state, StateRule::WORKFLOW)) {
         error = "PAYMASTER_INVALID_SESSION_TRANSITION";
         return false;
     }
@@ -643,7 +618,6 @@ bool PaymasterStore::TransitionSession(const std::string& request_id, SessionSta
 
     const bool authorization_risk = HasAuthorizationRisk(state);
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
-    session.state = state;
     session.pending_phase = phase;
     session.updated_at = now;
     if (!final_txid.IsNull()) session.final_txid = final_txid;
@@ -837,7 +811,9 @@ bool PaymasterStore::PreparePaymentIntent(const std::string& request_id,
     if (initial_reservation) session.user_inputs = intent.user_dd_inputs;
     session.attempt_ids.push_back(attempt.attempt_id);
     session.fee_mode_used = FeeMode::PAYMASTER;
-    session.state = SessionState::INPUTS_RESERVED;
+    if (!ApplyState(session, SessionState::INPUTS_RESERVED, StateRule::WORKFLOW)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+    }
     session.updated_at = now;
     if (!batch.WritePaymasterSession(session)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     if (!batch.TxnCommit()) {
@@ -1716,12 +1692,16 @@ bool PaymasterStore::AbandonClientAttemptForFallback(const std::string& request_
     }
 
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
-    attempt.state = AttemptState::REJECTED;
+    if (!ApplyState(attempt, AttemptState::REJECTED, StateRule::CLIENT_UNSIGNED_CLOSURE)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+    }
     attempt.updated_at = std::max(attempt.updated_at, now);
     if (!batch.WritePaymasterAttempt(attempt)) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     }
-    session.state = SessionState::INPUTS_RESERVED;
+    if (!ApplyState(session, SessionState::INPUTS_RESERVED, StateRule::RETURN_TO_RESERVATION)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+    }
     session.pending_phase = PendingPhase::NONE;
     session.updated_at = std::max(session.updated_at, now);
     if (!batch.WritePaymasterSession(session)) {
@@ -1892,15 +1872,18 @@ bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
         return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
     }
     for (ProviderAttempt& attempt : attempts) {
-        if (attempt.state != AttemptState::QUOTE_EXPIRED) {
-            attempt.state = AttemptState::REJECTED;
+        if (attempt.state != AttemptState::QUOTE_EXPIRED &&
+            !ApplyState(attempt, AttemptState::REJECTED, StateRule::CLIENT_UNSIGNED_CLOSURE)) {
+            return Abort(batch, error, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
         }
         attempt.updated_at = std::max(attempt.updated_at, now);
         if (!batch.WritePaymasterAttempt(attempt)) {
             return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
         }
     }
-    session.state = SessionState::FAILED;
+    if (!ApplyState(session, SessionState::FAILED, StateRule::CLIENT_UNSIGNED_CLOSURE)) {
+        return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
+    }
     session.pending_phase = PendingPhase::NONE;
     session.updated_at = std::max(session.updated_at, now);
     if (!batch.WritePaymasterSession(session) ||

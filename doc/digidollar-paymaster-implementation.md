@@ -167,19 +167,26 @@ workflow one step at a time; it never lets `USER_SIGNED` or `AMBIGUOUS` reach
 `PROVIDER_SIGNED`. The client store skips that step only through
 `CanAdoptProviderFinal`, after a validated provider final for the exact template
 proves the acceptance and signature whose reply was lost or answered ambiguously.
-Chain observation, reorganization demotion, unsigned closure and the return of
-an unsigned client order to `INPUTS_RESERVED` still assign their states directly
-in the store. `CanApplyChainObservation`, `CanCloseUnsigned` and
-`CanReturnUnsignedToReservation` name those rules next to `CanTransition`, with
-table tests. They check states only; the caller still proves the evidence, such
-as an observed exact final or no signature from the side whose inputs it
-releases. No store path uses them yet, because switching one can change how an
-unexpected record fails. Each switch needs its store regression run first.
-Two known differences remain to be resolved then. `PruneSession` records
-`CANCELED_SAFE` for an observed recovery whatever the earlier state, and
-reconciliation does not check the observed attempt's earlier state. The
-boundary lint counts the remaining direct session and attempt state writes per
-file and refuses any increase.
+`CanApplyChainObservation` covers chain observation and reorganization demotion,
+`CanCloseUnsigned` covers unsigned closure, and `CanReturnUnsignedToReservation`
+covers the return of an unsigned client order to `INPUTS_RESERVED`. They check
+states only; the caller still proves the evidence, such as an observed exact
+final or no signature from the side whose inputs it releases.
+
+Every store and processing path changes a session or attempt state only through
+`ApplyState` with a named `StateRule`. A refused change leaves the record
+unchanged and returns `PAYMASTER_INVALID_SESSION_TRANSITION`,
+`PAYMASTER_INVALID_ATTEMPT_TRANSITION` or the path's existing specific error.
+`PruneSession` records an observed recovery as `CANCELED_SAFE` and a proven
+input conflict as `CONFLICTED` only under the chain-observation rule, so a
+session that cannot hold a final is refused. Reconciliation and confirmed-payment
+completion move an attempt that may hold a provider final (`USER_SIGNED`,
+`USER_PSBT_ACCEPTED` or `AMBIGUOUS`) in two named steps: first the provider-final
+rule, because the node observed the exact final the attempt stores, then the
+observation. An attempt that never reached a user signature is refused.
+`RestoreSessionFromTombstone` rebuilds a pruned session from its tombstone
+without a transition; the database accepts only terminal tombstone states.
+The boundary lint allows direct state writes only in `src/paymaster/reservation.cpp`.
 
 `PaymasterStore::ReconcileClientPaymentHistory` is the shared display-history
 operation for startup, result polling, local confirmation and recovery refresh/

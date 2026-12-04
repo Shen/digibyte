@@ -73,6 +73,7 @@ cycles relative to HEAD. For a committed candidate, use
 `--base <base-commit> --head <candidate-commit>`; paths, dependency
 rules, the cycle helper and shared-Core evidence requirements come from the
 selected base. Candidate Python is never executed. Direct session and attempt
-state writes in Paymaster sources may not exceed the policy's ratchet.
+state writes in Paymaster sources may not exceed the policy's ratchet; only
+`src/paymaster/reservation.cpp` may contain them.
 Changes to the check files follow the normal contribution process. See
 [the integration boundaries](../../doc/design/paymaster-integration-boundaries.md#architecture-checks).

@@ -599,11 +599,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Dependency/cycle checks failed' }
 The checker also counts direct session and attempt `state` writes in each
 Paymaster source. It fails when a file has more than its maximum in
 `paymaster-boundaries.json`. The default run also fails when a file has fewer,
-until the maximum is lowered. `test_state_assignment_ratchet` covers the count,
-both limits and a candidate that raises its own maximum.
+until the maximum is lowered. Only `src/paymaster/reservation.cpp` may contain
+such writes. `test_state_assignment_ratchet` covers the count, both limits and a
+candidate that raises its own maximum.
 
 `paymaster_reservation_tests` checks the named state rules in
 `src/paymaster/reservation.cpp` over every state pair.
+`apply_state_changes_only_what_the_named_rule_allows` checks `ApplyState` for
+every rule and state pair, unknown values and an unknown rule;
+`tombstone_restore_copies_the_final_without_a_transition` covers the tombstone
+restore.
 `chain_observation_moves_only_among_final_states` covers forward skips and
 demotions after a reorganization. `unsigned_closure_releases_only_the_side_that_never_signed`
 covers client and provider closure and the return to `INPUTS_RESERVED`. No

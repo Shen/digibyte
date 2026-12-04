@@ -141,11 +141,13 @@ dependencies and cycles relative to HEAD. A selected base must contain the
 policy and cycle helper to support a committed comparison.
 
 The policy's `state_assignments` ratchet records, per Paymaster source, how
-many direct session and attempt `state` writes remain outside the named rules
-in `src/paymaster/reservation.h`. The checker fails above that maximum. The
-default run also fails below it until the maximum is lowered. A committed
-comparison uses the base's maximum and fails only above it. Raising a maximum
-needs a scope decision; do not raise it just to let a new write pass.
+many direct session and attempt `state` writes it may contain. Only
+`src/paymaster/reservation.cpp` has any: the `ApplyState` setters and the
+tombstone restore. Every other source changes states through `ApplyState` and a
+named rule. The checker fails above a maximum. The default run also fails below
+it until the maximum is lowered. A committed comparison uses the base's maximum
+and fails only above it. Raising a maximum needs a scope decision; do not raise
+it just to let a new write pass.
 
 A task baseline remains the baseline of that task, not a retrospective approval
 of later integration paths. For a follow-up, check its candidate against its

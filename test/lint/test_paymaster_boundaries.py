@@ -155,7 +155,9 @@ class BoundaryTests(unittest.TestCase):
             errors = BOUNDARIES.check(root, base, git('rev-parse', 'HEAD'))
             self.assertTrue(any('forbidden dependency' in error for error in errors))
             self.assertTrue(any('new cyclic dependency' in error for error in errors))
-            self.assertTrue(any('exceed the ratchet of 9' in error for error in errors))
+            # The trusted base allows no direct write in this store file.
+            self.assertTrue(any('10 direct session/attempt state assignments exceed the ratchet of 0' in error
+                                for error in errors))
 
     def test_shared_dependencies_are_scanned(self):
         with tempfile.TemporaryDirectory(prefix='paymaster-shared-') as directory:

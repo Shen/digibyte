@@ -2096,12 +2096,11 @@ bool PaymasterStore::RecordClientAlternativeRecoveryConflict(
         return true;
     }
     if (IsTerminal(session.state) ||
-        !CanTransition(session.state, SessionState::CONFLICTED)) {
+        !ApplyState(session, SessionState::CONFLICTED, StateRule::WORKFLOW)) {
         error = "PAYMASTER_INVALID_RECOVERY_FINAL_CONFLICT_TRANSITION";
         return false;
     }
 
-    session.state = SessionState::CONFLICTED;
     session.pending_phase = PendingPhase::NONE;
     session.updated_at = std::max(session.updated_at, now);
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");

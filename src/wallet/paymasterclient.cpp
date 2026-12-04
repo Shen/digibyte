@@ -497,7 +497,9 @@ bool TryCommitClientQuoteResponse(
             throw ApplicationError(ErrorKind::WALLET,
                 response_error.empty() ? "PAYMASTER_LOCAL_QUOTE_VALIDATION_PENDING" : response_error);
         }
-        attempt.state = AttemptState::QUOTED;
+        if (!ApplyState(attempt, AttemptState::QUOTED, StateRule::WORKFLOW)) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
+        }
         attempt.intent_hash = response->quote.intent_hash;
         attempt.quote_id = response->quote.quote_id;
         attempt.unsigned_txid = response->quote.unsigned_txid;

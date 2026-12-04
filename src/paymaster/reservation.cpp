@@ -225,6 +225,76 @@ bool CanReturnUnsignedToReservation(SessionState from)
     return from != SessionState::CREATED && IsBeforeProviderPending(from);
 }
 
+bool StateRuleAllows(StateRule rule, SessionState from, SessionState to)
+{
+    if (!IsKnownState(from) || !IsKnownState(to)) return false;
+    if (from == to) return true;
+    switch (rule) {
+    case StateRule::WORKFLOW: return CanTransition(from, to);
+    case StateRule::PROVIDER_FINAL: return false;
+    case StateRule::CHAIN_OBSERVATION: return CanApplyChainObservation(from, to);
+    case StateRule::CLIENT_UNSIGNED_CLOSURE:
+        return to == SessionState::FAILED && CanCloseUnsigned(ClosureSide::CLIENT, from);
+    case StateRule::PROVIDER_UNSIGNED_CLOSURE:
+        return to == SessionState::FAILED && CanCloseUnsigned(ClosureSide::PROVIDER, from);
+    case StateRule::RETURN_TO_RESERVATION:
+        return to == SessionState::INPUTS_RESERVED && CanReturnUnsignedToReservation(from);
+    }
+    return false;
+}
+
+bool StateRuleAllows(StateRule rule, AttemptState from, AttemptState to)
+{
+    if (!IsKnownState(from) || !IsKnownState(to)) return false;
+    if (from == to) return true;
+    switch (rule) {
+    case StateRule::WORKFLOW: return CanTransition(from, to);
+    case StateRule::PROVIDER_FINAL: return to == AttemptState::PROVIDER_SIGNED && CanAdoptProviderFinal(from);
+    case StateRule::CHAIN_OBSERVATION: return CanApplyChainObservation(from, to);
+    case StateRule::CLIENT_UNSIGNED_CLOSURE: return CanCloseUnsigned(ClosureSide::CLIENT, from, to);
+    case StateRule::PROVIDER_UNSIGNED_CLOSURE: return CanCloseUnsigned(ClosureSide::PROVIDER, from, to);
+    case StateRule::RETURN_TO_RESERVATION: return false;
+    }
+    return false;
+}
+
+bool ApplyState(PaymentSession& session, SessionState to, StateRule rule)
+{
+    if (!StateRuleAllows(rule, session.state, to)) return false;
+    session.state = to;
+    return true;
+}
+
+bool ApplyState(ProviderAttempt& attempt, AttemptState to, StateRule rule)
+{
+    if (!StateRuleAllows(rule, attempt.state, to)) return false;
+    attempt.state = to;
+    return true;
+}
+
+StateRule UnsignedClosureRule(const PaymentSession& session)
+{
+    return session.provider_side ? StateRule::PROVIDER_UNSIGNED_CLOSURE : StateRule::CLIENT_UNSIGNED_CLOSURE;
+}
+
+void RestoreSessionFromTombstone(PaymentSession& session, const IdempotencyTombstone& tombstone)
+{
+    session.request_id = tombstone.request_id;
+    session.session_id = tombstone.session_id;
+    session.canonical_request_hash = tombstone.canonical_request_hash;
+    session.fee_mode_requested = tombstone.fee_mode_requested;
+    session.fee_mode_used = tombstone.fee_mode_used;
+    session.requested_amount = tombstone.requested_amount;
+    session.subtract_paymaster_fee_from_amount = tombstone.subtract_paymaster_fee_from_amount;
+    session.send_all_spendable_dd = tombstone.send_all_spendable_dd;
+    session.state = tombstone.final_state;
+    if (tombstone.final_state == SessionState::CANCELED_SAFE) {
+        session.recovery_txid = tombstone.final_txid;
+    } else {
+        session.final_txid = tombstone.final_txid;
+    }
+}
+
 std::string_view SessionStateName(SessionState state)
 {
     switch (state) {

@@ -332,7 +332,13 @@ bool ReconcileConfirmedClientPayment(
                 bytes << *observed_transaction;
                 const auto span = MakeUCharSpan(bytes);
                 candidate.final_transaction.assign(span.begin(), span.end());
-                candidate.state = AttemptState::MEMPOOL;
+                // Same evidence path as the confirmed-payment completion:
+                // adopt the confirmed exact final, then observe it.
+                if ((CanAdoptProviderFinal(candidate.state) &&
+                     !ApplyState(candidate, AttemptState::PROVIDER_SIGNED, StateRule::PROVIDER_FINAL)) ||
+                    !ApplyState(candidate, AttemptState::MEMPOOL, StateRule::CHAIN_OBSERVATION)) {
+                    throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_CLIENT_OBSERVATION_NOT_AUTHORIZED");
+                }
                 CMutableTransaction validated;
                 if (!ValidateClientFinalForExecution(candidate, observed_transaction->GetWitnessHash(),
                         validated, observation_error) ||
