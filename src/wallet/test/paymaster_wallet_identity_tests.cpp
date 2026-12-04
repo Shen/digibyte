@@ -3449,13 +3449,14 @@ BOOST_AUTO_TEST_CASE(lost_checkpoint_recovery_releases_capital_and_retires_ident
             BOOST_CHECK(database.m_records == before);
             BOOST_CHECK(ReadBinaryFile(path) == external);
             if (scenario == AHEAD) {
-                // A newer file that appears after the review refuses execution.
+                // A newer file that appears after the review refuses execution
+                // at its recheck, before any transaction begins.
                 BOOST_REQUIRE(fs::remove(path));
                 BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(wallet, false, {}, 2000, preview, error, true, false, true), error);
                 const auto plan = preview.plan_id;
                 BOOST_REQUIRE(WriteBinaryFile(path, external.second));
                 BOOST_CHECK(!ReleasePaymasterCapital(wallet, true, plan, 2000, preview, error, true, false, true));
-                BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_RECOVERY_CHECKPOINT_CHANGED");
+                BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_AHEAD");
                 BOOST_CHECK(database.m_records == before);
                 BOOST_CHECK(ReadBinaryFile(path) == external);
             }
