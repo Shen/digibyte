@@ -994,16 +994,28 @@ bool PaymasterStore::CompleteClientConfirmedFinal(const std::string& request_id,
             return false;
         }
         if (session.provider_side || session.attempt_ids.empty()) return true;
+        // Classify unreadable or foreign records exactly as the session view
+        // does, so a refresh never reports them differently from the view.
         const auto status = GetAlternativeRecoveryWithStatus(request_id, recovery);
         if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) {
-            error = "PAYMASTER_RECOVERY_DATABASE_READ";
+            error = status == DatabaseReadStatus::UNSUPPORTED_VERSION
+                ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_RECOVERY_DATABASE_READ";
+            return false;
+        }
+        if (status == DatabaseReadStatus::FOUND && recovery.session_id != session.session_id) {
+            error = "PAYMASTER_RECOVERY_SESSION_CONFLICT";
             return false;
         }
         if (status == DatabaseReadStatus::FOUND && !ValidateAlternativeRecoveryRecordShape(recovery, error)) return false;
         if (status == DatabaseReadStatus::NOT_FOUND || recovery.phase != AlternativeRecoveryPhase::USER_SIGNED) {
             if (!session.final_txid.IsNull()) return true;
+            const uint256& attempt_id = session.attempt_ids.back();
             ProviderAttempt attempt;
-            if (!GetAttempt(session.attempt_ids.back(), attempt)) { error = "PAYMASTER_ATTEMPT_NOT_FOUND"; return false; }
+            if (!GetAttempt(attempt_id, attempt) || attempt.attempt_id != attempt_id ||
+                attempt.session_id != session.session_id) {
+                error = "PAYMASTER_SESSION_ATTEMPT_DATABASE_READ";
+                return false;
+            }
             if (attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() ||
                 (attempt.state != AttemptState::USER_SIGNED && attempt.state != AttemptState::USER_PSBT_ACCEPTED &&
                  attempt.state != AttemptState::AMBIGUOUS)) return true;
