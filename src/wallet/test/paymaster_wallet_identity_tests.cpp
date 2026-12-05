@@ -143,6 +143,20 @@ private:
     const std::chrono::seconds m_previous;
 };
 
+//! Records without the disposable conflict-scan progress rows.
+MockableData WithoutConflictScanProgress(MockableData records)
+{
+    DataStream prefix;
+    prefix << std::string{"pmconflictscan"};
+    for (auto it = records.begin(); it != records.end();) {
+        const auto& key = it->first;
+        const bool progress = key.size() >= prefix.size() &&
+                              std::equal(prefix.begin(), prefix.end(), key.begin());
+        it = progress ? records.erase(it) : std::next(it);
+    }
+    return records;
+}
+
 class ScopedRefillTxIndex
 {
 public:
@@ -927,7 +941,10 @@ BOOST_AUTO_TEST_CASE(provider_automation_capacity_pause_preserves_approval)
     readiness.have_identity = true;
     readiness.identity.provider_id = uint256::ONE;
     readiness.have_policy = true;
-    readiness.policy.maximum_network_fee = DGBSatoshis{1000};
+    // A fee cap below the Paymaster minimum leaves no usable operational slot.
+    readiness.policy.maximum_network_fee = DGBSatoshis{MIN_PAYMASTER_TX_FEE};
+    // The service status is reported only for read, enabled settings.
+    readiness.have_settings = true;
     readiness.settings.enabled = true;
     readiness.have_liquidity_policy = true;
     auto& policy = readiness.liquidity_policy;
@@ -942,6 +959,8 @@ BOOST_AUTO_TEST_CASE(provider_automation_capacity_pause_preserves_approval)
     readiness.pool_entries.push_back(entry);
     entry.purpose = PoolPurpose::OPERATIONAL;
     entry.state = PoolEntryState::RESERVED;
+    // Only a slot that meets the operational minimum counts toward the target.
+    entry.dgb_value = DGBSatoshis{MinimumProviderOperationalDGBValue(readiness.policy.maximum_network_fee)};
     readiness.pool_entries.push_back(entry);
     readiness.errors = {"PAYMASTER_OPERATIONAL_SLOT_MISSING"};
     BOOST_REQUIRE(manager.StartProvider(provider_wallet.GetName(), readiness.identity.provider_id));
@@ -1415,9 +1434,12 @@ BOOST_AUTO_TEST_CASE(announcement_builder_rejects_large_admission_parents_before
     policy.max_payment = DDCents{MAX_DD_OUTPUT_CENTS};
     policy.maximum_network_fee = DGBSatoshis{MIN_PAYMASTER_TX_FEE};
     BOOST_REQUIRE_MESSAGE(ValidateProviderPolicy(policy, error), error);
+    // Announcements drop creating-transaction witnesses before the size
+    // check, so the parent must be large in its non-witness bytes.
     CMutableTransaction parent;
     for (uint32_t i{0}; i < 250; ++i) {
         parent.vin.emplace_back(COutPoint{uint256::ONE, i});
+        parent.vin.back().scriptSig = CScript{} << std::vector<unsigned char>(64);
         parent.vin.back().scriptWitness.stack = {std::vector<unsigned char>(64)};
     }
     for (size_t i{0}; i < REQUIRED_ADMISSION_SLOTS; ++i)
@@ -1444,6 +1466,7 @@ BOOST_AUTO_TEST_CASE(announcement_builder_rejects_large_admission_parents_before
     BOOST_CHECK_GT(GetSerializeSize(announcement), MAX_ANNOUNCEMENT_BYTES);
 
     parent.vin.resize(1);
+    parent.vin.front().scriptSig.clear();
     parent.vin.front().scriptWitness.SetNull();
     parent.vout.push_back(parent.vout.front());
     const auto small_parent = MakeTransactionRef(parent);
@@ -4696,6 +4719,9 @@ BOOST_AUTO_TEST_CASE(empty_wallet_refill_waits_for_funds_without_duplicate_plans
     policy.maximum_maintenance_fee_per_hour = DGBSatoshis{20000000};
     policy.maximum_maintenance_fee_per_day = DGBSatoshis{30000000};
     policy.updated_at = 1000;
+    // Automatic refill plans only against the enrolled policy and journal.
+    BOOST_REQUIRE(batch.WritePaymasterLiquidityPolicy(policy));
+    BOOST_REQUIRE(batch.WritePaymasterMaintenanceLedger(ProviderMaintenanceLedger{}));
     std::string error;
     uint256 operation_id;
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -5087,7 +5113,9 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
 
     // After confirmation, new funding may fill the remaining two whole slots,
     // but the first batch's actual cost still counts against the rolling limit.
-    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0};
+    // Height 0 is genesis and can never hold a provider output, so a slot
+    // confirmed there is never ready.
+    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0};
     size_t reconciled{0};
     BOOST_REQUIRE_MESSAGE(ReconcileProviderMaintenance(wallet, reconciled, error), error);
     CMutableTransaction additional;
@@ -5262,7 +5290,10 @@ BOOST_AUTO_TEST_CASE(carrier_refill_fences_only_after_exact_construction)
                     const auto before = GetMockableDatabase(reopened).m_records;
                     BOOST_CHECK(!paymaster_app::ResumeProviderMaintenanceTransactions(reopened, error));
                     BOOST_CHECK_EQUAL(error, "PAYMASTER_MAINTENANCE_RECOVERY_TRANSACTION_CONFLICT");
-                    BOOST_CHECK(GetMockableDatabase(reopened).m_records == before);
+                    // Conflict discovery may save its scan position; that
+                    // progress grants no authority. Nothing else may change.
+                    BOOST_CHECK(WithoutConflictScanProgress(GetMockableDatabase(reopened).m_records) ==
+                                WithoutConflictScanProgress(before));
                 }
                 saved.m_state = state;
             }
@@ -5525,7 +5556,10 @@ BOOST_AUTO_TEST_CASE(carrier_refill_preserves_multiple_outputs_and_send_history_
     BOOST_CHECK_EQUAL(history.category, "send");
     BOOST_CHECK_EQUAL(history.address, "multiple");
     BOOST_CHECK_EQUAL(history.comment, "Paymaster automatic carrier replenishment");
-    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0};
+    // A slot confirmed at genesis height 0 is never ready. The wallet must
+    // also have processed that height for the DD balance to count it.
+    wallet.SetLastBlockProcessed(1, Params().GenesisBlock().GetHash());
+    wallet.mapWallet.at(txid).m_state = TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0};
     dd_wallet->ProcessTransactionForDD(*transaction, txid);
     size_t recovered{0};
     BOOST_REQUIRE_MESSAGE(paymaster_app::ReconcileProviderMaintenance(wallet, recovered, error), error);

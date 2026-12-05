@@ -1604,6 +1604,29 @@ BOOST_FIXTURE_TEST_CASE(maintenance_history_never_recovers_an_ambiguous_match, W
 
 BOOST_FIXTURE_TEST_CASE(concurrent_replenishment_retains_one_current_budget_plan, WalletTestingSetup)
 {
+    // Automatic refill plans only for a wallet at the active tip with a
+    // ready transaction index.
+    BOOST_REQUIRE(!g_txindex);
+    struct IndexCleanup {
+        ~IndexCleanup()
+        {
+            if (g_txindex) g_txindex->Interrupt();
+            SyncWithValidationInterfaceQueue();
+            if (g_txindex) g_txindex->Stop();
+            g_txindex.reset();
+        }
+    } index_cleanup;
+    g_txindex = std::make_unique<TxIndex>(interfaces::MakeChain(m_node), 1 << 20, true);
+    BOOST_REQUIRE(g_txindex->Init());
+    BOOST_REQUIRE(g_txindex->StartBackgroundSync());
+    IndexWaitSynced(*g_txindex);
+    {
+        const auto tip = ResolvePaymasterActiveTip(*m_node.chain, m_node.chain->getTipLocator());
+        BOOST_REQUIRE(tip);
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.SetLastBlockProcessed(tip->height, tip->hash);
+    }
+    BOOST_REQUIRE(AutomaticProviderStateIsSynchronized(m_wallet));
     {
         LOCK(m_wallet.cs_wallet);
         m_wallet.SetBroadcastTransactions(true);

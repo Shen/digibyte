@@ -744,7 +744,9 @@ BOOST_AUTO_TEST_CASE(provider_commit_candidates_and_successor_work_stay_bounded_
     for (int i = 0; i < 3; ++i) {
         database->reads = {};
         BOOST_REQUIRE_MESSAGE(store.ReconcileProviderPoolSuccessors(recovered, error, true), error);
-        BOOST_CHECK_LE(database->reads.rows, PAYMASTER_BACKGROUND_SESSION_ROWS + 1);
+        // One bounded page of provider commits (recovery successors) and one
+        // of sessions, each with at most one look-ahead row.
+        BOOST_CHECK_LE(database->reads.rows, 2 * (PAYMASTER_BACKGROUND_SESSION_ROWS + 1));
         BOOST_CHECK_EQUAL(recovered, 0U);
         visited += database->reads.rows;
     }

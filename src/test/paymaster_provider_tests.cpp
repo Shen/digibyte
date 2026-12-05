@@ -1173,13 +1173,15 @@ BOOST_AUTO_TEST_CASE(provider_maintenance_withdrawal_sources_are_versioned_and_b
         replenishment_with_source, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_MAINTENANCE_SOURCE_INPUTS");
 
-    // Version 3 remains supported for withdrawals; version 4 adds setup authorization.
-    // Bind compatibility to explicit versions, not CURRENT_VERSION minus one.
-    for (const uint16_t version : {0, 1, 2, 3, 4, 5}) {
+    // Version 3 remains supported for withdrawals; version 4 adds setup
+    // authorization and version 5 settled input conflicts. Bind compatibility
+    // to explicit versions, not CURRENT_VERSION minus one.
+    static_assert(ProviderMaintenanceRecord::CURRENT_VERSION == 5);
+    for (const uint16_t version : {0, 1, 2, 3, 4, 5, 6}) {
         BOOST_TEST_CONTEXT("maintenance record version " << version) {
             ProviderMaintenanceLedger versioned{ledger};
             versioned.records.front().version = version;
-            const bool supported = version == 3 || version == 4;
+            const bool supported = version == 3 || version == 4 || version == 5;
             const uint256 original_hash{SerializedPaymasterHash(versioned)};
             BOOST_CHECK_EQUAL(ValidateProviderMaintenanceLedger(versioned, error), supported);
             BOOST_CHECK_EQUAL(error, supported ? "" : "PAYMASTER_INVALID_MAINTENANCE_RECORD");

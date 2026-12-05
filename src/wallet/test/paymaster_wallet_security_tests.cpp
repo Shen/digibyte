@@ -3462,8 +3462,34 @@ BOOST_AUTO_TEST_CASE(provider_unsigned_close_preserves_bindings_and_is_atomic)
     rejection.identity_signature.resize(64);
     BOOST_REQUIRE(environment.identity_key.SignSchnorr(GetPaymasterResultSignatureHash(rejection),
         rejection.identity_signature, nullptr, uint256{}));
+    // A rejection for another chain, or beside unreadable or future-version
+    // signature evidence, changes nothing.
+    const auto quoted = database.m_records;
+    BOOST_CHECK(!store.RejectUnavailableProviderSubmit(protected_quote.attempt.attempt_id, rejection,
+        uint256S("64"), closed, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_WRONG_PROTOCOL_OR_CHAIN");
+    BOOST_CHECK(database.m_records == quoted);
+    for (const auto* record_type : {&DBKeys::PAYMASTER_PROVIDER_COMMIT, &DBKeys::PAYMASTER_RESULT,
+                                    &DBKeys::PAYMASTER_USER_AUTH}) {
+        for (const bool future_version : {false, true}) {
+            const auto key = std::make_pair(*record_type, protected_quote.attempt.commit_key);
+            BOOST_REQUIRE(future_version ? database.MakeBatch()->Write(key, uint16_t{65535})
+                                         : database.MakeBatch()->Write(key, uint8_t{0}));
+            const auto unknown = database.m_records;
+            BOOST_CHECK(!store.RejectUnavailableProviderSubmit(protected_quote.attempt.attempt_id, rejection,
+                rejection.genesis_hash, closed, error));
+            BOOST_CHECK_EQUAL(error, "PAYMASTER_SUBMIT_AUTHORIZATION_DATABASE_READ");
+            BOOST_CHECK(database.m_records == unknown);
+            database.m_records = quoted;
+        }
+    }
     BOOST_REQUIRE_MESSAGE(store.RejectUnavailableProviderSubmit(protected_quote.attempt.attempt_id, rejection,
         rejection.genesis_hash, closed, error), error);
+    BOOST_CHECK(closed.state == AttemptState::REJECTED);
+    PaymasterResult persisted;
+    BOOST_REQUIRE(store.GetProviderResult(protected_quote.attempt.commit_key, persisted));
+    BOOST_CHECK(persisted.status == PaymasterResultStatus::REJECTED);
+    BOOST_CHECK_EQUAL(persisted.result_sequence, 1U);
     const auto rejected = database.m_records;
     BOOST_REQUIRE_MESSAGE(store.RejectUnavailableProviderSubmit(protected_quote.attempt.attempt_id, rejection,
         rejection.genesis_hash, closed, error), error);
@@ -7983,7 +8009,9 @@ BOOST_FIXTURE_TEST_CASE(retirement_below_approved_refill_targets_is_refused,
 
     // Without paid refill approval the guard does not apply.
     liquidity.paid_maintenance_approved = false;
-    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(wallet, liquidity, GetTime() + 1, error), error);
+    // A saved policy carries the time of the change that saves it.
+    liquidity.updated_at = GetTime() + 1;
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(wallet, liquidity, liquidity.updated_at, error), error);
     try {
         paymaster_app::RebalancePaymasterPool(context, wallet, below);
     } catch (const ApplicationError& failure) {
@@ -8470,15 +8498,16 @@ static void ExerciseFirstProviderRecoveryCommit(node::NodeContext& node,
     chain_setup->CreateAndProcessBlock({}, CScript() << OP_TRUE);
     update_tip();
     // Delay this wallet's reorg observation: its cache still reports depth240
-    // while canonical chain preflight sees239. Maintenance must retain it.
+    // while the active chain shows239. Maintenance must retain it. The
+    // observation measures depth on the active chain, so it stops before the
+    // lagging transaction index is consulted.
     CBlockIndex* stale_tip = WITH_LOCK(cs_main, return chainstate.m_chain.Tip());
     BlockValidationState stale_disconnect;
     BOOST_REQUIRE_MESSAGE(chainstate.InvalidateBlock(stale_disconnect, stale_tip), stale_disconnect.ToString());
     SyncWithValidationInterfaceQueue();
     IndexWaitSynced(*g_txindex);
     const auto before_index_wait = history_database.m_records;
-    BOOST_CHECK(!maintain());
-    BOOST_CHECK_EQUAL(error, "PAYMASTER_TXINDEX_NOT_READY");
+    BOOST_CHECK_MESSAGE(maintain(), error);
     BOOST_CHECK(history_database.m_records == before_index_wait);
     BOOST_CHECK_EQUAL(active_recoveries(), 1U);
     BOOST_CHECK(!admission());
@@ -10727,7 +10756,9 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
     BOOST_REQUIRE(manager.AcknowledgeDirectMessagesIfPresent({unrelated_id}));
     BOOST_REQUIRE_EQUAL(manager.DirectMessageCount(), 1U);
     const auto retried = invoke();
-    BOOST_CHECK(retried.broadcast.value_or(false));
+    // `broadcast` reports an actual relay; a final already mined is not
+    // relayed again.
+    BOOST_CHECK_EQUAL(retried.broadcast.value_or(false), !confirmed_before_result);
     BOOST_CHECK_EQUAL(manager.DirectMessageCount(), 0U);
     BOOST_REQUIRE(store.GetAlternativeRecovery(session.request_id, recovery));
     BOOST_CHECK(recovery.phase == AlternativeRecoveryPhase::FINAL_COMMITTED);
@@ -10816,7 +10847,7 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
         BOOST_CHECK(SerializePaymasterSecurityObject(retained_ledger) == spent_ledger);
     }
     const auto replay = invoke();
-    BOOST_CHECK(replay.broadcast.value_or(false));
+    BOOST_CHECK_EQUAL(replay.broadcast.value_or(false), !confirmed_before_result);
     BOOST_REQUIRE(WalletBatch{client.GetDatabase()}.ReadPaymasterClientFeeLedger(ledger));
     BOOST_CHECK(SerializePaymasterSecurityObject(ledger) == spent_ledger);
     if (confirmed_before_result) {
@@ -10834,7 +10865,7 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
         BOOST_REQUIRE(reopened_store.GetSessionByRequestId(session.request_id, reopened_session));
         const auto resumed = paymaster_app::ResolveAlternativePaymasterRecovery(context, reopened,
             reopened_store, reopened_session, original_attempt, {});
-        BOOST_CHECK(resumed.broadcast.value_or(false));
+        BOOST_CHECK(!resumed.broadcast.value_or(false)); // Already mined: no relay.
         BOOST_REQUIRE(resumed.session.session);
         BOOST_CHECK(resumed.session.session->session.state == SessionState::CANCELED_SAFE);
         BOOST_CHECK(resumed.session.session->session.final_txid.IsNull());
@@ -11526,6 +11557,9 @@ BOOST_FIXTURE_TEST_CASE(drain_restart_replays_admitted_capacity_without_new_admi
         restarted.SetLastBlockProcessed(*m_node.chain->getHeight(),
             m_node.chain->getBlockHash(*m_node.chain->getHeight()));
     }
+    // A loaded node wallet broadcasts by default; without it, readiness adds
+    // a second error that no admitted continuation may bypass.
+    restarted.SetBroadcastTransactions(true);
     const auto started = paymaster_app::StartPaymaster(context, restarted, false, paymaster_app::ExecutionMode::AUTOMATIC);
     BOOST_CHECK(started.drain_only);
     const auto capacity_bytes = SerializePaymasterSecurityObject(fixture.capacity_request);
