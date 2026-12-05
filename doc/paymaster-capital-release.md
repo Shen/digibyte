@@ -103,7 +103,11 @@ and confirmed unspent entries. It marks this wallet as restored and retires the
 identity in this wallet only. The file is never created or repaired. Continue
 providing only with a new provider wallet. A file equal to or ahead of the
 wallet refuses with `PAYMASTER_PROVIDER_CHECKPOINT_CURRENT` or `..._AHEAD`:
-that file belongs to a working or newer copy. This mode does not fence other
+that file belongs to a working or newer copy. Release from that copy instead.
+If only this older wallet remains, the mode stays refused: the newer copy may
+have signed commitments on the same reserves that this wallet does not know.
+Keep the wallet and the file unchanged for review; deleting or replacing the
+file to force a release is not supported. This mode does not fence other
 copies. Before using it, make sure no other copy of the wallet runs anywhere.
 
 See [operator guide](digidollar-paymaster-operator.md),

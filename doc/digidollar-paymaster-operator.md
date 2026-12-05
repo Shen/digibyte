@@ -400,6 +400,13 @@ Acknowledging a reminder does not create a backup. Restoration is guarded before
 autostart; independent checkpoints detect stale wallet copies. Only supported
 matching/quiescent states can be adopted after review. Do not operate cloned
 stores as independent instances of one identity.
+The checkpoint detects only an older copy. A copy of the whole data directory
+carries its own checkpoint, and a node cannot see a copy that runs elsewhere, so
+neither instance detects the other. Both can then sign conflicting quotes or
+capacity claims for one identity; a client wallet that sees both keeps them as
+durable evidence against that identity in its local reputation. Run each
+provider wallet in one place only. To move it, stop it persistently, move the
+whole data directory and start it only at the new location.
 An interrupted native reserve transaction can resume automatically from its exact
 saved signed journal during startup or maintenance reconciliation. This creates
 no replacement signature. An interrupted ordinary provider-state commit also
@@ -410,7 +417,13 @@ If the failure happened before the checkpoint advanced, maintenance discards the
 journal within about 30 seconds and ordinary sending works again without a
 reload. Otherwise Core refuses manual coin-lock and wallet-flag changes with
 "Paymaster checkpoint recovery is pending" until the wallet is reloaded; reload
-before changing other captured records as well. For such an advanced
+before changing other captured records as well. DigiDollar's own coin
+protection is not refused in this state: protecting new DD or collateral outputs
+and releasing spent ones still write lock records. If such a write touches a
+record the journal captured, replay fails and the wallet does not load; the
+wallet log shows "Paymaster checkpoint recovery refused:
+PAYMASTER_CHECKPOINT_JOURNAL_RECOVERY_FAILED". Reload the wallet promptly,
+before further DigiDollar activity in it. For such an advanced
 checkpoint, conflicting prior rows or a newly
 added restore guard prevent replay and wallet loading; they require review with
 the exact original wallet and checkpoint preserved.
@@ -424,8 +437,9 @@ The independent checkpoint is a file in the data directory's
 wallet. If that file is truly lost, unreadable or older than the wallet, capital
 can still be released once with `releasepaymastercapital` and
 `checkpoint_lost`. That permanently retires the identity in this wallet and
-never recreates the file; other copies are not fenced. See
-[releasing capital](paymaster-capital-release.md#restoration).
+never recreates the file; other copies are not fenced. A file equal to or newer
+than the wallet is not lost: it belongs to the current or a newer copy of the
+wallet. See [releasing capital](paymaster-capital-release.md#restoration).
 `walletbroadcast=0` suppresses local Paymaster submission as well as ordinary
 wallet submission. Observations and protected commitments remain readable.
 Startup can reaccept exact pending finals locally when broadcasting is enabled;
