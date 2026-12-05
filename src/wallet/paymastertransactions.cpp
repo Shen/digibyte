@@ -132,12 +132,7 @@ static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, co
         }
         result.attempt_id = attempt.attempt_id;
         result.attempt_state = attempt.state;
-        result.provider_id = attempt.provider_id;
         result.privacy_profile = attempt.privacy_profile;
-        result.offer_id = intent.offer_id;
-        result.policy_hash = intent.policy_hash;
-        result.funding_model = intent.funding_model;
-        result.payment_cents = intent.recipient_amount;
         result.to_address = std::move(recipient_address);
         result.expires_at = intent.expires_at;
         if (!attempt.template_commitment.IsNull()) result.template_commitment = attempt.template_commitment;
@@ -146,6 +141,13 @@ static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, co
         }
         const ClientAuthorizationManifest& manifest = attempt.client_manifest;
         if (!manifest.manifest_id.IsNull()) {
+            // Provider terms exist only once a manifest binds them; an
+            // unquoted attempt shows its identity and state, not a split.
+            result.provider_id = attempt.provider_id;
+            result.offer_id = intent.offer_id;
+            result.policy_hash = intent.policy_hash;
+            result.funding_model = intent.funding_model;
+            result.payment_cents = intent.recipient_amount;
             result.service_fee_cents = manifest.service_fee;
             result.user_total_cents = DDCents{manifest.recipient_amount.value +
                     manifest.service_fee.value};
