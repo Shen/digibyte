@@ -142,13 +142,15 @@ void RunPeriodicPaymasterMaintenance(WalletContext& context, int64_t now)
     // ambiguous reservation, or exceeding an approved fee limit.
     bool all_equivocation_scans_succeeded{true};
     for (const std::shared_ptr<CWallet>& wallet : GetWallets(context)) {
-        {
+        RunPaymasterBackgroundWork(context, *wallet, [&] {
             // A failed checkpointed commit whose external checkpoint never
             // advanced leaves an intent that fences ordinary coin selection.
             // Discard it here instead of waiting for the next wallet load.
+            // A database fault stays with this wallet; it must not stop the
+            // shared scheduler or the other wallets.
             LOCK(wallet->cs_wallet);
             DiscardUncommittedPaymasterCheckpointJournal(wallet->GetDatabase());
-        }
+        });
         const bool inbox_ok = RunPaymasterBackgroundWork(context, *wallet, [&] {
             std::string error;
             if (!DrainPaymasterEquivocationInbox(context, *wallet, error)) {
