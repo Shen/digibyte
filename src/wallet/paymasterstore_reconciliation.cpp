@@ -274,8 +274,11 @@ bool PaymasterStore::GetSessionObservation(
     error.clear();
     LOCK(m_wallet.cs_wallet);
     LOCK(cs_main);
-    observation.tip_hash = m_wallet.GetLastBlockHash();
-    observation.tip_height = m_wallet.GetLastBlockHeight();
+    // A wallet that has not processed a block yet has no tip to report.
+    if (m_wallet.HasLastBlockHeight()) {
+        observation.tip_hash = m_wallet.GetLastBlockHash();
+        observation.tip_height = m_wallet.GetLastBlockHeight();
+    }
     if (const auto* node = m_wallet.chain().context(); node && node->chainman) {
         if (const auto* tip = node->chainman->ActiveChain().Tip()) {
             observation.tip_hash = tip->GetBlockHash();
@@ -1721,7 +1724,7 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         if (!node || !node->chainman) return true;
         const CChain& active_chain = node->chainman->ActiveChain();
         const CBlockIndex* active_tip = active_chain.Tip();
-        if (!active_tip || m_wallet.GetLastBlockHeight() != active_tip->nHeight ||
+        if (!active_tip || !m_wallet.HasLastBlockHeight() || m_wallet.GetLastBlockHeight() != active_tip->nHeight ||
             m_wallet.GetLastBlockHash() != active_tip->GetBlockHash()) return true;
 
         ExactFinalArtifact payment_artifact;

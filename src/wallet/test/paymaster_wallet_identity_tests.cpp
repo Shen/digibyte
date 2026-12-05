@@ -5818,6 +5818,9 @@ BOOST_AUTO_TEST_CASE(maintenance_reconciliation_preserves_accounting_time)
     using namespace paymaster_rpc::internal;
     ScopedPaymasterMockTime clock{2000};
     LOCK(m_wallet.cs_wallet);
+    // A wallet that observes a confirmation at height 1 has processed that
+    // block. The node is still at genesis, so no conflict proof can settle.
+    m_wallet.SetLastBlockProcessed(1, uint256S("bf"));
     m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     m_wallet.SetupDescriptorScriptPubKeyMans();
     const auto destination = m_wallet.GetNewDestination(OutputType::BECH32M, "maintenance time test");
@@ -5942,6 +5945,9 @@ BOOST_AUTO_TEST_CASE(pool_setup_reconciles_conflict_reversal_atomically)
 {
     ScopedPaymasterMockTime clock{2000};
     LOCK(m_wallet.cs_wallet);
+    // A wallet that observes a confirmation at height 1 has processed that
+    // block. The node is still at genesis, so no conflict proof can settle.
+    m_wallet.SetLastBlockProcessed(1, uint256S("bf"));
     m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     m_wallet.SetupDescriptorScriptPubKeyMans();
     const auto destination = m_wallet.GetNewDestination(OutputType::BECH32M, "setup recovery test");

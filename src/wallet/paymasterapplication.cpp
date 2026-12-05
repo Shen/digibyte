@@ -325,6 +325,10 @@ bool CheckPaymasterClientReadiness(CWallet& wallet, WalletContext& context,
     int32_t tip_height;
     {
         LOCK(wallet.cs_wallet);
+        if (!wallet.HasLastBlockHeight()) {
+            error = "PAYMASTER_WALLET_NOT_SYNCED";
+            return false;
+        }
         tip_height = wallet.GetLastBlockHeight();
     }
     const int activation_height =
@@ -576,7 +580,13 @@ ProviderReadiness GetProviderReadiness(CWallet& wallet, WalletContext& context,
         result.have_liquidity_policy = present(records.ReadPaymasterLiquidityPolicyWithStatus(result.liquidity_policy), "ProviderLiquidityPolicy");
         result.have_maintenance_ledger = present(records.ReadPaymasterMaintenanceLedgerWithStatus(result.maintenance_ledger), "ProviderMaintenanceLedger");
         result.have_pool = present(records.ReadPaymasterProviderPoolWithStatus(result.pool_entries), "ProviderPoolEntry");
-        tip_height = wallet.GetLastBlockHeight();
+        // Without a processed block no slot can count as confirmed.
+        if (wallet.HasLastBlockHeight()) {
+            tip_height = wallet.GetLastBlockHeight();
+        } else {
+            tip_height = -1;
+            result.errors.push_back("PAYMASTER_WALLET_NOT_SYNCED");
+        }
     }
     std::string refresh_error;
     if (!RefreshPoolConfirmationHeights(wallet, result.pool_entries, refresh_error, reconcile)) {

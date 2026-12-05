@@ -548,7 +548,8 @@ RPCHelpMan getpaymasterpoolinfo()
             int32_t tip_height;
             {
                 LOCK(wallet->cs_wallet);
-                tip_height = wallet->GetLastBlockHeight();
+                // Unknown height: readiness then reports no confirmed slot.
+                tip_height = wallet->HasLastBlockHeight() ? wallet->GetLastBlockHeight() : -1;
             }
             DigiDollar::Paymaster::ProviderPoolReadiness readiness;
             if (prepared && have_policy) {

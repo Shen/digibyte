@@ -1280,7 +1280,7 @@ std::optional<PaymasterInputConflictProof> VerifyPaymasterInputConflict(
     const auto& chain = node->chainman->ActiveChain();
     const auto* index = node->chainman->m_blockman.LookupBlockIndex(inclusion.block_hash);
     if (!index || inclusion.transactions != index->nTx || !chain.Contains(index) || !chain.Tip() ||
-        wallet.GetLastBlockHash() != chain.Tip()->GetBlockHash() ||
+        !wallet.HasLastBlockHeight() || wallet.GetLastBlockHash() != chain.Tip()->GetBlockHash() ||
         chain.Height() - index->nHeight + 1 < DEFAULT_REORG_SAFETY_DEPTH) {
         error = "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED";
         return std::nullopt;
@@ -1306,7 +1306,8 @@ bool PaymasterInputConflictProof::Recheck(CWallet& wallet, std::string& error) c
     LOCK(cs_main);
     const auto* index = node && node->chainman ? node->chainman->m_blockman.LookupBlockIndex(m_block) : nullptr;
     if (!node || !node->chainman || !node->chainman->ActiveChain().Tip() ||
-        node->chainman->ActiveChain().Tip()->GetBlockHash() != m_tip || wallet.GetLastBlockHash() != m_tip ||
+        node->chainman->ActiveChain().Tip()->GetBlockHash() != m_tip ||
+        !wallet.HasLastBlockHeight() || wallet.GetLastBlockHash() != m_tip ||
         !index || index->nTx != m_transactions || !node->chainman->ActiveChain().Contains(index) ||
         node->chainman->ActiveChain().Height() - index->nHeight + 1 < DEFAULT_REORG_SAFETY_DEPTH) {
         error = "PAYMASTER_CONFLICT_CHAIN_CHANGED";
@@ -1363,7 +1364,9 @@ std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
     {
         LOCK(cs_main);
         const auto* tip = node->chainman->ActiveChain().Tip();
-        if (!tip || wallet.GetLastBlockHeight() != tip->nHeight || wallet.GetLastBlockHash() != tip->GetBlockHash()) {
+        // A wallet without a processed block cannot prove it observed this tip.
+        if (!tip || !wallet.HasLastBlockHeight() || wallet.GetLastBlockHeight() != tip->nHeight ||
+            wallet.GetLastBlockHash() != tip->GetBlockHash()) {
             error = "PAYMASTER_CONFLICT_CHAIN_CHANGED";
             return std::nullopt;
         }

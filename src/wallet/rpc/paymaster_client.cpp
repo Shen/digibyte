@@ -186,9 +186,13 @@ RPCHelpMan getpaymasterclientinfo()
                 LOCK(wallet->cs_wallet);
                 if (wallet->IsLocked()) errors.push_back("PAYMASTER_WALLET_LOCKED");
                 if (wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) errors.push_back("PAYMASTER_PRIVATE_KEYS_REQUIRED");
-                if (!chain_height || wallet->GetLastBlockHeight() != *chain_height) errors.push_back("PAYMASTER_WALLET_NOT_SYNCED");
-                if (wallet->GetLastBlockHeight() + 1 < Params().GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_DIGIDOLLAR)) errors.push_back("PAYMASTER_DIGIDOLLAR_NOT_ACTIVE");
-                if (!index.synced || index.best_block_hash != wallet->GetLastBlockHash()) errors.push_back("PAYMASTER_REQUIRES_READY_TXINDEX");
+                if (!wallet->HasLastBlockHeight()) {
+                    errors.push_back("PAYMASTER_WALLET_NOT_SYNCED");
+                } else {
+                    if (!chain_height || wallet->GetLastBlockHeight() != *chain_height) errors.push_back("PAYMASTER_WALLET_NOT_SYNCED");
+                    if (wallet->GetLastBlockHeight() + 1 < Params().GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_DIGIDOLLAR)) errors.push_back("PAYMASTER_DIGIDOLLAR_NOT_ACTIVE");
+                    if (!index.synced || index.best_block_hash != wallet->GetLastBlockHash()) errors.push_back("PAYMASTER_REQUIRES_READY_TXINDEX");
+                }
                 ClientSafetyPolicy policy;
                 std::string error;
                 if (!GetPaymasterClientSafetyPolicy(*wallet, policy)) errors.push_back("PAYMASTER_CLIENT_SAFETY_POLICY_REQUIRED");
