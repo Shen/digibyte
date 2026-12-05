@@ -877,7 +877,10 @@ active-chain block, is the same payment when `IsSamePaymasterFinalTemplate`
 holds: equal txid and identical serialization without witness. A re-signed
 provider or client input therefore counts as present or confirmed, never as a
 conflict; the wallet keeps the exact bytes as local authority and broadcast
-reannounces the pooled copy. Only a wallet row or caller-supplied copy whose
+reannounces the pooled copy. The capacity validator applies the same rule
+(`DigiDollar::Paymaster::IsSameSignedFinalTemplate`) to a pool spender of a
+capacity input, so a pooled variant of the known final is not a foreign
+conflict there either. Only a wallet row or caller-supplied copy whose
 witness matches neither the exact bytes nor that node-validated copy permits the
 marker. A wallet row holding an earlier variant that no pool or active-chain
 block holds any more is still treated as such a conflict. This is deliberate:

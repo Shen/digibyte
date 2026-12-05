@@ -44,6 +44,12 @@ private:
     uint256 m_tip;
 };
 
+/** Whether `observed` carries the same signed template as `expected`: equal
+ * txid and identical serialization without witness data. Such a copy spends
+ * the same inputs to the same outputs. It may stand in for the exact final
+ * only when the node itself validated it, in a pool or an active-chain block. */
+bool IsSameSignedFinalTemplate(const CTransaction& observed, const CTransaction& expected);
+
 uint256 GetAdmissionControlHash(const PaymasterId& provider_id,
                                 uint64_t sequence,
                                 const uint256& reference_block,

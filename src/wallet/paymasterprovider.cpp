@@ -727,16 +727,8 @@ bool paymaster_app::ProviderTxIndexIsReady(CWallet& wallet, bool wait_for_sync)
 
 bool IsSamePaymasterFinalTemplate(const CTransaction& observed, const CTransaction& expected)
 {
-    if (observed.GetHash() != expected.GetHash()) return false;
-    // The txid commits to this serialization. Compare the bytes anyway so the
-    // rule never rests on hash equality alone.
-    const auto stripped = [](const CTransaction& transaction) {
-        CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS};
-        stream << transaction;
-        const auto bytes = MakeUCharSpan(stream);
-        return std::vector<unsigned char>{bytes.begin(), bytes.end()};
-    };
-    return stripped(observed) == stripped(expected);
+    // One rule for the wallet and the capacity validator.
+    return DigiDollar::Paymaster::IsSameSignedFinalTemplate(observed, expected);
 }
 
 bool PreflightExactPaymasterFinalTransaction(

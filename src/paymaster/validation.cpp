@@ -62,14 +62,16 @@ bool WithCapacityChainstate(const ChainstateManager& chainman,
                                return input.prevout == outpoint;
                            });
     };
+    // The node may pool a witness variant of the known final that it validated
+    // itself. It spends the same inputs to the same outputs, so it is the same
+    // payment and not a foreign conflict.
     const auto foreign_mempool_conflict = [&](const COutPoint& outpoint) {
         if (mempool == nullptr) return false;
         LOCK(mempool->cs);
         const CTransaction* conflict = mempool->GetConflictTx(outpoint);
         return conflict &&
                (!exact_spender_is_known || !exact_known_spender ||
-                conflict->GetWitnessHash() !=
-                    exact_known_spender->GetWitnessHash());
+                !IsSameSignedFinalTemplate(*conflict, *exact_known_spender));
     };
     CapacityChainstateCallbacks callbacks;
     callbacks.validate_reference_block = [&](const uint256& block_hash,
@@ -256,6 +258,20 @@ bool ExactFinalTransactionProof::Matches(const CTransaction& transaction,
         return false;
     }
     return true;
+}
+
+bool IsSameSignedFinalTemplate(const CTransaction& observed, const CTransaction& expected)
+{
+    if (observed.GetHash() != expected.GetHash()) return false;
+    // The txid commits to this serialization. Compare the bytes anyway so the
+    // rule never rests on hash equality alone.
+    const auto stripped = [](const CTransaction& transaction) {
+        CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS};
+        stream << transaction;
+        const auto bytes = MakeUCharSpan(stream);
+        return std::vector<unsigned char>{bytes.begin(), bytes.end()};
+    };
+    return stripped(observed) == stripped(expected);
 }
 
 uint256 GetAdmissionControlHash(const PaymasterId& provider_id,

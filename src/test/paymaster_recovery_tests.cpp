@@ -1240,9 +1240,28 @@ BOOST_AUTO_TEST_CASE(known_final_reconstructs_spent_prevouts_without_new_spendin
                 NOW, NOW + 100, known, error));
             BOOST_CHECK_EQUAL(error, "PAYMASTER_EXACT_FINAL_PROOF_MISMATCH");
             wallet::ExactFinalTransactionPreflight foreign_preflight;
-            (void)wallet::PreflightExactPaymasterFinalTransaction(wallet, MakeTransactionRef(changed),
-                wallet::ExactFinalTxIndexMode::NONBLOCKING, foreign_preflight, error);
-            BOOST_CHECK(!foreign_preflight.final_proof);
+            const bool present = wallet::PreflightExactPaymasterFinalTransaction(wallet,
+                MakeTransactionRef(changed), wallet::ExactFinalTxIndexMode::NONBLOCKING,
+                foreign_preflight, error);
+            if (mutation != 0) {
+                BOOST_CHECK(!foreign_preflight.final_proof);
+                continue;
+            }
+            // A witness variant of the pooled template is the same payment:
+            // presence names the node's own copy and the proof binds only these
+            // foreign bytes. Such a proof is presence evidence, never spending
+            // authority, so the foreign witness must still be refused.
+            BOOST_REQUIRE(present);
+            BOOST_REQUIRE(foreign_preflight.final_proof);
+            BOOST_CHECK(foreign_preflight.presence == wallet::ExactFinalTransactionPresence::MEMPOOL);
+            BOOST_CHECK(foreign_preflight.consensus_wtxid == exact_final.GetWitnessHash());
+            BOOST_CHECK(!foreign_preflight.final_proof->Matches(exact_final, *m_node.chainman, error));
+            BOOST_CHECK_EQUAL(error, "PAYMASTER_EXACT_FINAL_PROOF_MISMATCH");
+            error.clear();
+            BOOST_CHECK(!ValidateAuthorizedFinalAlternativeRecoveryAgainstChainstate(
+                changed, foreign.GetWitnessHash(), rebuilt, parameters, Params(), *m_node.chainman,
+                NOW, NOW + 100, &*foreign_preflight.final_proof, error));
+            BOOST_CHECK(!error.empty());
         }
         {
             LOCK(cs_main);
