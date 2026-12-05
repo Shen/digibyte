@@ -13,7 +13,6 @@
 #include <paymaster/provider.h>
 #include <paymaster/reputation.h>
 #include <paymaster/reservation.h>
-#include <scheduler.h>
 #include <script/standard.h>
 #include <streams.h>
 #include <test/util/logging.h>
@@ -27,7 +26,6 @@
 #include <boost/test/unit_test.hpp>
 
 #include <limits>
-#include <thread>
 #include <utility>
 
 namespace wallet {
@@ -35,21 +33,6 @@ namespace wallet {
 BOOST_AUTO_TEST_SUITE(paymaster_wallet_load_tests)
 
 namespace {
-class ScopedWalletLoadMockTime
-{
-public:
-    explicit ScopedWalletLoadMockTime(int64_t now)
-        : m_previous{GetMockTime()}
-    {
-        SetMockTime(now);
-    }
-
-    ~ScopedWalletLoadMockTime() { SetMockTime(m_previous); }
-
-private:
-    const std::chrono::seconds m_previous;
-};
-
 template <typename T>
 std::vector<unsigned char> SerializeWalletLoadPaymasterObject(const T& object)
 {
@@ -89,110 +72,6 @@ MakeWalletLoadEquivocationEvidence(
     return evidence;
 }
 } // namespace
-
-BOOST_FIXTURE_TEST_CASE(periodic_paymaster_maintenance_expires_unsigned_quotes_atomically,
-                        TestingSetup)
-{
-    using namespace DigiDollar::Paymaster;
-
-    constexpr int64_t expires_at{100};
-    constexpr int64_t maintenance_time{101};
-    const std::string request_id{"550e8400-e29b-41d4-a716-446655449900"};
-    const uint256 session_id{uint256S("11")};
-    const uint256 attempt_id{uint256S("12")};
-    const uint256 commit_key{uint256S("13")};
-
-    auto wallet = std::make_shared<CWallet>(
-        m_node.chain.get(), "paymaster-maintenance",
-        CreateMockableWalletDatabase());
-
-    PaymentSession session;
-    session.request_id = request_id;
-    session.session_id = session_id;
-    session.canonical_request_hash = uint256S("14");
-    session.state = SessionState::INPUTS_RESERVED;
-    session.attempt_ids = {attempt_id};
-    session.created_at = 90;
-    session.updated_at = 90;
-    session.provider_side = true;
-
-    ProviderAttempt attempt;
-    attempt.session_id = session_id;
-    attempt.attempt_id = attempt_id;
-    attempt.provider_id = uint256S("15");
-    attempt.state = AttemptState::QUOTED;
-    attempt.commit_key = commit_key;
-    attempt.quote_expires_at = expires_at;
-    attempt.created_at = 90;
-    attempt.updated_at = 90;
-
-    CKey pool_key;
-    pool_key.MakeNewKey(true);
-    TaprootBuilder builder;
-    builder.Finalize(XOnlyPubKey{pool_key.GetPubKey()});
-    ProviderPoolEntry pool_entry;
-    pool_entry.outpoint = COutPoint{uint256S("16"), 0};
-    pool_entry.purpose = PoolPurpose::OPERATIONAL;
-    pool_entry.asset = PoolAsset::DGB;
-    pool_entry.state = PoolEntryState::RESERVED;
-    pool_entry.script_pub_key = GetScriptForDestination(builder.GetOutput());
-    pool_entry.dgb_value = DGBSatoshis{1};
-    pool_entry.reservation_id = commit_key;
-    pool_entry.updated_at = 90;
-
-    {
-        WalletBatch batch{wallet->GetDatabase()};
-        BOOST_REQUIRE(batch.TxnBegin());
-        BOOST_REQUIRE(batch.WritePaymasterSession(session));
-        BOOST_REQUIRE(batch.WritePaymasterSessionId(session_id, request_id));
-        BOOST_REQUIRE(batch.WritePaymasterAttempt(attempt));
-        BOOST_REQUIRE(batch.WritePaymasterProviderPool({pool_entry}));
-        BOOST_REQUIRE(batch.TxnCommit());
-    }
-
-    WalletContext context;
-    context.args = &m_args;
-    context.chain = m_node.chain.get();
-    BOOST_REQUIRE(AddWallet(context, wallet));
-    ScopedWalletLoadMockTime mock_time{maintenance_time};
-
-    auto& database = GetMockableDatabase(*wallet);
-    const MockableData before_failure{database.m_records};
-    database.FailWriteAt(0);
-    RunPeriodicPaymasterMaintenance(context, maintenance_time);
-    database.ClearFailureInjection();
-    BOOST_CHECK(database.m_records == before_failure);
-
-    CScheduler scheduler;
-    SchedulePeriodicPaymasterMaintenance(context, scheduler);
-    std::thread scheduler_thread{[&scheduler] { scheduler.serviceQueue(); }};
-    scheduler.MockForward(std::chrono::hours{1});
-    scheduler.scheduleFromNow([&scheduler] { scheduler.stop(); },
-                              std::chrono::milliseconds{1});
-    scheduler_thread.join();
-
-    PaymentSession expired_session;
-    ProviderAttempt expired_attempt;
-    std::vector<ProviderPoolEntry> released_pool;
-    {
-        WalletBatch batch{wallet->GetDatabase()};
-        BOOST_REQUIRE(batch.ReadPaymasterSession(request_id, expired_session));
-        BOOST_REQUIRE(batch.ReadPaymasterAttempt(attempt_id, expired_attempt));
-        BOOST_REQUIRE(batch.ReadPaymasterProviderPool(released_pool));
-    }
-    BOOST_CHECK(expired_session.state == SessionState::FAILED);
-    BOOST_CHECK(expired_attempt.state == AttemptState::QUOTE_EXPIRED);
-    BOOST_REQUIRE_EQUAL(released_pool.size(), 1U);
-    BOOST_CHECK(released_pool.front().state == PoolEntryState::AVAILABLE);
-    BOOST_CHECK(released_pool.front().reservation_id.IsNull());
-    BOOST_CHECK_EQUAL(released_pool.front().updated_at, maintenance_time);
-
-    const MockableData before_retry{database.m_records};
-    RunPeriodicPaymasterMaintenance(context, maintenance_time + 1);
-    BOOST_CHECK(database.m_records == before_retry);
-
-    BOOST_REQUIRE(RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt));
-}
 
 BOOST_FIXTURE_TEST_CASE(periodic_paymaster_maintenance_persists_prebaseline_capacity_equivocation,
                         TestingSetup)

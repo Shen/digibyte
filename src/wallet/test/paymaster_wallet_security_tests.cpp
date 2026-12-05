@@ -29,6 +29,7 @@
 #include <paymaster/psbt.h>
 #include <paymaster/validation.h>
 #include <paymaster/wire.h>
+#include <scheduler.h>
 #include <script/descriptor.h>
 #include <script/interpreter.h>
 #include <script/signingprovider.h>
@@ -3647,6 +3648,78 @@ BOOST_AUTO_TEST_CASE(provider_user_only_deadlines_close_and_prune)
         BOOST_REQUIRE(ReadProviderSecurityState(restarted, ledger, pool));
         BOOST_CHECK(pool.front().state == PoolEntryState::AVAILABLE);
     }
+}
+
+BOOST_AUTO_TEST_CASE(periodic_paymaster_maintenance_expires_unsigned_quotes_atomically)
+{
+    // The scheduled maintenance task is the wallet's expiry clock: it closes an
+    // unsigned provider quote without any RPC, and a failed write changes
+    // nothing. A complete provider quote is needed, because expiry validates the
+    // attempt against its identity and signed artifacts.
+    constexpr int64_t now{1000};
+    constexpr auto request_id = "550e8400-e29b-41d4-a716-446655449900";
+    auto environment = MakeProviderEnvironment(now, /*maximum_reserved=*/2000);
+    environment.settings.operation_mode = ProviderOperationMode::MANUAL;
+    ProviderQuoteFixture fixture;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, request_id,
+        uint256S("9900"), now, fixture, error, nullptr, {}, DGBSatoshis{500},
+        5500, Params().GenesisBlock().GetHash()), error);
+    auto wallet = std::make_shared<wallet::CWallet>(m_node.chain.get(),
+        "paymaster-maintenance", CreateMockableWalletDatabase());
+    BOOST_REQUIRE(PersistProviderQuoteEnvironment(*wallet, environment, {fixture.pool_entry}));
+    PaymasterStore store{*wallet};
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderQuote(fixture.attempt,
+        fixture.request.intent.genesis_hash, now, error), error);
+    ProviderAttempt quoted;
+    BOOST_REQUIRE(store.GetAttempt(fixture.attempt.attempt_id, quoted));
+    BOOST_REQUIRE(quoted.state == AttemptState::QUOTED);
+    // The pool entry stays bound to the quote until its capacity proof expires;
+    // this quote and its proof expire together.
+    BOOST_REQUIRE_EQUAL(fixture.capacity_proof.expires_at, quoted.quote_expires_at);
+    const int64_t maintenance_time{quoted.quote_expires_at + 1};
+
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    BOOST_REQUIRE(AddWallet(context, wallet));
+    SetMockTime(maintenance_time);
+
+    auto& database = GetMockableDatabase(*wallet);
+    const MockableData before_failure{database.m_records};
+    database.FailWriteAt(0);
+    RunPeriodicPaymasterMaintenance(context, maintenance_time);
+    database.ClearFailureInjection();
+    BOOST_CHECK(database.m_records == before_failure);
+
+    CScheduler scheduler;
+    SchedulePeriodicPaymasterMaintenance(context, scheduler);
+    std::thread scheduler_thread{[&scheduler] { scheduler.serviceQueue(); }};
+    scheduler.MockForward(std::chrono::hours{1});
+    scheduler.scheduleFromNow([&scheduler] { scheduler.stop(); },
+                              std::chrono::milliseconds{1});
+    scheduler_thread.join();
+
+    PaymentSession expired_session;
+    ProviderAttempt expired_attempt;
+    BOOST_REQUIRE(store.GetSessionByRequestId(request_id, expired_session));
+    BOOST_REQUIRE(store.GetAttempt(quoted.attempt_id, expired_attempt));
+    BOOST_CHECK(expired_session.state == SessionState::FAILED);
+    BOOST_CHECK(expired_attempt.state == AttemptState::QUOTE_EXPIRED);
+    ProviderBudgetLedger ledger;
+    std::vector<ProviderPoolEntry> pool;
+    BOOST_REQUIRE(ReadProviderSecurityState(*wallet, ledger, pool));
+    BOOST_REQUIRE_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(pool.front().state == PoolEntryState::AVAILABLE);
+    BOOST_CHECK(pool.front().reservation_id.IsNull());
+    BOOST_CHECK_EQUAL(pool.front().updated_at, maintenance_time);
+
+    const MockableData before_retry{database.m_records};
+    RunPeriodicPaymasterMaintenance(context, maintenance_time + 1);
+    BOOST_CHECK(database.m_records == before_retry);
+
+    BOOST_REQUIRE(RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt));
+    SetMockTime(0);
 }
 
 BOOST_AUTO_TEST_CASE(expired_unsigned_provider_history_is_compacted_atomically)
