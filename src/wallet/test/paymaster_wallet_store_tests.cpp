@@ -1444,14 +1444,15 @@ BOOST_AUTO_TEST_CASE(restored_client_sessions_no_longer_prove_unsigned_closure)
     const PaymentSession provider = make_session(201, true, SessionState::CREATED, 100, 100);
     BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSession(provider));
 
-    // Provider sessions alone need no client marker.
+    // Provider sessions alone raise no client warning, but the restore is
+    // still recorded: the backup can predate a later client session.
     bool marked{true};
     int64_t restored_at{-1};
     std::string error;
     BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(db, 150, marked, error), error);
     BOOST_CHECK(!marked);
     BOOST_REQUIRE(ReadPaymasterClientRestoredAt(db, restored_at, error));
-    BOOST_CHECK_EQUAL(restored_at, 0);
+    BOOST_CHECK_EQUAL(restored_at, 150);
 
     // One session closed in the backup, one still open at the restore.
     const PaymentSession closed_before = make_session(202, false, SessionState::FAILED, 100, 120);
@@ -1470,6 +1471,14 @@ BOOST_AUTO_TEST_CASE(restored_client_sessions_no_longer_prove_unsigned_closure)
     PaymasterStore store{wallet};
     using wallet::paymaster_app::ClientSessionView;
     using wallet::paymaster_app::LoadClientSessionView;
+
+    // A request missing from a restored wallet may have existed after the backup.
+    BOOST_CHECK(!wallet::paymaster_app::ClientSessionAbsenceProvable(store));
+    BOOST_CHECK_EXCEPTION(wallet::paymaster_app::ThrowClientSessionNotFound(store), ApplicationError,
+        [](const ApplicationError& e) {
+            return e.code == "PAYMASTER_SESSION_NOT_FOUND" &&
+                   e.disposition == ErrorDisposition::RECONCILE && !e.session_absent;
+        });
 
     // A session closed in the backup could not be signed afterwards.
     ClientSessionView closed_view;
@@ -1512,6 +1521,30 @@ BOOST_AUTO_TEST_CASE(restored_client_sessions_no_longer_prove_unsigned_closure)
     BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_RESTORE_MARKER_INVALID");
     BOOST_CHECK(!MarkPaymasterClientRestored(db, 170, marked, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_RESTORE_MARKER_INVALID");
+    // An unreadable marker proves nothing either.
+    BOOST_CHECK(!wallet::paymaster_app::ClientSessionAbsenceProvable(store));
+}
+
+BOOST_AUTO_TEST_CASE(session_absence_is_provable_only_without_a_restore)
+{
+    SyncWithValidationInterfaceQueue();
+    auto owned = std::make_unique<SessionIndexDatabase>();
+    auto& db = *owned;
+    wallet::CWallet wallet{m_node.chain.get(), "absence-client", std::move(owned)};
+    LOCK(wallet.cs_wallet);
+    PaymasterStore store{wallet};
+    const auto absent = [&](bool expected) {
+        BOOST_CHECK_EQUAL(wallet::paymaster_app::ClientSessionAbsenceProvable(store), expected);
+        BOOST_CHECK_EXCEPTION(wallet::paymaster_app::ThrowClientSessionNotFound(store), ApplicationError,
+            [&](const ApplicationError& e) { return e.session_absent == expected; });
+    };
+    absent(true);
+    // A backup without any client session still predates later requests.
+    bool marked{true};
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(db, 150, marked, error), error);
+    BOOST_CHECK(!marked);
+    absent(false);
 }
 
 BOOST_AUTO_TEST_CASE(provider_capacity_pages_bound_scanned_rows_and_bytes)

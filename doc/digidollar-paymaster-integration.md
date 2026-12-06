@@ -347,7 +347,9 @@ Wallet application failures preserve the numeric RPC code and diagnostic
 Unknown/legacy errors default to reconciliation. Never match fragments of the
 human-readable message to release a request, authorize signing or retry a
 mutation. `data.session_absent=true` is explicit backend evidence of absence;
-it does not override an already observed persistent session. A caller must
+it does not override an already observed persistent session. A wallet loaded
+through `restorewallet` never sets it, because the backup can predate a later
+request; a wallet file copied back by hand cannot be detected. A caller must
 retain an ambiguous request ID until a current authoritative read resolves it.
 Some legacy adapters still return only `code` and `message`; the same conservative
 fallback applies.

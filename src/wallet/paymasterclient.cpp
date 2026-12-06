@@ -1943,7 +1943,8 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
             }), candidates.end());
         if (candidates.empty()) {
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SELECTED_OFFER_UNAVAILABLE",
-                have_persisted_session ? ErrorDisposition::RECONCILE : ErrorDisposition::RETRY_BEFORE_EXECUTION, !have_persisted_session);
+                have_persisted_session ? ErrorDisposition::RECONCILE : ErrorDisposition::RETRY_BEFORE_EXECUTION,
+                !have_persisted_session && paymaster_app::ClientSessionAbsenceProvable(store));
         }
     }
     if (persisted_selection) {
@@ -1999,7 +2000,8 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
             }
         }
         throw ApplicationError(ErrorKind::WALLET, selection_error,
-            have_persisted_session ? ErrorDisposition::RECONCILE : ErrorDisposition::RETRY_BEFORE_EXECUTION, !have_persisted_session);
+            have_persisted_session ? ErrorDisposition::RECONCILE : ErrorDisposition::RETRY_BEFORE_EXECUTION,
+                !have_persisted_session && paymaster_app::ClientSessionAbsenceProvable(store));
     }
 }
 

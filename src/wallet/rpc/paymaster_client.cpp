@@ -39,6 +39,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/digidollarwallet.h>
+#include <wallet/paymasterclientview.h>
 #include <wallet/paymasteridentity.h>
 #include <wallet/paymasterprovider.h>
 #include <wallet/paymasterpsbt.h>
@@ -253,8 +254,7 @@ RPCHelpMan getdigidollarsendsession()
             PaymasterStore store{*wallet};
             DigiDollar::Paymaster::PaymentSession session;
             if (!FindSession(request.params[0].get_obj(), store, session)) {
-                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND",
-                    "PAYMASTER_SESSION_NOT_FOUND: Paymaster session not found", ErrorDisposition::RECONCILE, true);
+                paymaster_app::ThrowClientSessionNotFound(store);
             }
             UniValue result = SessionToJSON(session, &store);
             result.pushKV("observed_at", GetTime());

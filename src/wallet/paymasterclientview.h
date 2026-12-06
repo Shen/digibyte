@@ -16,6 +16,13 @@ using ClientSessionLookup = std::variant<std::string, uint256>;
 /** False means confirmed absence; unreadable/unsupported records throw. */
 bool FindClientSession(const ClientSessionLookup& lookup, PaymasterStore& store,
                        DigiDollar::Paymaster::PaymentSession& session);
+/** True only when no restore marker exists: a restored backup can omit a
+ * session the original wallet created later. An unreadable marker proves
+ * nothing. */
+bool ClientSessionAbsenceProvable(const PaymasterStore& store);
+/** PAYMASTER_SESSION_NOT_FOUND after a confirmed lookup miss; session_absent
+ * follows ClientSessionAbsenceProvable. */
+[[noreturn]] void ThrowClientSessionNotFound(const PaymasterStore& store);
 /** Current derived capabilities, never authority to skip a fresh execution
  * check. An unreadable artifact fails the whole view instead of enabling an
  * unsigned cancellation or retry. */

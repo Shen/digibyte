@@ -1034,10 +1034,7 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
             "action must be refresh, retry_same, fallback, abandon_unsigned, or cancel_to_self");
     PaymasterStore store{*wallet};
     DigiDollar::Paymaster::PaymentSession session;
-    if (!FindClientSession(lookup, store, session)) {
-        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND",
-            "PAYMASTER_SESSION_NOT_FOUND: Paymaster session not found", ErrorDisposition::RECONCILE, true);
-    }
+    if (!FindClientSession(lookup, store, session)) ThrowClientSessionNotFound(store);
     if (action == "refresh") {
         ReceiveAvailableClientResults(context, *wallet, session, GetTime());
         wallet->BlockUntilSyncedToCurrentChain();
@@ -1057,11 +1054,7 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
         // observation. The same authoritative action set exposed to
         // Qt is also the fail-closed gate for direct CLI mutations.
         LOCK(wallet->cs_wallet);
-        if (!FindClientSession(lookup, store,
-                         session)) {
-            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND",
-                "PAYMASTER_SESSION_NOT_FOUND: Paymaster session not found", ErrorDisposition::RECONCILE, true);
-        }
+        if (!FindClientSession(lookup, store, session)) ThrowClientSessionNotFound(store);
         if (action == "refresh") {
             // Complete local chain evidence outside the wallet lock below.
         } else {

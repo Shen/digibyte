@@ -71,6 +71,20 @@ bool FindClientSession(const ClientSessionLookup& lookup, PaymasterStore& store,
         ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_SESSION_READ_FAILED");
 }
 
+bool ClientSessionAbsenceProvable(const PaymasterStore& store)
+{
+    int64_t restored_at{0};
+    std::string error;
+    return store.GetClientRestoredAt(restored_at, error) && restored_at == 0;
+}
+
+void ThrowClientSessionNotFound(const PaymasterStore& store)
+{
+    throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND",
+        "PAYMASTER_SESSION_NOT_FOUND: Paymaster session not found", ErrorDisposition::RECONCILE,
+        ClientSessionAbsenceProvable(store));
+}
+
 std::optional<ClientPaymentOrder> LoadClientPaymentOrder(
     const PaymasterStore& store, const PaymentSession& session, std::string& error)
 {

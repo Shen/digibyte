@@ -143,7 +143,10 @@ bool MarkPaymasterClientRestored(WalletDatabase& database, int64_t now, bool& ma
     }
     int64_t previous{0};
     if (!ReadPaymasterClientRestoredAt(database, previous, error)) return false;
-    if (!MayHavePaymasterClientSession(database)) return true;
+    // Always mark: a backup without client sessions can still predate a
+    // session the original wallet created later, so a missing request no
+    // longer proves that it never existed.
+    const bool had_client_session{MayHavePaymasterClientSession(database)};
     // Keep the latest restore: a later restore may use an older backup.
     const ClientRestoreMarker marker{ClientRestoreMarker::CURRENT_VERSION, std::max(previous, now)};
     auto batch = database.MakeBatch();
@@ -156,7 +159,7 @@ bool MarkPaymasterClientRestored(WalletDatabase& database, int64_t now, bool& ma
         error = "PAYMASTER_CLIENT_RESTORE_DATABASE_WRITE";
         return false;
     }
-    marked = true;
+    marked = had_client_session;
     return true;
 }
 

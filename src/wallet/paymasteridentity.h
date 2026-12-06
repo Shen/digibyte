@@ -29,8 +29,10 @@ bool MarkPaymasterProviderRestored(WalletDatabase& database, bool& guarded, std:
 /** Called on the copied database next to MarkPaymasterProviderRestored. A
  * backup can predate a signature the user gave later, so local records can no
  * longer prove that a client session open before this restore stayed
- * unsigned. Writes the restore time (keeping the latest) only when a client
- * session, or an unreadable session page, exists; it blocks no action. */
+ * unsigned, nor that a request missing from the backup never existed. Always
+ * writes the restore time (keeping the latest); marked reports whether a
+ * client session, or an unreadable session page, exists. It blocks no action.
+ * A wallet file copied back without restorewallet carries no marker. */
 bool MarkPaymasterClientRestored(WalletDatabase& database, int64_t now, bool& marked, std::string& error);
 /** restored_at is 0 without a marker. Unknown versions and read failures
  * return PAYMASTER_CLIENT_RESTORE_MARKER_INVALID. */
