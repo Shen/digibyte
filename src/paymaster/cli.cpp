@@ -269,7 +269,9 @@ class OperatorCli
             return;
         }
         std::cout << "Operating access unlocks the ENTIRE selected wallet. The passphrase is never saved.\n"
-                  << "Continuous access ends at manual wallet lock, wallet unload or node restart. Spending limits stay unchanged.\n";
+                  << "While unlocked, any wallet RPC caller can sign and spend from this wallet; Paymaster budgets limit only Paymaster work.\n"
+                  << "Use a dedicated provider wallet that holds only its reserve capital.\n"
+                  << "Continuous access ends at manual wallet lock, wallet unload or node restart.\n";
         const auto mode = OperatorSelect("Wallet access while the provider operates", {
             {"continuous", "Continuous operation (recommended for 24/7)", "No timer interrupts the running node. Enter the password again after restart or wallet reload."},
             {"timed", "Limited operating session", "New signing stops when the timer expires; you must unlock again to continue."}}, "continuous");

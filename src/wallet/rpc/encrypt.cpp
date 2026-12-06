@@ -20,7 +20,7 @@ RPCHelpMan walletpassphrase()
                 {
                     {"passphrase", RPCArg::Type::STR, RPCArg::Optional::NO, "The wallet passphrase"},
                     {"timeout", RPCArg::Type::NUM, RPCArg::Optional::NO, "The time to keep the decryption key in seconds; capped at 100000000 (~3 years). Use 0 with paymaster_until_shutdown."},
-                    {"paymaster_until_shutdown", RPCArg::Type::BOOL, RPCArg::Default{false}, "Only for a configured Paymaster provider wallet: explicitly unlock the entire wallet until walletlock, wallet unload or node shutdown. Requires timeout=0. No passphrase is stored and no start or spending permission is granted."},
+                    {"paymaster_until_shutdown", RPCArg::Type::BOOL, RPCArg::Default{false}, "Only for a configured Paymaster provider wallet: explicitly unlock the entire wallet until walletlock, wallet unload or node shutdown. Requires timeout=0. No passphrase is stored and the provider is not started. While unlocked, every wallet RPC can sign and spend; Paymaster budgets limit only Paymaster work, so use a dedicated provider wallet. getwalletinfo reports unlocked_until=-1."},
                 },
                 RPCResult{RPCResult::Type::NONE, "", ""},
                 RPCExamples{

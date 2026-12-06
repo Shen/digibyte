@@ -310,6 +310,9 @@ input instead of exposing passphrases in process arguments or shell history.
 It requires numeric loopback RPC or a configured local tunnel.
 
 This unlock applies to the **whole wallet**, not only Paymaster signatures.
+While `unlocked_until=-1`, every wallet RPC caller can sign and spend from the
+wallet; Paymaster budgets and safety limits restrict only Paymaster work. Run
+the provider in a dedicated wallet that holds only its reserve capital.
 It ends on manual locking, wallet unload or shutdown. The passphrase is not
 persisted for restart: encrypted wallets need fresh unlocking afterwards.
 Timed unlock is also supported.
