@@ -56,6 +56,10 @@ public:
     /** FOUND means protected, NOT_FOUND means unreserved; other statuses keep
      * availability unknown. IsReserved retains the conservative selection API. */
     DatabaseReadStatus GetReservationStatus(const COutPoint& outpoint);
+    /** Only the input-reservation record, without provider-pool protection.
+     * Internal pool maintenance may spend protected pool inputs, never an
+     * input that a payment or provider reservation still binds. */
+    DatabaseReadStatus GetInputReservationStatus(const COutPoint& outpoint);
     bool IsReserved(const COutPoint& outpoint);
     DatabaseReadStatus GetProtectedPoolInputs(const CWallet& wallet, std::set<COutPoint>& inputs);
 

@@ -33,6 +33,7 @@
 #include <wallet/paymasterfinance.h>
 #include <wallet/paymastercheckpoint.h>
 #include <wallet/paymasterprovider.h>
+#include <wallet/spend.h>
 #include <wallet/paymasterintegration.h>
 #include <wallet/paymasterservice.h>
 #include <wallet/paymasterconfiguration.h>
@@ -6861,6 +6862,20 @@ BOOST_AUTO_TEST_CASE(retirement_execution_rechecks_saved_configuration_without_t
     BOOST_CHECK_EQUAL(error, "PAYMASTER_LIQUIDITY_POLICY_CHANGED");
     BOOST_CHECK(transactions.empty());
     BOOST_CHECK(GetMockableDatabase(wallet).m_records == changed_liquidity);
+    // The internal pool flag bypasses only pool protection: an input that an
+    // input reservation binds stays rejected by coin selection.
+    const std::string reserved_error{"reserved by an active Paymaster session"};
+    const auto pool_spend = CreateTransaction(wallet, transfer.recipients, -1, transfer.coin_control, true);
+    BOOST_CHECK(pool_spend || util::ErrorString(pool_spend).original.find(reserved_error) == std::string::npos);
+    InputReservation bound;
+    bound.outpoint = source.outpoint;
+    bound.request_id = "550e8400-e29b-41d4-a716-446655449402";
+    bound.session_id = GetRandHash();
+    BOOST_REQUIRE(WalletBatch{wallet.GetDatabase()}.WritePaymasterReservation(bound));
+    const auto bound_spend = CreateTransaction(wallet, transfer.recipients, -1, transfer.coin_control, true);
+    BOOST_REQUIRE(!bound_spend);
+    BOOST_CHECK(util::ErrorString(bound_spend).original.find(reserved_error) != std::string::npos);
+    BOOST_REQUIRE(WalletBatch{wallet.GetDatabase()}.ErasePaymasterReservation(source.outpoint));
     BOOST_CHECK_EQUAL(wallet.mapWallet.size(), 1U);
     BOOST_CHECK(!wallet.IsSpent(source.outpoint));
     BOOST_REQUIRE_MESSAGE(CheckPaymasterProviderRestoreGuard(wallet, error), error);

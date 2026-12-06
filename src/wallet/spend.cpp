@@ -265,8 +265,12 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
     std::map<COutPoint, CAmount> map_of_bump_fees = wallet.chain().CalculateIndividualBumpFees(coin_control.ListSelected(), coin_selection_params.m_effective_feerate);
     PaymasterInputReservations paymaster_inputs{&wallet};
     for (const COutPoint& outpoint : coin_control.ListSelected()) {
-        if (paymaster_inputs.IsReserved(outpoint) &&
-            !coin_control.m_allow_paymaster_pool_inputs) {
+        // Internal pool maintenance may spend protected pool inputs, but never
+        // an input bound by a payment or provider reservation.
+        const DatabaseReadStatus paymaster_status = coin_control.m_allow_paymaster_pool_inputs
+            ? paymaster_inputs.GetInputReservationStatus(outpoint)
+            : paymaster_inputs.GetReservationStatus(outpoint);
+        if (paymaster_status != DatabaseReadStatus::NOT_FOUND) {
             return util::Error{_("Pre-selected input is reserved by an active Paymaster session")};
         }
         if (const DigiDollarWallet* dd_wallet = wallet.GetDDWallet()) {

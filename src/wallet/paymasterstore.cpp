@@ -92,14 +92,19 @@ bool PaymasterInputReservations::IsReserved(const COutPoint& outpoint)
     return GetReservationStatus(outpoint) != DatabaseReadStatus::NOT_FOUND;
 }
 
-DatabaseReadStatus PaymasterInputReservations::GetReservationStatus(const COutPoint& outpoint)
+DatabaseReadStatus PaymasterInputReservations::GetInputReservationStatus(const COutPoint& outpoint)
 {
     if (!m_wallet) return DatabaseReadStatus::NOT_FOUND;
     AssertLockHeld(m_wallet->cs_wallet);
     if (!m_batch) m_batch = std::make_unique<WalletBatch>(m_wallet->GetDatabase());
     InputReservation reservation;
-    const DatabaseReadStatus reservation_status{
-        m_batch->ReadPaymasterReservationWithStatus(outpoint, reservation)};
+    return m_batch->ReadPaymasterReservationWithStatus(outpoint, reservation);
+}
+
+DatabaseReadStatus PaymasterInputReservations::GetReservationStatus(const COutPoint& outpoint)
+{
+    if (!m_wallet) return DatabaseReadStatus::NOT_FOUND;
+    const DatabaseReadStatus reservation_status{GetInputReservationStatus(outpoint)};
     if (reservation_status != DatabaseReadStatus::NOT_FOUND) return reservation_status;
     if (!m_pool_loaded) {
         m_pool_status = ReadProtectedPaymasterInputs(*m_wallet, *m_batch, m_pool_inputs);
