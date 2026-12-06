@@ -96,6 +96,7 @@ changes with selected regression evidence, not proof against every variant.
 | TM-007 | Storage/durability failures. | Simulated transaction failures and real SQLite page-cap/commit-denial reopen checks; physical ENOSPC, fsync, torn-write and power-loss coverage remain open. |
 | TM-008 | Public sponsorship budget drain. | Public callers may consume intentionally authorized budgets; caps/admission bound exposure, not Sybil abuse. |
 | TM-009 | Parser/injection robustness. | Selected mutation checks found no additional injection; fresh sanitizer, fuzz and load evidence still required. |
+| TM-010 | Unsigned announcements from a few netgroups filled the shared gossip window before signature verification, so honest announcements were dropped. | Before the signature only sender peer/netgroup windows are charged; shared windows follow verification, with a separate renewal window for listed identities; invalid signatures disconnect. Fresh signed identities can still exhaust the new-identity window; listed providers keep renewing. |
 
 ## Residual operational risks
 

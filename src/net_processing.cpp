@@ -4340,7 +4340,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         uint16_t requested{0};
         vRecv >> requested;
         const int64_t now = GetTime();
-        if (!vRecv.empty() || !peer->m_paymaster_negotiated || !m_opts.paymaster ||
+        // Directory data is served only after the ordinary handshake completed.
+        if (!vRecv.empty() || !pfrom.fSuccessfullyConnected ||
+            !peer->m_paymaster_negotiated || !m_opts.paymaster ||
             !IsPaymasterP2PActive(m_chainman) ||
             requested == 0 ||
             DigiDollar::Paymaster::SaturatingAddSeconds(peer->m_last_getpaymasters, 60) > now) return;
@@ -4360,7 +4362,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
     }
 
     if (msg_type == NetMsgType::PMANNOUNCE) {
-        if (!peer->m_paymaster_negotiated || !m_opts.paymaster ||
+        if (!pfrom.fSuccessfullyConnected || !peer->m_paymaster_negotiated || !m_opts.paymaster ||
             !IsPaymasterP2PActive(m_chainman) ||
             vRecv.size() > DigiDollar::Paymaster::MAX_ANNOUNCEMENT_BYTES) return;
         const int64_t now = GetTime();
@@ -4372,26 +4374,31 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         const DigiDollar::Paymaster::PaymasterId provider_id{
             DigiDollar::Paymaster::GetPaymasterId(announcement.identity_key)};
         // A signed announcement arrives over several relay paths. Drop stale
-        // or exact sequence duplicates before charging the shared transport
-        // window and before the identity-signature check, so honest relay
-        // copies cannot starve new announcements. This check can only reject
-        // and changes no state, so it is safe before authentication.
+        // or exact sequence duplicates before charging any window and before
+        // the identity-signature check, so honest relay copies cannot starve
+        // new announcements. This check can only reject and changes no state,
+        // so it is safe before authentication.
         if (!m_opts.paymaster->GetDirectory().AcceptsSequence(
                 provider_id, announcement.sequence)) return;
+        // Before the signature check only the sender's own peer and netgroup
+        // windows are charged; unsigned garbage cannot exhaust a shared window.
         if (!m_opts.paymaster->AdmitAnnouncementTransport(
                 pfrom.GetId(), pfrom.nKeyedNetGroup, now)) return;
         std::string error;
         if (!DigiDollar::Paymaster::ValidateAnnouncementEnvelope(
                 announcement, m_chainparams.GenesisBlock().GetHash(), now, error,
                 m_chainparams.GetChainType() == ChainType::REGTEST)) {
+            // Relays forward the exact signed encoding, so a bad identity
+            // signature is never honest traffic.
+            if (error == "PAYMASTER_INVALID_ANNOUNCEMENT_SIGNATURE") pfrom.fDisconnect = true;
             return;
         }
-        // Do not let an unauthenticated peer consume a named provider's
-        // identity bucket. The peer/netgroup check above protects the single
-        // identity-signature verification; this provider check still precedes
-        // the substantially more expensive chainstate/control-proof work.
+        // The shared windows are charged only for a verified identity, and an
+        // identity already listed renews from its own window. Both precede the
+        // substantially more expensive chainstate/control-proof work.
+        const bool renewal{m_opts.paymaster->GetDirectory().Contains(provider_id)};
         if (!m_opts.paymaster->GetDirectory().AcceptsAdmissionOutpoints(announcement, now) ||
-            !m_opts.paymaster->AdmitAnnouncementProvider(provider_id, now) ||
+            !m_opts.paymaster->AdmitAnnouncementProvider(provider_id, renewal, now) ||
             !DigiDollar::Paymaster::ValidateAdmissionProofs(announcement, m_chainman, error) ||
             !m_opts.paymaster->GetDirectory().AddValidated(announcement, now)) {
             return;

@@ -614,6 +614,9 @@ BOOST_FIXTURE_TEST_CASE(channel_auth_queue_bounds_disconnect_and_expiry, BasicTe
     challenge.provider_id = GetPaymasterId(XOnlyPubKey{identity.GetPubKey()});
     challenge.transport_session_id = GetRandHash();
     challenge.nonce = GetRandHash();
+    // No loaded wallet runs this identity yet: its challenge takes no slot.
+    BOOST_CHECK(!manager.QueueChannelChallenge(0, challenge, 1000));
+    BOOST_REQUIRE(manager.StartProvider("provider", challenge.provider_id));
     for (int64_t peer = 0; peer < MAX_DIRECT_HANDSHAKES; ++peer)
         BOOST_REQUIRE(manager.QueueChannelChallenge(peer, challenge, 1000));
     BOOST_CHECK(!manager.QueueChannelChallenge(0, challenge, 1001));
@@ -909,6 +912,10 @@ BOOST_FIXTURE_TEST_CASE(channel_handler_provider_proof_precedes_all_responses, P
     challenge.provider_id = provider;
     challenge.transport_session_id = *remote.GetInfo().session_id;
     challenge.nonce = GetRandHash();
+    // Only an identity a loaded wallet runs can take a handshake slot.
+    BOOST_REQUIRE(manager.TryBeginProviderWork("proof-precedence", provider, false));
+    BOOST_REQUIRE(manager.CompleteProviderStart("proof-precedence", provider));
+    manager.EndProviderWork("proof-precedence");
     Receive(*node, remote, maker.Make(NetMsgType::PMAUTHREQ, challenge));
     BOOST_REQUIRE(!node->fDisconnect);
     BOOST_REQUIRE(!node->m_paymaster_negotiated);

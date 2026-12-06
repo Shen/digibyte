@@ -730,7 +730,9 @@ void SetupServerArgs(ArgsManager& argsman)
     argsman.AddArg("-paymastermaxoutbound=<n>", "Reserved outgoing Direct channels (default: 1, range: 0..4); included in maxconnections", ArgsManager::ALLOW_ANY, OptionsCategory::PAYMASTER);
     argsman.AddArg("-paymastermaxinbound=<n>", "Maximum active provider Direct channels (default: 16, range: 0..16); requires paymasterbind", ArgsManager::ALLOW_ANY, OptionsCategory::PAYMASTER);
     argsman.AddArg("-paymasterbind=<ip:port>[=onion]", "Bind a dedicated v2 Direct listener; repeat for additional addresses. Append =onion for a Tor forwarding target. Uses a shared bounded admission budget.", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::PAYMASTER);
-    argsman.AddArg("-addpaymaster=<ip>", "Add a DigiDollar Paymaster endpoint for local validation; this bypasses discovery only", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::PAYMASTER);
+    // -addpaymaster never had an effect. It stays accepted so an existing
+    // command line keeps starting, but it is no longer advertised.
+    hidden_args.emplace_back("-addpaymaster");
     argsman.AddArg("-paymasterendpoint=<ip:port>", "Public P2P endpoint announced by an explicitly enabled Paymaster provider (loopback is allowed only on regtest)", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::PAYMASTER);
 
     // DigiDollar RPC commands (use 'help <command>' in console for details)

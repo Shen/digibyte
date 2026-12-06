@@ -472,7 +472,8 @@ int64_t Manager::PruneRateWindows(int64_t now)
         PruneRateMap(rates.peer_events, cutoff);
         PruneRateMap(rates.netgroup_events, cutoff);
     }
-    PruneRateWindow(m_announcement_transport_events, cutoff);
+    PruneRateWindow(m_announcement_new_identity_events, cutoff);
+    PruneRateWindow(m_announcement_renewal_events, cutoff);
     PruneRateMap(m_announcement_peer_events, cutoff);
     PruneRateMap(m_announcement_netgroup_events, cutoff);
     PruneRateMap(m_announcement_provider_events, cutoff);
@@ -505,12 +506,10 @@ bool Manager::AdmitAnnouncementTransport(int64_t peer_id, uint64_t keyed_netgrou
     LOCK(m_rate_mutex);
     if (!Enabled()) return false;
     const int64_t admitted_at{PruneRateWindows(now)};
-    if (m_announcement_transport_events.size() >= MAX_ANNOUNCEMENTS_GLOBAL_PER_WINDOW ||
-        RateWindowSize(m_announcement_peer_events, peer_id) >= MAX_ANNOUNCEMENTS_PER_PEER_PER_WINDOW ||
+    if (RateWindowSize(m_announcement_peer_events, peer_id) >= MAX_ANNOUNCEMENTS_PER_PEER_PER_WINDOW ||
         RateWindowSize(m_announcement_netgroup_events, keyed_netgroup) >= MAX_ANNOUNCEMENTS_PER_NETGROUP_PER_WINDOW) {
         return false;
     }
-    m_announcement_transport_events.push_back(admitted_at);
     m_announcement_peer_events[peer_id].push_back(admitted_at);
     m_announcement_netgroup_events[keyed_netgroup].push_back(admitted_at);
     return true;
@@ -535,17 +534,21 @@ std::vector<Announcement> Manager::TakeAnnouncementRelays()
     return pending;
 }
 
-bool Manager::AdmitAnnouncementProvider(const PaymasterId& provider_id, int64_t now)
+bool Manager::AdmitAnnouncementProvider(const PaymasterId& provider_id, bool renewal, int64_t now)
 {
     if (!Enabled() || provider_id.IsNull() || now <= 0) return false;
     LOCK(m_rate_mutex);
     if (!Enabled()) return false;
     const int64_t admitted_at{PruneRateWindows(now)};
+    RateWindow& shared{renewal ? m_announcement_renewal_events : m_announcement_new_identity_events};
+    const size_t shared_limit{renewal ? MAX_ANNOUNCEMENT_RENEWALS_GLOBAL_PER_WINDOW : MAX_ANNOUNCEMENTS_GLOBAL_PER_WINDOW};
     if (RateWindowSize(m_announcement_provider_events, provider_id) >=
-        MAX_ANNOUNCEMENTS_PER_PROVIDER_PER_WINDOW) {
+            MAX_ANNOUNCEMENTS_PER_PROVIDER_PER_WINDOW ||
+        shared.size() >= shared_limit) {
         return false;
     }
     m_announcement_provider_events[provider_id].push_back(admitted_at);
+    shared.push_back(admitted_at);
     return true;
 }
 
@@ -695,7 +698,8 @@ void Manager::ClearRateLimits()
     LOCK(m_rate_mutex);
     m_rate_high_water = 0;
     m_direct_rates = {};
-    m_announcement_transport_events.clear();
+    m_announcement_new_identity_events.clear();
+    m_announcement_renewal_events.clear();
     m_announcement_peer_events.clear();
     m_announcement_netgroup_events.clear();
     m_announcement_provider_events.clear();
@@ -1428,12 +1432,9 @@ bool Manager::CanReceiveDirectMessage(int64_t peer_id, const DirectPayload& payl
     if (admission == DirectAdmissionClass::REQUEST) {
         if (!IsDirectRequestPayload(payload)) return false;
         const PaymasterId provider = GetDirectProviderId(payload);
-        if (provider.IsNull()) return false;
-        LOCK(m_provider_mutex);
         // DRAIN_ONLY and MANUAL remain running routes. Stop/unload intentionally
         // stops network work; persisted recovery resumes after provider start.
-        return Enabled() && std::any_of(m_running_providers.begin(), m_running_providers.end(),
-            [&](const auto& entry) { return entry.second == provider; });
+        return !provider.IsNull() && IsAnyProviderRunning(provider);
     }
     if (IsDirectRequestPayload(payload)) return false;
     const bool recovery = std::holds_alternative<AlternativeRecoveryResponse>(payload) ||
@@ -1496,6 +1497,9 @@ bool Manager::QueueChannelChallenge(int64_t peer_id, const ChannelChallenge& cha
 {
     if (!Enabled() || peer_id < 0 || now < 0 ||
         !ValidateChannelChallenge(challenge, challenge.genesis_hash, challenge.transport_session_id)) return false;
+    // A challenge for an identity no loaded wallet runs could never be signed;
+    // it must not occupy one of the bounded handshake slots until it expires.
+    if (!IsAnyProviderRunning(challenge.provider_id)) return false;
     LOCK(m_direct_mutex);
     PruneChannelExchanges(now);
     if (!Enabled() || m_channel_exchanges.size() >= MAX_DIRECT_HANDSHAKES) return false;
@@ -1957,6 +1961,13 @@ ProviderStopGuard::~ProviderStopGuard()
     const auto request = m_manager.m_provider_stop_requests.find(m_wallet_name);
     if (request != m_manager.m_provider_stop_requests.end() && request->second == this)
         m_manager.m_provider_stop_requests.erase(request);
+}
+
+bool Manager::IsAnyProviderRunning(const PaymasterId& provider_id) const
+{
+    LOCK(m_provider_mutex);
+    return Enabled() && std::any_of(m_running_providers.begin(), m_running_providers.end(),
+        [&](const auto& entry) { return entry.second == provider_id; });
 }
 
 bool Manager::StartProvider(const std::string& wallet_name, const PaymasterId& provider_id)

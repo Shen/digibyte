@@ -69,6 +69,16 @@ locally published announcement goes to at most eight random negotiated peers.
 Every `PMANNOUNCE` sent to a peer, including `GETPMASTERS` replies, consumes
 one per-peer budget of 256 KiB per 60 seconds. Wallet code queues local
 announcements for the network thread instead of sending them itself.
+`GETPMASTERS` and `PMANNOUNCE` are processed only after `VERACK`.
+
+A received announcement first passes the sequence check and the sender's own
+peer and netgroup windows (16 each per 60 seconds). Only after its identity
+signature verifies does it charge the per-provider window (4) and a shared
+window: 128 per 60 seconds for identities not yet listed, 256 for renewals of
+listed ones. Unsigned garbage therefore cannot exhaust a shared window, and a
+flood of fresh identities cannot starve renewals of known providers. A peer
+that relays an invalid identity signature is disconnected. A Direct listener
+accepts a channel challenge only for an identity a loaded wallet runs.
 
 Authenticated Direct enqueue retains the local Core onion-transport
 classification. High-privacy recovery uses that observation, including for

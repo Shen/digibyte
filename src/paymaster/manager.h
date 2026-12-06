@@ -81,7 +81,12 @@ static constexpr size_t MAX_DIRECT_SESSION_TOKEN_BUCKETS{1024};
 // one signer from monopolizing the expensive validation path.
 static constexpr size_t MAX_ANNOUNCEMENTS_PER_PEER_PER_WINDOW{16};
 static constexpr size_t MAX_ANNOUNCEMENTS_PER_NETGROUP_PER_WINDOW{16};
+// The shared windows are charged only after the identity signature verified,
+// so unsigned garbage cannot exhaust them. Fresh identities cost nothing to
+// create; renewals of an identity already listed have their own window, so a
+// flood of new identities cannot starve the providers a node already knows.
 static constexpr size_t MAX_ANNOUNCEMENTS_GLOBAL_PER_WINDOW{128};
+static constexpr size_t MAX_ANNOUNCEMENT_RENEWALS_GLOBAL_PER_WINDOW{256};
 static constexpr size_t MAX_ANNOUNCEMENTS_PER_PROVIDER_PER_WINDOW{4};
 // Gossip reaches the network through a bounded random fan-out plus periodic
 // GETPMASTERS pulls. Every PMANNOUNCE sent to one peer, relayed or answering
@@ -302,12 +307,15 @@ public:
         DirectPayload payload, int64_t now, uint64_t keyed_netgroup,
         std::vector<unsigned char> canonical_netgroup, DirectAdmissionClass admission,
         std::optional<bool> arrived_via_onion);
-    /** Apply discovery flood limits before announcement signature and UTXO
-     * validation. Provider admission is split out because its identity is only
-     * available after the bounded message has been decoded.
+    /** Apply the per-peer and per-netgroup discovery flood limits before the
+     * announcement signature is verified. These limits charge only the sender.
      */
     bool AdmitAnnouncementTransport(int64_t peer_id, uint64_t keyed_netgroup, int64_t now);
-    bool AdmitAnnouncementProvider(const PaymasterId& provider_id, int64_t now);
+    /** Charge the per-provider and shared windows for an announcement whose
+     * identity signature verified, before the expensive admission-proof work.
+     * `renewal` selects the window for identities already in the directory.
+     */
+    bool AdmitAnnouncementProvider(const PaymasterId& provider_id, bool renewal, int64_t now);
     /** Hand a locally published announcement to the network message thread.
      * Wallet code never pushes PMANNOUNCE itself: the peer manager applies the
      * same negotiated-peer filter, fan-out and byte budget as for relays. The
@@ -555,6 +563,9 @@ private:
     friend class ProviderStopGuard;
     using RateWindow = std::deque<int64_t>;
 
+    //! Whether some loaded wallet currently runs this provider identity.
+    bool IsAnyProviderRunning(const PaymasterId& provider_id) const EXCLUSIVE_LOCKS_REQUIRED(!m_provider_mutex);
+
     struct TokenBucket {
         uint64_t available_units{0};
         int64_t last_refill{0};
@@ -639,7 +650,8 @@ private:
     // these transient bindings without discarding queued signed evidence.
     using ExpectedResponseKey = std::tuple<int64_t, uint256, size_t>;
     std::map<ExpectedResponseKey, int64_t> m_expected_responses GUARDED_BY(m_direct_mutex);
-    RateWindow m_announcement_transport_events GUARDED_BY(m_rate_mutex);
+    RateWindow m_announcement_new_identity_events GUARDED_BY(m_rate_mutex);
+    RateWindow m_announcement_renewal_events GUARDED_BY(m_rate_mutex);
     std::map<int64_t, RateWindow> m_announcement_peer_events GUARDED_BY(m_rate_mutex);
     std::map<uint64_t, RateWindow> m_announcement_netgroup_events GUARDED_BY(m_rate_mutex);
     std::map<PaymasterId, RateWindow> m_announcement_provider_events GUARDED_BY(m_rate_mutex);

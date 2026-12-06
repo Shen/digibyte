@@ -200,6 +200,12 @@ bool Directory::AcceptsSequence(const PaymasterId& provider_id,
            existing->second.sequence < sequence;
 }
 
+bool Directory::Contains(const PaymasterId& provider_id) const
+{
+    LOCK(m_mutex);
+    return m_announcements.count(provider_id) != 0;
+}
+
 bool Directory::HasAdmissionOutpointConflict(const Announcement& announcement,
                                              const PaymasterId& provider_id,
                                              int64_t now) const

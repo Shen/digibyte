@@ -3417,11 +3417,36 @@ BOOST_AUTO_TEST_CASE(manager_announcement_limits_apply_before_expensive_validati
 
     const PaymasterId provider_id{uint256S("91")};
     for (size_t i = 0; i < MAX_ANNOUNCEMENTS_PER_PROVIDER_PER_WINDOW; ++i) {
-        BOOST_REQUIRE(manager.AdmitAnnouncementProvider(provider_id, now));
+        BOOST_REQUIRE(manager.AdmitAnnouncementProvider(provider_id, /*renewal=*/false, now));
     }
-    BOOST_CHECK(!manager.AdmitAnnouncementProvider(provider_id, now));
+    BOOST_CHECK(!manager.AdmitAnnouncementProvider(provider_id, /*renewal=*/false, now));
     BOOST_REQUIRE(manager.AdmitAnnouncementProvider(
-        provider_id, SaturatingAddSeconds(now, PAYMASTER_RATE_WINDOW_SECONDS)));
+        provider_id, /*renewal=*/false, SaturatingAddSeconds(now, PAYMASTER_RATE_WINDOW_SECONDS)));
+}
+
+BOOST_AUTO_TEST_CASE(manager_unverified_announcements_cannot_exhaust_shared_windows)
+{
+    Manager manager{true};
+    constexpr int64_t now{100000};
+    // Garbage from many netgroups charges only each sender's own windows. The
+    // pre-signature admission has no shared limit a flood could exhaust.
+    for (uint64_t netgroup = 0; netgroup < 2 * MAX_ANNOUNCEMENTS_GLOBAL_PER_WINDOW; ++netgroup) {
+        BOOST_REQUIRE(manager.AdmitAnnouncementTransport(static_cast<int64_t>(netgroup), netgroup, now));
+    }
+    // Fresh, validly signed identities cost nothing; they share one window.
+    for (size_t i = 0; i < MAX_ANNOUNCEMENTS_GLOBAL_PER_WINDOW; ++i) {
+        BOOST_REQUIRE(manager.AdmitAnnouncementProvider(GetRandHash(), /*renewal=*/false, now));
+    }
+    BOOST_CHECK(!manager.AdmitAnnouncementProvider(GetRandHash(), /*renewal=*/false, now));
+    // Exhausting it does not stop renewals of identities already listed.
+    const PaymasterId listed{uint256S("92")};
+    BOOST_CHECK(manager.AdmitAnnouncementProvider(listed, /*renewal=*/true, now));
+    for (size_t i = 1; i < MAX_ANNOUNCEMENT_RENEWALS_GLOBAL_PER_WINDOW; ++i) {
+        BOOST_REQUIRE(manager.AdmitAnnouncementProvider(GetRandHash(), /*renewal=*/true, now));
+    }
+    BOOST_CHECK(!manager.AdmitAnnouncementProvider(GetRandHash(), /*renewal=*/true, now));
+    BOOST_CHECK(manager.AdmitAnnouncementProvider(
+        GetRandHash(), /*renewal=*/false, SaturatingAddSeconds(now, PAYMASTER_RATE_WINDOW_SECONDS)));
 }
 
 BOOST_AUTO_TEST_CASE(manager_enforces_wallet_quote_rate_per_provider_and_netgroup)

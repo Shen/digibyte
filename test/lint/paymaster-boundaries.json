@@ -79,6 +79,7 @@
     "src/wallet/test/digidollar_wave17_spendability_tests.cpp",
     "build_msvc/test_digibyte-qt/test_digibyte-qt.vcxproj",
     "src/net_processing.cpp",
+    "src/init.cpp",
     "src/wallet/spend.cpp",
     "src/wallet/spend.h",
     "src/test/util/net.h"
