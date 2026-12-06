@@ -1790,6 +1790,76 @@ BOOST_AUTO_TEST_CASE(committed_checkpoint_intent_refuses_manual_lock_and_flag_ch
     BOOST_CHECK_MESSAGE(CheckPaymasterCheckpoint(db, error), error);
 }
 
+BOOST_AUTO_TEST_CASE(committed_checkpoint_intent_replay_keeps_later_digidollar_protection)
+{
+    const auto environment = MakeProviderEnvironment(200000, 2000);
+    auto database = std::make_unique<CheckpointJournalFailureDatabase>();
+    auto& db = *database;
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterIdentity(environment.identity));
+    BOOST_REQUIRE(WalletBatch{db}.WritePaymasterSettings(environment.settings));
+    const auto path = PaymasterCheckpointPath(Params().GenesisBlock().GetHash(), environment.identity.provider_id);
+    const auto external = ReadBinaryFile(path);
+    const COutPoint added{uint256S("221"), 0};    // intent adds Paymaster; DD protects it later
+    const COutPoint released{uint256S("222"), 0}; // intent releases Paymaster; DD releases it later
+    const COutPoint kept{uint256S("223"), 0};     // intent adds Paymaster; DD unchanged
+    const auto lock_key = [](const COutPoint& outpoint) {
+        return std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(outpoint.hash, outpoint.n));
+    };
+    BOOST_REQUIRE(db.MakeBatch()->Write(lock_key(released), uint8_t{'Q'}));
+    BOOST_REQUIRE(db.MakeBatch()->Write(lock_key(kept), uint8_t{'D'}));
+    auto settings = environment.settings;
+    settings.autostart = true;
+    ++settings.updated_at;
+
+    // The independent checkpoint advances, then the final wallet commit fails.
+    db.ResetJournalFailure();
+    db.fail_commit_at = 2;
+    {
+        WalletBatch batch{db};
+        BOOST_REQUIRE(batch.TxnBegin());
+        BOOST_REQUIRE(batch.WritePaymasterLockedUTXO(added));
+        BOOST_REQUIRE(batch.ErasePaymasterLockedUTXO(released));
+        BOOST_REQUIRE(batch.WritePaymasterLockedUTXO(kept));
+        BOOST_REQUIRE(batch.WritePaymasterSettings(settings));
+        BOOST_CHECK(!batch.TxnCommit());
+    }
+    db.ResetJournalFailure();
+    BOOST_REQUIRE(ReadBinaryFile(path) != external);
+    BOOST_REQUIRE(PaymasterCheckpointIntentMayBeCommitted(db));
+
+    // DigiDollar protection is not refused while the intent waits for reload.
+    BOOST_REQUIRE(WalletBatch{db}.WriteDigiDollarLockedUTXO(added));
+    BOOST_REQUIRE(WalletBatch{db}.EraseDigiDollarLockedUTXO(released));
+
+    std::string error;
+    // Any other owner change to a captured row still blocks replay.
+    for (const uint8_t foreign : {uint8_t{'M'}, uint8_t{'Q'}}) {
+        MockableDatabase conflicting{db.m_records};
+        BOOST_REQUIRE(conflicting.MakeBatch()->Write(lock_key(kept), foreign));
+        const auto unchanged = conflicting.m_records;
+        BOOST_CHECK(!RecoverPaymasterCheckpointJournal(conflicting, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_CHECKPOINT_JOURNAL_RECOVERY_FAILED");
+        BOOST_CHECK(conflicting.m_records == unchanged);
+    }
+
+    BOOST_REQUIRE_MESSAGE(RecoverPaymasterCheckpointJournal(db, error), error);
+    BOOST_CHECK(!db.MakeBatch()->Exists(std::string{"pmcheckpointjournal"}));
+    uint8_t owners{0};
+    BOOST_REQUIRE(db.MakeBatch()->Read(lock_key(added), owners));
+    BOOST_CHECK_EQUAL(owners, uint8_t{'Q'});
+    BOOST_CHECK(!db.MakeBatch()->Exists(lock_key(released)));
+    BOOST_REQUIRE(db.MakeBatch()->Read(lock_key(kept), owners));
+    BOOST_CHECK_EQUAL(owners, uint8_t{'Q'});
+    BOOST_CHECK_MESSAGE(CheckPaymasterCheckpoint(db, error), error);
+
+    wallet::CWallet wallet{m_node.chain.get(), "committed-intent-dd-protection", std::move(database)};
+    BOOST_REQUIRE(wallet.LoadWallet() == DBErrors::LOAD_OK);
+    LOCK(wallet.cs_wallet);
+    BOOST_CHECK(wallet.IsDigiDollarLockedCoin(added));
+    BOOST_CHECK(!wallet.IsDigiDollarLockedCoin(released));
+    BOOST_CHECK(wallet.IsDigiDollarLockedCoin(kept));
+}
+
 BOOST_AUTO_TEST_CASE(checkpoint_journal_corruption_and_restoration_never_authorize_replay)
 {
     const auto environment = MakeProviderEnvironment(200000, 2000);

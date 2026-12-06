@@ -419,13 +419,11 @@ reload. Otherwise Core refuses manual coin-lock and wallet-flag changes with
 "Paymaster checkpoint recovery is pending" until the wallet is reloaded; reload
 before changing other captured records as well. DigiDollar's own coin
 protection is not refused in this state: protecting new DD or collateral outputs
-and releasing spent ones still write lock records. If such a write touches a
-record the journal captured, replay fails and the wallet does not load; the
-wallet log shows "Paymaster checkpoint recovery refused:
-PAYMASTER_CHECKPOINT_JOURNAL_RECOVERY_FAILED". Reload the wallet promptly,
-before further DigiDollar activity in it. For such an advanced
-checkpoint, conflicting prior rows or a newly
-added restore guard prevent replay and wallet loading; they require review with
+and releasing spent ones still write lock records, and replay keeps such a
+change. For such an advanced checkpoint, other conflicting prior rows or a newly
+added restore guard prevent replay and wallet loading. The wallet log then
+shows "Paymaster checkpoint recovery refused:" with the reason, for example
+`PAYMASTER_CHECKPOINT_JOURNAL_RECOVERY_FAILED`. These cases require review with
 the exact original wallet and checkpoint preserved.
 Missing/corrupt journals, stale checkpoints and legacy
 pending markers remain blocked for review; do not clear the marker or delete the

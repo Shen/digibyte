@@ -741,8 +741,11 @@ manual coin-lock owner changes and wallet-flag changes outside that intent
 before writing; `CWallet` keeps its in-memory state and `lockunspent` or
 `setwalletflag` name the pending recovery. No-op lock updates and rewriting
 unchanged flag bytes stay allowed. DD and Paymaster lock owners are never
-refused, so internal protection always persists; if such a write touches a
-captured row, replay still refuses and loading stays fenced for review. Reload
+refused, so internal protection always persists. Replay therefore tolerates
+only the DigiDollar owner of a captured `lockedutxo` row: every other owner must
+still match the before-image and takes the after-image, while a DigiDollar owner
+changed after the intent keeps its current value. Any other difference in a
+captured row still refuses replay and keeps loading fenced for review. Reload
 to finish the intent.
 An invalid journal or a newly added restore guard fails wallet loading rather
 than silently adopting a committed mutation.

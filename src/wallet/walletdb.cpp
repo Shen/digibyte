@@ -353,7 +353,31 @@ struct LockedUTXOOwners {
         }
     }
 };
+static_assert(LockedUTXOOwners::DIGIDOLLAR == LOCKED_UTXO_DIGIDOLLAR_OWNER);
 } // namespace
+
+bool DecodeLockedUTXOOwners(Span<const unsigned char> value, uint8_t& owners)
+{
+    try {
+        SpanReader stream{CLIENT_VERSION, value};
+        LockedUTXOOwners decoded;
+        stream >> decoded;
+        owners = decoded.reasons;
+        return true;
+    } catch (const std::ios_base::failure&) {
+        return false;
+    }
+}
+
+bool EncodeLockedUTXOOwners(uint8_t owners, unsigned char& value)
+{
+    try {
+        value = LockedUTXOOwners{owners}.Encoded();
+        return true;
+    } catch (const std::ios_base::failure&) {
+        return false;
+    }
+}
 
 bool WalletBatch::UpdateLockedUTXO(const COutPoint& output, CoinLockReason reason, bool locked)
 {

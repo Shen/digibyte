@@ -297,6 +297,15 @@ public:
     }
 };
 
+/** Owner bit of DigiDollar coin protection in a raw `lockedutxo` row. */
+constexpr uint8_t LOCKED_UTXO_DIGIDOLLAR_OWNER{4};
+/** Decode a raw `lockedutxo` row value into its owner bits. Returns false for
+ * an unknown encoding. */
+bool DecodeLockedUTXOOwners(Span<const unsigned char> value, uint8_t& owners);
+/** Encode non-zero owner bits as a raw `lockedutxo` row value. Returns false
+ * for an invalid combination. */
+bool EncodeLockedUTXOOwners(uint8_t owners, unsigned char& value);
+
 class WalletBatch;
 /** Complete Paymaster's derived notifications and independent checkpoint
  * lifetime together. Only a successful database commit publishes changes. */

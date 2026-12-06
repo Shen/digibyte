@@ -1138,6 +1138,42 @@ bool ValidJournal(const MutationJournal& journal)
                                                                      : journal.next.token == JournalHash(journal));
 }
 
+// DigiDollar coin protection is never refused while a committed intent waits
+// for reload (WalletBatch::UpdateLockedUTXO), so it may change the DigiDollar
+// owner bit of a captured lock row. Replay tolerates exactly that bit: every
+// other owner must still match the before-image and is set from the after-image,
+// while a DigiDollar owner changed after the intent keeps its current value.
+bool IsLockedUTXOKey(const RawBytes& key)
+{
+    static const RawBytes prefix{Bytes(DBKeys::LOCKED_UTXO)};
+    return key.size() == prefix.size() + uint256::size() + sizeof(uint32_t) &&
+           std::equal(prefix.begin(), prefix.end(), key.begin());
+}
+
+std::optional<uint8_t> LockOwners(const std::optional<RawBytes>& value)
+{
+    if (!value) return uint8_t{0};
+    uint8_t owners;
+    if (!DecodeLockedUTXOOwners(*value, owners)) return std::nullopt;
+    return owners;
+}
+
+//! The lock row to write on replay, or nullopt when the row differs from its
+//! before-image in anything but the DigiDollar owner.
+using LockRowValue = std::optional<RawBytes>;
+std::optional<LockRowValue> MergeLockRow(const Mutation& row, const LockRowValue& current)
+{
+    if (current == row.before) return std::optional<LockRowValue>{std::in_place, row.after};
+    const auto now = LockOwners(current), prior = LockOwners(row.before), target = LockOwners(row.after);
+    constexpr uint8_t OTHER_OWNERS = static_cast<uint8_t>(~LOCKED_UTXO_DIGIDOLLAR_OWNER);
+    if (!now || !prior || !target || (*now & OTHER_OWNERS) != (*prior & OTHER_OWNERS)) return std::nullopt;
+    const auto merged = static_cast<uint8_t>((*target & OTHER_OWNERS) | (*now & LOCKED_UTXO_DIGIDOLLAR_OWNER));
+    if (merged == 0) return std::optional<LockRowValue>{std::in_place};
+    unsigned char encoded;
+    if (!EncodeLockedUTXOOwners(merged, encoded)) return std::nullopt;
+    return std::optional<LockRowValue>{std::in_place, RawBytes{encoded}};
+}
+
 bool MatchesJournalBefore(DatabaseBatch& batch, const MutationJournal& journal)
 {
     PaymasterCheckpoint current;
@@ -1151,7 +1187,8 @@ bool MatchesJournalBefore(DatabaseBatch& batch, const MutationJournal& journal)
     for (const auto& row : journal.rows) {
         std::optional<RawBytes> current;
         const auto row_status = ReadRaw(batch, MakeByteSpan(row.key), current);
-        if ((row_status != DatabaseReadStatus::FOUND && row_status != DatabaseReadStatus::NOT_FOUND) || current != row.before) return false;
+        if (row_status != DatabaseReadStatus::FOUND && row_status != DatabaseReadStatus::NOT_FOUND) return false;
+        if (current != row.before && (!IsLockedUTXOKey(row.key) || !MergeLockRow(row, current))) return false;
     }
     DigiDollar::Paymaster::ProviderIdentityRecord identity;
     const auto identity_row = std::find_if(journal.rows.begin(), journal.rows.end(), [](const auto& row) {
@@ -1175,7 +1212,16 @@ bool ApplyJournalAfter(DatabaseBatch& batch, const MutationJournal& journal)
 {
     for (const auto& row : journal.rows) {
         const auto key = MakeByteSpan(row.key);
-        if (row.after ? !batch.Write(key, MakeByteSpan(*row.after), true) : !batch.Erase(key)) return false;
+        std::optional<RawBytes> value{row.after};
+        if (IsLockedUTXOKey(row.key)) {
+            std::optional<RawBytes> current;
+            const auto status = ReadRaw(batch, key, current);
+            if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) return false;
+            auto merged = MergeLockRow(row, current);
+            if (!merged) return false;
+            value = std::move(*merged);
+        }
+        if (value ? !batch.Write(key, MakeByteSpan(*value), true) : !batch.Erase(key)) return false;
     }
     return batch.Write(CHECKPOINT_KEY, journal.next) && batch.Erase(JOURNAL_KEY);
 }
