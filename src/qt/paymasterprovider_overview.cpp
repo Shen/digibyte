@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see COPYING.
 #include <qt/paymasterprovider_internal.h>
 
+#include <netbase.h>
+
 void ProviderOverview::resetTaskPresentation()
 {
     if (m_task_card) m_task_card->hide();

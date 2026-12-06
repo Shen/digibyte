@@ -12,7 +12,7 @@
 #include <util/string.h>
 #include <util/translation.h>
 #include <wallet/context.h>
-#include <wallet/rpc/paymaster.h>
+#include <wallet/paymasterintegration.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>

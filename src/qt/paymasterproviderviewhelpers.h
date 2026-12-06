@@ -83,13 +83,9 @@
 #include <consensus/params.h>
 #include <digidollar/digidollar.h>
 #include <interfaces/node.h>
-#include <netbase.h>
-#include <node/context.h>
 #include <paymaster/directory.h>
 #include <paymaster/types.h>
 #include <util/strencodings.h>
-#include <validation.h>
-#include <versionbits.h>
 
 #include <algorithm>
 #include <array>

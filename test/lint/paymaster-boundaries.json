@@ -83,6 +83,7 @@
     "src/rpc/digidollar.cpp",
     "src/qt/digidollarcoincontroldialog.cpp",
     "src/wallet/rpc/encrypt.cpp",
+    "src/wallet/load.cpp",
     "src/wallet/spend.cpp",
     "src/wallet/spend.h",
     "src/test/util/net.h"
