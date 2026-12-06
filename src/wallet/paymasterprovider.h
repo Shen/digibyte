@@ -358,6 +358,15 @@ DigiDollar::Paymaster::ProviderPoolReadiness GetPaymasterProviderPoolReadiness(
     int32_t tip_height,
     int32_t minimum_confirmations);
 
+/** The one rule for letting a pool entry leave the pool, shared by capital
+ * release and RELEASE_SLOT: AVAILABLE without any reservation, a confirmed
+ * unspent wallet output whose script, ownership and value match the entry.
+ * check_manual_lock also treats an operator lock as a veto. Returns nullptr
+ * when releasable, otherwise the PAYMASTER_CAPITAL_* reason. */
+const char* PoolEntryReleaseBlocker(const CWallet& wallet, WalletBatch& batch,
+                                    const DigiDollar::Paymaster::ProviderPoolEntry& entry,
+                                    bool check_manual_lock);
+
 /** Wallet-local, fee-free release of all quiescent pool capital. The caller
  * holds the provider work guard and verifies the runtime is stopped. Neither
  * preview nor execution signs, broadcasts, abandons or erases recovery data.

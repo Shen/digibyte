@@ -2505,6 +2505,33 @@ bool SetPaymasterProviderPoolEntries(CWallet& wallet,
 
 static bool ProviderPoolInputIsLocked(const CWallet& wallet, const ProviderPoolEntry& entry);
 
+const char* PoolEntryReleaseBlocker(const CWallet& wallet, WalletBatch& batch,
+                                    const ProviderPoolEntry& entry, bool check_manual_lock)
+{
+    LOCK(wallet.cs_wallet);
+    // INVALIDATED is ambiguous too: do not drop conflict/reorg evidence.
+    if (entry.state != PoolEntryState::AVAILABLE || !entry.reservation_id.IsNull())
+        return "PAYMASTER_CAPITAL_RESERVED_OR_UNRESOLVED";
+    InputReservation reservation;
+    if (batch.ReadPaymasterReservationWithStatus(entry.outpoint, reservation) != DatabaseReadStatus::NOT_FOUND)
+        return "PAYMASTER_CAPITAL_INPUT_RESERVED_OR_UNREADABLE";
+    const auto* tx = wallet.GetWalletTx(entry.outpoint.hash);
+    if (!tx || entry.outpoint.n >= tx->tx->vout.size() || wallet.GetTxDepthInMainChain(*tx) <= 0 ||
+        entry.confirmation_height <= 0 || wallet.IsSpent(entry.outpoint) ||
+        tx->tx->vout[entry.outpoint.n].scriptPubKey != entry.script_pub_key)
+        return "PAYMASTER_CAPITAL_OUTPUT_NOT_CONFIRMED_UNSPENT";
+    // Same per-asset rule as readiness and slot selection: internal DD
+    // protection of a carrier is not an operator veto.
+    if (check_manual_lock && ProviderPoolInputIsLocked(wallet, entry)) return "PAYMASTER_CAPITAL_COIN_MANUALLY_LOCKED";
+    if (!(wallet.IsMine(entry.script_pub_key) & ISMINE_SPENDABLE) ||
+        (entry.asset == PoolAsset::DGB && tx->tx->vout[entry.outpoint.n].nValue != entry.dgb_value.value))
+        return "PAYMASTER_CAPITAL_OUTPUT_MISMATCH";
+    if (entry.asset == PoolAsset::DD_CARRIER &&
+        (!wallet.GetDDWallet() || wallet.GetDDWallet()->GetDDFromUTXO(entry.outpoint) != entry.carrier_value.value))
+        return "PAYMASTER_CAPITAL_CARRIER_MISMATCH";
+    return nullptr;
+}
+
 bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expected_plan,
                             int64_t now, PaymasterCapitalRelease& result, std::string& error,
                             bool recovery, bool cancel_uncreated, bool checkpoint_lost)
@@ -2608,27 +2635,8 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
     }
     for (const auto& entry : pool) {
         if (entry.state == PoolEntryState::SPENT || entry.state == PoolEntryState::RELEASED) continue;
-        // INVALIDATED is ambiguous too: do not drop conflict/reorg evidence.
-        if (entry.state != PoolEntryState::AVAILABLE || !entry.reservation_id.IsNull())
-            return fail("PAYMASTER_CAPITAL_RESERVED_OR_UNRESOLVED");
-        InputReservation reservation;
-        if (batch.ReadPaymasterReservationWithStatus(entry.outpoint, reservation) != DatabaseReadStatus::NOT_FOUND)
-            return fail("PAYMASTER_CAPITAL_INPUT_RESERVED_OR_UNREADABLE");
-        const auto* tx = wallet.GetWalletTx(entry.outpoint.hash);
-        if (!tx || entry.outpoint.n >= tx->tx->vout.size() || !confirmed(entry.outpoint.hash) ||
-            entry.confirmation_height <= 0 || wallet.IsSpent(entry.outpoint) ||
-            tx->tx->vout[entry.outpoint.n].scriptPubKey != entry.script_pub_key)
-            return fail("PAYMASTER_CAPITAL_OUTPUT_NOT_CONFIRMED_UNSPENT");
-        // Same per-asset rule as readiness and slot selection: internal DD
-        // protection of a carrier is not an operator veto.
-        if (ProviderPoolInputIsLocked(wallet, entry))
-            return fail("PAYMASTER_CAPITAL_COIN_MANUALLY_LOCKED");
-        if (!(wallet.IsMine(entry.script_pub_key) & ISMINE_SPENDABLE) ||
-            (entry.asset == PoolAsset::DGB && tx->tx->vout[entry.outpoint.n].nValue != entry.dgb_value.value))
-            return fail("PAYMASTER_CAPITAL_OUTPUT_MISMATCH");
-        if (entry.asset == PoolAsset::DD_CARRIER &&
-            (!wallet.GetDDWallet() || wallet.GetDDWallet()->GetDDFromUTXO(entry.outpoint) != entry.carrier_value.value))
-            return fail("PAYMASTER_CAPITAL_CARRIER_MISMATCH");
+        if (const char* blocker = PoolEntryReleaseBlocker(wallet, batch, entry, /*check_manual_lock=*/true))
+            return fail(blocker);
         if (entry.dgb_value.value < 0 || entry.carrier_value.value < 0 ||
             entry.dgb_value.value > std::numeric_limits<int64_t>::max() - result.dgb_satoshis ||
             entry.carrier_value.value > std::numeric_limits<int64_t>::max() - result.dd_cents)

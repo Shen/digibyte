@@ -153,12 +153,13 @@ CarrierWithdrawalResult WithdrawPaymasterCarrier(WalletContext& context, CWallet
                 [&](const ProviderPoolEntry& entry) {
                     return entry.outpoint == source;
                 });
+            // Same release rule as capital release; an operator lock is no
+            // veto because the slot only returns to ordinary wallet DD.
+            WalletBatch release_batch{wallet->GetDatabase()};
             if (found == readiness.pool_entries.end() ||
                 found->purpose != PoolPurpose::OPERATIONAL ||
                 found->asset != PoolAsset::DD_CARRIER ||
-                found->state != PoolEntryState::AVAILABLE ||
-                found->confirmation_height <= 0 ||
-                WITH_LOCK(wallet->cs_wallet, return wallet->IsSpent(found->outpoint))) {
+                PoolEntryReleaseBlocker(*wallet, release_batch, *found, /*check_manual_lock=*/false)) {
                 throw ApplicationError(
                     ErrorKind::WALLET,
                     "PAYMASTER_CARRIER_SLOT_NOT_RELEASABLE");
@@ -447,9 +448,7 @@ CarrierWithdrawalResult WithdrawPaymasterCarrier(WalletContext& context, CWallet
             if (source == pool.end() ||
                 source->purpose != PoolPurpose::OPERATIONAL ||
                 source->asset != PoolAsset::DD_CARRIER ||
-                source->state != PoolEntryState::AVAILABLE ||
-                source->confirmation_height <= 0 ||
-                wallet->IsSpent(source->outpoint)) {
+                PoolEntryReleaseBlocker(*wallet, batch, *source, /*check_manual_lock=*/false)) {
                 throw ApplicationError(
                     ErrorKind::WALLET,
                     "PAYMASTER_CARRIER_SLOT_NOT_RELEASABLE");

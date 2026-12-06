@@ -3908,6 +3908,23 @@ BOOST_AUTO_TEST_CASE(carrier_withdrawal_preview_owns_wallet_observation_lock)
         paymaster_app::CarrierWithdrawalParameters request;
         request.mode = CarrierWithdrawalMode::RELEASE_SLOT;
         request.source = carrier.outpoint;
+        const auto not_releasable = [](const ApplicationError& failure) {
+            return failure.code == "PAYMASTER_CARRIER_SLOT_NOT_RELEASABLE";
+        };
+        // RELEASE_SLOT shares the capital-release predicate: a carrier whose
+        // DD value the wallet cannot confirm, or one bound to an input
+        // reservation, is not released.
+        BOOST_CHECK_EXCEPTION(paymaster_app::WithdrawPaymasterCarrier(context, provider_wallet, request),
+                              ApplicationError, not_releasable);
+        provider_wallet.GetDDWallet()->AddDDUTXO(carrier.outpoint, 200);
+        InputReservation bound;
+        bound.outpoint = carrier.outpoint;
+        bound.request_id = "550e8400-e29b-41d4-a716-446655449401";
+        bound.session_id = GetRandHash();
+        BOOST_REQUIRE(WalletBatch{provider_wallet.GetDatabase()}.WritePaymasterReservation(bound));
+        BOOST_CHECK_EXCEPTION(paymaster_app::WithdrawPaymasterCarrier(context, provider_wallet, request),
+                              ApplicationError, not_releasable);
+        BOOST_REQUIRE(WalletBatch{provider_wallet.GetDatabase()}.ErasePaymasterReservation(carrier.outpoint));
         // Intentionally no caller-held wallet lock. IsSpent visits the abandoned
         // spend and its GetTxDepthInMainChain lock assertion in this fixture.
         const auto preview = paymaster_app::WithdrawPaymasterCarrier(context, provider_wallet, request);
