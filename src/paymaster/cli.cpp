@@ -607,10 +607,13 @@ public:
         OperatorFields(choices.liquidity, false);
         if (OperatorCustomize("Reserve counts and refill fee ceilings")) OperatorFields(choices.liquidity, true);
         for (;;) {
-            const int admission = choices.liquidity.find_value("target_admission_carriers").getInt<int>();
-            const int operational = choices.liquidity.find_value("target_operational_carriers").getInt<int>();
-            if ((paid && admission >= 3 && operational >= 1) ||
-                (!paid && admission == 0 && operational == 0)) break;
+            const auto& targets = choices.liquidity;
+            std::string target_error;
+            if (CheckSetupTargets(targets.find_value("target_admission_dgb").getInt<int64_t>(),
+                                  targets.find_value("target_operational_dgb").getInt<int64_t>(),
+                                  targets.find_value("target_admission_carriers").getInt<int64_t>(),
+                                  targets.find_value("target_operational_carriers").getInt<int64_t>(),
+                                  paid, target_error)) break;
             std::cout << "Customer-paid service needs at least 3 DD capacity-check reserves and 1 DD payment reserve. Sponsored-only pool preparation requires zero for both DD counts. Review the targets.\n";
             OperatorFields(choices.liquidity, true);
         }

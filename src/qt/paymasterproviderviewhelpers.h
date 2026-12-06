@@ -464,7 +464,9 @@ public:
                               .arg(dgb_capital)
                               .arg(capital ? PaymasterFormatDD(capital->carrier_cents) : tr("unavailable"));
         summary += QLatin1Char('\n') + tr("Payments require confirmed reserves and sufficient budgets.");
-        if (paid && (m_targets[2]->value() < 3 || m_targets[3]->value() < 1))
+        std::string target_error;
+        if (paid && !DigiDollar::Paymaster::CheckSetupTargets(m_targets[0]->value(), operational,
+                        m_targets[2]->value(), m_targets[3]->value(), /*user_paid=*/true, target_error))
             summary += QLatin1Char('\n') + tr("User-paid service needs at least three DD capacity checks and one DD payment reserve.");
         m_summary->setText(summary);
         m_summary->setToolTip(tr("This target controls refill, not the maximum number of payments. Lowering it offers a separate review of excess reserves before capital is released."));

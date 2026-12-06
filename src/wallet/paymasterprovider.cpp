@@ -2274,23 +2274,24 @@ bool SetPaymasterProviderLiquidityPolicy(
         error = "PAYMASTER_POLICY_NOT_FOUND";
         return false;
     }
-    const bool user_paid = PolicyAllowsFundingModel(
-        advertised, FundingModel::USER_PAID);
-    const bool has_carrier_targets =
-        policy.target_admission_carriers != 0 ||
-        policy.target_operational_carriers != 0;
-    if (user_paid != has_carrier_targets) {
-        error = user_paid
-            ? "PAYMASTER_USER_PAID_REQUIRES_CARRIER_TARGETS"
-            : "PAYMASTER_SPONSORED_LIQUIDITY_HAS_CARRIER_TARGETS";
-        return false;
-    }
-
     ProviderMaintenanceLedger ledger;
     ProviderLiquidityPolicy previous_policy;
     const auto ledger_status = ReadPaymasterMaintenanceState(batch, previous_policy, ledger);
     if (ledger_status != DatabaseReadStatus::FOUND && ledger_status != DatabaseReadStatus::NOT_FOUND) {
         error = "PAYMASTER_INVALID_MAINTENANCE_LEDGER";
+        return false;
+    }
+    // New targets must be complete for the advertised offer. RELEASE_SLOT may
+    // have stored a USER_PAID offer without operational carriers; editing other
+    // settings keeps exactly those released carrier targets, never new ones.
+    const bool user_paid = PolicyAllowsFundingModel(advertised, FundingModel::USER_PAID);
+    const bool keeps_released_carriers = user_paid && previous_policy.updated_at > 0 &&
+        previous_policy.target_admission_carriers >= REQUIRED_ADMISSION_SLOTS &&
+        policy.target_admission_carriers == previous_policy.target_admission_carriers &&
+        policy.target_operational_carriers == previous_policy.target_operational_carriers;
+    if (!keeps_released_carriers &&
+        !CheckProviderTargets(ProviderLiquidityTargets(policy), user_paid,
+                              ProviderTargetRule::CONFIGURATION, error)) {
         return false;
     }
     if (ledger_status == DatabaseReadStatus::NOT_FOUND) {

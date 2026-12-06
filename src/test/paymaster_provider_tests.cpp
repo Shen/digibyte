@@ -45,26 +45,41 @@ BOOST_AUTO_TEST_CASE(pool_targets_separate_new_funding_from_reviewed_retirement)
     auto sponsored = paid;
     sponsored.funding_models = FUNDING_MODEL_SPONSORED;
     sponsored.fee_rate_bps = 0;
+    constexpr auto STRUCTURE{ProviderTargetRule::STRUCTURE};
+    constexpr auto READINESS{ProviderTargetRule::READINESS};
+    constexpr auto CONFIGURATION{ProviderTargetRule::CONFIGURATION};
     const ProviderPoolTargets complete{3, 1, 3, 1};
-    BOOST_REQUIRE(ValidateProviderPoolFundingTargets(complete, paid, error));
-    BOOST_CHECK(!ValidateProviderPoolFundingTargets(complete, sponsored, error));
+    BOOST_REQUIRE(CheckProviderTargets(complete, paid, CONFIGURATION, error));
+    BOOST_CHECK(error.empty());
+    BOOST_CHECK(!CheckProviderTargets(complete, sponsored, CONFIGURATION, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_SPONSORED_POOL_HAS_CARRIERS");
+    // Readiness tolerates carriers left behind by a sponsored-only offer.
+    BOOST_CHECK(CheckProviderTargets(complete, sponsored, READINESS, error));
     const ProviderPoolTargets without_carriers{3, 1, 0, 0};
-    BOOST_REQUIRE(ValidateProviderPoolTargets(without_carriers, error));
-    BOOST_REQUIRE(ValidateProviderPoolFundingTargets(without_carriers, sponsored, error));
-    BOOST_CHECK(!ValidateProviderPoolFundingTargets(without_carriers, paid, error));
-    BOOST_CHECK_EQUAL(error, "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
+    BOOST_REQUIRE(CheckProviderTargets(without_carriers, paid, STRUCTURE, error));
+    BOOST_REQUIRE(CheckProviderTargets(without_carriers, sponsored, CONFIGURATION, error));
+    for (const auto rule : {READINESS, CONFIGURATION}) {
+        BOOST_CHECK(!CheckProviderTargets(without_carriers, paid, rule, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
+    }
     const ProviderPoolTargets released_last_carrier{3, 1, 3, 0};
-    BOOST_CHECK(ValidateProviderPoolTargets(released_last_carrier, error));
-    BOOST_CHECK(!ValidateProviderPoolFundingTargets(released_last_carrier, paid, error));
-    BOOST_CHECK_EQUAL(error, "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
-    BOOST_CHECK(ValidateProviderPoolFundingTargets({16, 16, 16, 16}, paid, error));
+    BOOST_CHECK(CheckProviderTargets(released_last_carrier, paid, STRUCTURE, error));
+    for (const auto rule : {READINESS, CONFIGURATION}) {
+        BOOST_CHECK(!CheckProviderTargets(released_last_carrier, paid, rule, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
+    }
+    BOOST_CHECK(CheckProviderTargets({16, 16, 16, 16}, paid, CONFIGURATION, error));
+    // Bounds and carrier pairing hold for every rule and offer: operational
+    // carriers need every admission carrier.
     for (const auto targets : {ProviderPoolTargets{2, 1, 3, 1}, {3, 0, 3, 1},
-             {3, 1, -1, 1}, {3, 1, 3, -1}, {17, 1, 3, 1}, {3, 17, 3, 1}, {3, 1, 17, 1}, {3, 1, 3, 17}}) {
-        BOOST_CHECK(!ValidateProviderPoolTargets(targets, error));
-        BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_POOL_TARGET");
-        BOOST_CHECK(!ValidateProviderPoolFundingTargets(targets, paid, error));
-        BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_POOL_TARGET");
+             {3, 1, -1, 1}, {3, 1, 3, -1}, {17, 1, 3, 1}, {3, 17, 3, 1}, {3, 1, 17, 1}, {3, 1, 3, 17},
+             {3, 1, 0, 1}, {3, 1, 1, 0}, {3, 1, 2, 1}}) {
+        for (const auto rule : {STRUCTURE, READINESS, CONFIGURATION}) {
+            for (const auto& offer : {paid, sponsored}) {
+                BOOST_CHECK(!CheckProviderTargets(targets, offer, rule, error));
+                BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_POOL_TARGET");
+            }
+        }
     }
 }
 

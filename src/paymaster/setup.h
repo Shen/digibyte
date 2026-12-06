@@ -31,8 +31,13 @@ struct SetupCapital {
     int64_t dgb_satoshis{0};
     int64_t carrier_cents{0};
 };
-/** Minimum reserve capital at a known provider fee ceiling. Invalid counts,
- * an unknown/nonpositive ceiling and totals outside MoneyRange have no value. */
+/** Operator view of CheckProviderTargets(CONFIGURATION): the rule the wallet
+ * applies before storing liquidity targets or funding a pool. */
+bool CheckSetupTargets(int64_t admission_dgb, int64_t operational_dgb,
+    int64_t admission_carriers, int64_t operational_carriers, bool user_paid, std::string& error);
+/** Minimum reserve capital at a known provider fee ceiling. Counts outside
+ * CheckProviderTargets(STRUCTURE), an unknown/nonpositive ceiling and totals
+ * outside MoneyRange have no value. */
 std::optional<SetupCapital> CalculateSetupCapital(int64_t maximum_network_fee_satoshis,
     int64_t admission_dgb, int64_t operational_dgb,
     int64_t admission_carriers, int64_t operational_carriers);

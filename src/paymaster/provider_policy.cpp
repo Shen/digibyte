@@ -190,35 +190,49 @@ bool IsProviderOperationalDGBValue(DGBSatoshis value, DGBSatoshis maximum_networ
     return value.value == fee->value || value.value - fee->value >= ProviderOperationalDGBChangeDust();
 }
 
-bool ValidateProviderPoolTargets(const ProviderPoolTargets& targets, std::string& error)
+bool CheckProviderTargets(const ProviderPoolTargets& targets, bool user_paid,
+                          ProviderTargetRule rule, std::string& error)
 {
     error.clear();
-    if (targets.admission < static_cast<int>(REQUIRED_ADMISSION_SLOTS) ||
-        targets.admission > MAX_PROVIDER_POOL_TARGET_SLOTS ||
-        targets.operational < 1 || targets.operational > MAX_PROVIDER_POOL_TARGET_SLOTS ||
-        targets.admission_carriers < 0 || targets.admission_carriers > MAX_PROVIDER_POOL_TARGET_SLOTS ||
-        targets.operational_carriers < 0 || targets.operational_carriers > MAX_PROVIDER_POOL_TARGET_SLOTS) {
+    constexpr int required{static_cast<int>(REQUIRED_ADMISSION_SLOTS)};
+    const auto in_range = [](int value, int minimum) {
+        return value >= minimum && value <= MAX_PROVIDER_POOL_TARGET_SLOTS;
+    };
+    // Operational carriers are only usable after admission proofs, so a
+    // carrier pool is either absent or has every admission carrier.
+    const bool carriers_paired = targets.admission_carriers == 0
+        ? targets.operational_carriers == 0
+        : targets.admission_carriers >= required;
+    if (!in_range(targets.admission, required) || !in_range(targets.operational, 1) ||
+        !in_range(targets.admission_carriers, 0) || !in_range(targets.operational_carriers, 0) ||
+        !carriers_paired) {
         error = "PAYMASTER_INVALID_POOL_TARGET";
+        return false;
+    }
+    if (rule == ProviderTargetRule::STRUCTURE) return true;
+    if (user_paid && (targets.admission_carriers < required || targets.operational_carriers < 1)) {
+        error = "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL";
+        return false;
+    }
+    if (rule == ProviderTargetRule::CONFIGURATION && !user_paid &&
+        (targets.admission_carriers != 0 || targets.operational_carriers != 0)) {
+        error = "PAYMASTER_SPONSORED_POOL_HAS_CARRIERS";
         return false;
     }
     return true;
 }
 
-bool ValidateProviderPoolFundingTargets(const ProviderPoolTargets& targets,
-                                       const ProviderPolicy& policy, std::string& error)
+bool CheckProviderTargets(const ProviderPoolTargets& targets, const ProviderPolicy& policy,
+                          ProviderTargetRule rule, std::string& error)
 {
-    if (!ValidateProviderPoolTargets(targets, error)) return false;
-    if (PolicyAllowsFundingModel(policy, FundingModel::USER_PAID)) {
-        if (targets.admission_carriers < static_cast<int>(REQUIRED_ADMISSION_SLOTS) ||
-            targets.operational_carriers < 1) {
-            error = "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL";
-            return false;
-        }
-    } else if (targets.admission_carriers != 0 || targets.operational_carriers != 0) {
-        error = "PAYMASTER_SPONSORED_POOL_HAS_CARRIERS";
-        return false;
-    }
-    return true;
+    return CheckProviderTargets(targets, PolicyAllowsFundingModel(policy, FundingModel::USER_PAID),
+                                rule, error);
+}
+
+ProviderPoolTargets ProviderLiquidityTargets(const ProviderLiquidityPolicy& policy)
+{
+    return {policy.target_admission_dgb, policy.target_operational_dgb,
+            policy.target_admission_carriers, policy.target_operational_carriers};
 }
 
 bool ValidateProviderSafetyPolicy(const ProviderSafetyPolicy& safety,
@@ -252,14 +266,8 @@ bool ValidateProviderSafetyPolicy(const ProviderSafetyPolicy& safety,
 bool ValidateProviderLiquidityPolicy(const ProviderLiquidityPolicy& policy,
                                      std::string& error)
 {
-    error.clear();
-    const bool carrier_targets_valid =
-        (policy.target_admission_carriers == 0
-             ? policy.target_operational_carriers == 0
-             : policy.target_admission_carriers >= REQUIRED_ADMISSION_SLOTS);
-    const bool pool_targets_valid = ValidateProviderPoolTargets(
-        {policy.target_admission_dgb, policy.target_operational_dgb,
-         policy.target_admission_carriers, policy.target_operational_carriers}, error);
+    const bool pool_targets_valid = CheckProviderTargets(
+        ProviderLiquidityTargets(policy), /*user_paid=*/false, ProviderTargetRule::STRUCTURE, error);
     const bool finite_limits =
         policy.maximum_maintenance_fee_per_transaction.value > 0 &&
         policy.maximum_maintenance_fee_per_hour.value >=
@@ -269,7 +277,6 @@ bool ValidateProviderLiquidityPolicy(const ProviderLiquidityPolicy& policy,
     if (policy.version != ProviderLiquidityPolicy::CURRENT_VERSION ||
         policy.updated_at <= 0 ||
         !pool_targets_valid ||
-        !carrier_targets_valid ||
         !MoneyRange(policy.maximum_maintenance_fee_per_transaction.value) ||
         !MoneyRange(policy.maximum_maintenance_fee_per_hour.value) ||
         !MoneyRange(policy.maximum_maintenance_fee_per_day.value) ||
@@ -284,23 +291,13 @@ bool ProviderLiquidityTargetsSatisfyPolicy(
     const ProviderLiquidityPolicy& liquidity_policy,
     const ProviderPolicy& provider_policy)
 {
+    // RELEASE_SLOT may store a USER_PAID offer whose last operational carrier
+    // was released. That state is valid but not startable until the operator
+    // raises the target again; sponsored-only offers need no DD carriers.
     std::string error;
-    if (!ValidateProviderLiquidityPolicy(liquidity_policy, error) ||
-        !ValidateProviderPolicy(provider_policy, error)) {
-        return false;
-    }
-
-    // The generic liquidity-policy format permits zero carrier targets so an
-    // operator can deliberately release the last carrier while retaining a
-    // USER_PAID offer for later use. That is a valid stored state, but it
-    // cannot restore provider readiness until the operator raises the targets
-    // again. Keep this policy-dependent invariant separate from serialization
-    // validation so sponsored-only providers still require no DD carriers.
-    if (PolicyAllowsFundingModel(provider_policy, FundingModel::USER_PAID)) {
-        return liquidity_policy.target_admission_carriers >=
-                   REQUIRED_ADMISSION_SLOTS &&
-               liquidity_policy.target_operational_carriers >= 1;
-    }
-    return true;
+    return ValidateProviderLiquidityPolicy(liquidity_policy, error) &&
+           ValidateProviderPolicy(provider_policy, error) &&
+           CheckProviderTargets(ProviderLiquidityTargets(liquidity_policy), provider_policy,
+                                ProviderTargetRule::READINESS, error);
 }
 } // namespace DigiDollar::Paymaster

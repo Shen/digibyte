@@ -535,9 +535,12 @@ plan. Saved older unsubmitted automatic maintenance transactions remain protecte
 and are reported as awaiting broadcast,
 separately from transactions observed in a relay pool awaiting confirmation.
 See [pool setup](digidollar-paymaster-pool-setup.md).
-Setup, liquidity policies and provider pool operations share
-`ValidateProviderPoolTargets`. New funding additionally uses
-`ValidateProviderPoolFundingTargets` for model-specific carrier requirements.
+Setup, liquidity policies, readiness, setup capital, the CLI and Qt share one
+target rule, `CheckProviderTargets` (`STRUCTURE`, `READINESS`,
+`CONFIGURATION`). Every stored target has bounds and paired carriers. New
+liquidity targets and new funding need the offered model's carriers; a
+USER_PAID setter call cannot store targets that readiness would refuse. A
+released last operational carrier stays stored when other settings change.
 Exact saved-target retirement and DGB-only release retain structural validation;
 reducing reserves does not enable service or assert complete payment capacity.
 Funded DD plans are revalidated through `ValidateDigiDollarTransferPlan` under

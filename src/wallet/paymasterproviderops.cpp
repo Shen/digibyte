@@ -743,7 +743,7 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
     const bool execute = parameters.execute;
     const ProviderPoolTargets targets{admission, operational, admission_carriers, operational_carriers};
     std::string target_error;
-    if (!ValidateProviderPoolTargets(targets, target_error))
+    if (!CheckProviderTargets(targets, /*user_paid=*/false, ProviderTargetRule::STRUCTURE, target_error))
         throw ApplicationError(ErrorKind::INVALID_INPUT, target_error);
     const int64_t fee_limit = parameters.maximum_fee;
     if (fee_limit <= 0 || !MoneyRange(fee_limit) || fee_limit > MAX_MONEY / 2) {
@@ -761,7 +761,7 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
     } else if (!GetPaymasterProviderPolicy(*wallet, policy)) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_POLICY_NOT_FOUND");
     }
-    if (!ValidateProviderPoolFundingTargets(targets, policy, target_error))
+    if (!CheckProviderTargets(targets, policy, ProviderTargetRule::CONFIGURATION, target_error))
         throw ApplicationError(ErrorKind::INVALID_INPUT, target_error);
     std::vector<ProviderPoolEntry> existing;
     std::string refresh_error;
@@ -1180,7 +1180,7 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
     }
     const ProviderPoolTargets targets{admission, operational, admission_carriers, operational_carriers};
     std::string target_error;
-    if (!ValidateProviderPoolTargets(targets, target_error))
+    if (!CheckProviderTargets(targets, /*user_paid=*/false, ProviderTargetRule::STRUCTURE, target_error))
         throw ApplicationError(ErrorKind::INVALID_INPUT, target_error);
     ProviderPolicy policy;
     if (!GetPaymasterProviderPolicy(*wallet, policy)) {
@@ -1189,7 +1189,8 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
     // An exact saved target may deliberately retain fewer carriers
     // after a slot release/model change. Releasing excess neither
     // enables the provider nor establishes payment readiness.
-    if (!expected_revision && !dgb_only && !ValidateProviderPoolFundingTargets(targets, policy, target_error))
+    if (!expected_revision && !dgb_only &&
+        !CheckProviderTargets(targets, policy, ProviderTargetRule::CONFIGURATION, target_error))
         throw ApplicationError(ErrorKind::INVALID_INPUT, target_error);
     std::vector<ProviderPoolEntry> entries;
     if (!GetPaymasterProviderPoolEntries(*wallet, entries)) {

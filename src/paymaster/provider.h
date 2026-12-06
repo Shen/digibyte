@@ -813,13 +813,25 @@ struct ProviderPoolTargets {
     int admission_carriers{0};
     int operational_carriers{0};
 };
-/** Structural limits also apply to retirement of a previously reviewed pool. */
-bool ValidateProviderPoolTargets(const ProviderPoolTargets& targets, std::string& error);
-/** New funding additionally requires complete resources for the offered model.
- * Exact saved-target retirement and DGB-only release use structural limits:
- * removing capital neither enables service nor promises payment readiness. */
-bool ValidateProviderPoolFundingTargets(const ProviderPoolTargets& targets,
-                                       const ProviderPolicy& policy, std::string& error);
+/** Which guarantee a set of provider liquidity targets must give. One rule
+ * serves stored liquidity policy, readiness, pool funding, setup capital and
+ * the operator views.
+ *  - STRUCTURE: slot bounds, at least REQUIRED_ADMISSION_SLOTS admission DGB
+ *    slots, and carrier pairing (operational carriers need admission
+ *    carriers). Retiring a reviewed pool needs no more: removing capital
+ *    neither enables service nor promises payment readiness.
+ *  - READINESS: STRUCTURE and, for a USER_PAID offer,
+ *    REQUIRED_ADMISSION_SLOTS admission carriers plus one operational
+ *    carrier. Carriers left behind by a sponsored-only offer are tolerated.
+ *  - CONFIGURATION: READINESS and no carriers for a sponsored-only offer.
+ *    New targets and new pool funding use this rule.
+ * Errors: PAYMASTER_INVALID_POOL_TARGET, PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL,
+ * PAYMASTER_SPONSORED_POOL_HAS_CARRIERS. */
+enum class ProviderTargetRule { STRUCTURE, READINESS, CONFIGURATION };
+bool CheckProviderTargets(const ProviderPoolTargets& targets, bool user_paid,
+                          ProviderTargetRule rule, std::string& error);
+bool CheckProviderTargets(const ProviderPoolTargets& targets, const ProviderPolicy& policy,
+                          ProviderTargetRule rule, std::string& error);
 /** Pure validators shared by setup and provider admission; no wallet/node access. */
 bool ValidateProviderFundingSafetyLimits(const FundingSafetyLimits& limits, bool required,
                                         DGBSatoshis advertised_maximum, std::string& error);
@@ -1022,12 +1034,14 @@ bool IsActiveProviderPoolState(PoolEntryState state);
  * full 99-cent headroom. This is eligibility for new work, never a reason to
  * release a protected carrier or change an already bound Capacity snapshot. */
 bool IsProviderCarrierUsable(DDCents carrier, const ProviderPolicy* policy = nullptr);
+ProviderPoolTargets ProviderLiquidityTargets(const ProviderLiquidityPolicy& policy);
 bool ValidateProviderLiquidityPolicy(const ProviderLiquidityPolicy& policy,
                                      std::string& error);
-/** Return whether the saved targets can ever satisfy the advertised
- * provider policy. A USER_PAID offer needs carrier capacity for both
- * admission proofs and an actual payment; a deliberate zero operational
- * carrier target therefore keeps that offer configured but not startable. */
+/** Return whether the saved targets satisfy CheckProviderTargets(READINESS)
+ * for the advertised provider policy. A USER_PAID offer needs carrier
+ * capacity for both admission proofs and an actual payment; a released last
+ * operational carrier therefore keeps that offer configured but not
+ * startable. */
 bool ProviderLiquidityTargetsSatisfyPolicy(
     const ProviderLiquidityPolicy& liquidity_policy,
     const ProviderPolicy& provider_policy);

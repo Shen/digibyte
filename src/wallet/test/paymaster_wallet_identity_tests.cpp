@@ -2885,7 +2885,7 @@ BOOST_AUTO_TEST_CASE(rebalance_saved_targets_do_not_assert_provider_readiness)
     policy.maximum_network_fee = DGBSatoshis{20000000};
     ProviderLiquidityPolicy liquidity;
     liquidity.target_admission_carriers = 3;
-    liquidity.target_operational_carriers = 0; // Explicitly released last DD slot.
+    liquidity.target_operational_carriers = 1;
     liquidity.updated_at = 102;
     {
         LOCK(provider_wallet.cs_wallet);
@@ -2894,6 +2894,9 @@ BOOST_AUTO_TEST_CASE(rebalance_saved_targets_do_not_assert_provider_readiness)
         BOOST_REQUIRE(CreatePaymasterIdentity(provider_wallet, "Retained targets", 100, identity, error));
         BOOST_REQUIRE(SetPaymasterProviderPolicy(provider_wallet, policy, 101, error));
         BOOST_REQUIRE(SetPaymasterProviderLiquidityPolicy(provider_wallet, liquidity, 102, error));
+        // Explicitly released last DD slot, stored as RELEASE_SLOT does.
+        liquidity.target_operational_carriers = 0;
+        BOOST_REQUIRE(WalletBatch{provider_wallet.GetDatabase()}.WritePaymasterLiquidityPolicy(liquidity));
         BOOST_REQUIRE(WalletBatch{provider_wallet.GetDatabase()}.WritePaymasterProviderPool({}));
     }
     WalletContext context;
@@ -4009,6 +4012,64 @@ BOOST_AUTO_TEST_CASE(liquidity_approval_binds_provider_policy_atomically)
     BOOST_CHECK_EQUAL(saved.updated_at, 2000);
     BOOST_CHECK_EXCEPTION(paymaster_app::SaveLiquidityPolicy(context, provider_wallet, liquidity, 1002, GetProviderPolicyHash(policy)),
         ApplicationError, [](const ApplicationError& failure) { return failure.code == "PAYMASTER_LIQUIDITY_POLICY_CHANGED"; });
+}
+
+BOOST_AUTO_TEST_CASE(liquidity_setter_rejects_new_targets_a_user_paid_offer_cannot_use)
+{
+    CWallet provider_wallet{m_node.chain.get(), "liquidity-target-rule-test", CreateMockableWalletDatabase()};
+    {
+        LOCK(provider_wallet.cs_wallet);
+        provider_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        provider_wallet.SetupDescriptorScriptPubKeyMans();
+    }
+    ProviderIdentityRecord identity;
+    std::string error;
+    BOOST_REQUIRE(CreatePaymasterIdentity(provider_wallet, "liquidity target rule", 1000, identity, error));
+    ProviderPolicy policy;
+    policy.funding_models = FUNDING_MODEL_USER_PAID;
+    policy.fee_rate_bps = 50;
+    policy.min_payment = DDCents{100};
+    policy.max_payment = DDCents{1000000};
+    policy.maximum_network_fee = DGBSatoshis{MIN_ADMISSION_DGB_SATOSHIS};
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderPolicy(provider_wallet, policy, 1001, error), error);
+    ProviderLiquidityPolicy liquidity;
+    liquidity.target_admission_dgb = 3;
+    liquidity.target_operational_dgb = 1;
+    liquidity.target_admission_carriers = 3;
+    liquidity.target_operational_carriers = 0;
+    liquidity.updated_at = 1002;
+    auto& db = GetMockableDatabase(provider_wallet);
+    const auto before = db.m_records;
+    // A USER_PAID offer can never start with these targets; storing them
+    // would only report TARGETS_INCOMPLETE later.
+    for (const auto& carriers : {std::pair{3, 0}, std::pair{0, 0}}) {
+        liquidity.target_admission_carriers = carriers.first;
+        liquidity.target_operational_carriers = carriers.second;
+        BOOST_CHECK(!SetPaymasterProviderLiquidityPolicy(provider_wallet, liquidity, 1002, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
+        BOOST_CHECK(db.m_records == before);
+    }
+    liquidity.target_admission_carriers = 3;
+    liquidity.target_operational_carriers = 1;
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(provider_wallet, liquidity, 1002, error), error);
+
+    // RELEASE_SLOT stores the released last operational carrier directly.
+    liquidity.target_operational_carriers = 0;
+    liquidity.updated_at = 1003;
+    BOOST_REQUIRE(WalletBatch{provider_wallet.GetDatabase()}.WritePaymasterLiquidityPolicy(liquidity));
+    BOOST_CHECK(!ProviderLiquidityTargetsSatisfyPolicy(liquidity, policy));
+    // Editing other settings keeps exactly that released state ...
+    liquidity.automatic_replenishment = !liquidity.automatic_replenishment;
+    liquidity.updated_at = 1004;
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(provider_wallet, liquidity, 1004, error), error);
+    // ... but new carrier targets must again be complete for the offer.
+    liquidity.target_admission_carriers = 4;
+    liquidity.updated_at = 1005;
+    BOOST_CHECK(!SetPaymasterProviderLiquidityPolicy(provider_wallet, liquidity, 1005, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
+    liquidity.target_operational_carriers = 1;
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderLiquidityPolicy(provider_wallet, liquidity, 1005, error), error);
+    BOOST_CHECK(ProviderLiquidityTargetsSatisfyPolicy(liquidity, policy));
 }
 
 BOOST_AUTO_TEST_CASE(provider_safety_policy_time_never_regresses_below_accounting_high_water)

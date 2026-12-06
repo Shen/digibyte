@@ -3,10 +3,12 @@
 #include <boost/test/unit_test.hpp>
 #include <common/args.h>
 #include <paymaster/cli.h>
+#include <paymaster/directory.h>
 #include <paymaster/provider.h>
 #include <paymaster/setup.h>
 #include <paymaster/txbuilder.h>
 #include <consensus/amount.h>
+#include <array>
 #include <iostream>
 #include <stdexcept>
 #include <sstream>
@@ -387,10 +389,25 @@ BOOST_AUTO_TEST_CASE(target_capital_requires_a_known_fee_and_checks_money_range)
     // Just above the executable fee a slot also needs standard BIP86 change,
     // exactly as readiness and funding require.
     const int64_t ceiling{MIN_PAYMASTER_TX_FEE + 1};
-    const auto change = CalculateSetupCapital(ceiling, 0, 1, 0, 0);
+    const auto change = CalculateSetupCapital(ceiling, 3, 1, 0, 0);
     BOOST_REQUIRE(change);
-    BOOST_CHECK_EQUAL(change->dgb_satoshis, MinimumProviderOperationalDGBValue(DGBSatoshis{ceiling}));
-    BOOST_CHECK_GT(change->dgb_satoshis, ceiling);
+    const int64_t payment_slot{change->dgb_satoshis - 3 * MIN_ADMISSION_DGB_SATOSHIS};
+    BOOST_CHECK_EQUAL(payment_slot, MinimumProviderOperationalDGBValue(DGBSatoshis{ceiling}));
+    BOOST_CHECK_GT(payment_slot, ceiling);
+    // Capital is only shown for targets the wallet could store: the shared
+    // rule needs three admission slots and paired carriers.
+    for (const auto& counts : {std::array<int64_t, 4>{0, 1, 0, 0}, {2, 1, 3, 1}, {3, 1, 0, 1},
+             {3, 1, 2, 1}, {3, 1, 1, 0}, {int64_t{1} << 40, 1, 0, 0}})
+        BOOST_CHECK(!CalculateSetupCapital(50000000, counts[0], counts[1], counts[2], counts[3]));
+    std::string error;
+    BOOST_CHECK(CheckSetupTargets(3, 1, 3, 1, /*user_paid=*/true, error));
+    BOOST_CHECK(!CheckSetupTargets(3, 1, 3, 0, /*user_paid=*/true, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
+    BOOST_CHECK(CheckSetupTargets(3, 1, 0, 0, /*user_paid=*/false, error));
+    BOOST_CHECK(!CheckSetupTargets(3, 1, 3, 1, /*user_paid=*/false, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_SPONSORED_POOL_HAS_CARRIERS");
+    BOOST_CHECK(!CheckSetupTargets(3, 1, 0, 1, /*user_paid=*/false, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_POOL_TARGET");
     for (const int64_t fee : {int64_t{-1}, int64_t{0}, MAX_MONEY + 1})
         BOOST_CHECK(!CalculateSetupCapital(fee, 3, 1, 3, 1));
     BOOST_CHECK(!CalculateSetupCapital(50000000, -1, 1, 3, 1));
@@ -903,7 +920,12 @@ BOOST_AUTO_TEST_CASE(setup_checks_core_policy_budgets_and_pool_before_writes)
     rejects(bad, "PAYMASTER_SPONSORED_POOL_HAS_CARRIERS");
     bad.pool.pushKV("admission_carrier_slots", 0);
     bad.pool.pushKV("operational_carrier_slots", 0);
-    BOOST_CHECK_NO_THROW(CheckSetupChoices(bad)); // Stored liquidity targets remain a separate Core policy.
+    // The plan always saves these liquidity targets; the Core setter refuses
+    // carriers for a sponsored-only offer, so setup refuses them before any write.
+    rejects(bad, "PAYMASTER_SPONSORED_POOL_HAS_CARRIERS");
+    bad.liquidity.pushKV("target_admission_carriers", 0);
+    bad.liquidity.pushKV("target_operational_carriers", 0);
+    BOOST_CHECK_NO_THROW(CheckSetupChoices(bad));
     bad = good;
     bad.display_name = "invalid/name";
     rejects(bad, "PAYMASTER_INVALID_DISPLAY_NAME");

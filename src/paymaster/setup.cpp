@@ -102,15 +102,34 @@ UniValue SetupDefaultLiquidity(bool user_paid)
 {
     return SetupLiquidityPreset(user_paid, 1);
 }
+namespace {
+bool CheckSetupTargetCounts(int64_t admission_dgb, int64_t operational_dgb,
+    int64_t admission_carriers, int64_t operational_carriers, bool user_paid,
+    ProviderTargetRule rule, std::string& error)
+{
+    // Out-of-range counts become -1 so the shared rule rejects them.
+    const auto count = [](int64_t value) {
+        return value < 0 || value > MAX_PROVIDER_POOL_TARGET_SLOTS ? -1 : static_cast<int>(value);
+    };
+    return CheckProviderTargets({count(admission_dgb), count(operational_dgb),
+                                 count(admission_carriers), count(operational_carriers)},
+                                user_paid, rule, error);
+}
+} // namespace
+bool CheckSetupTargets(int64_t admission_dgb, int64_t operational_dgb,
+    int64_t admission_carriers, int64_t operational_carriers, bool user_paid, std::string& error)
+{
+    return CheckSetupTargetCounts(admission_dgb, operational_dgb, admission_carriers,
+                                  operational_carriers, user_paid, ProviderTargetRule::CONFIGURATION, error);
+}
 std::optional<SetupCapital> CalculateSetupCapital(int64_t maximum_network_fee_satoshis,
     int64_t admission_dgb, int64_t operational_dgb,
     int64_t admission_carriers, int64_t operational_carriers)
 {
+    std::string error;
     if (maximum_network_fee_satoshis <= 0 || !MoneyRange(maximum_network_fee_satoshis) ||
-        admission_dgb < 0 || admission_dgb > MAX_PROVIDER_POOL_TARGET_SLOTS ||
-        operational_dgb < 1 || operational_dgb > MAX_PROVIDER_POOL_TARGET_SLOTS ||
-        admission_carriers < 0 || admission_carriers > MAX_PROVIDER_POOL_TARGET_SLOTS ||
-        operational_carriers < 0 || operational_carriers > MAX_PROVIDER_POOL_TARGET_SLOTS) return std::nullopt;
+        !CheckSetupTargetCounts(admission_dgb, operational_dgb, admission_carriers, operational_carriers,
+                                /*user_paid=*/false, ProviderTargetRule::STRUCTURE, error)) return std::nullopt;
     const int64_t admission = MIN_ADMISSION_DGB_SATOSHIS * admission_dgb;
     // Same per-slot minimum as readiness, slot selection and funding: a fee
     // ceiling above the executable fee needs room for standard BIP86 change.
@@ -921,14 +940,16 @@ void CheckSetupChoices(const SetupChoices& choices)
     liquidity.maximum_maintenance_fee_per_hour = DGBSatoshis{choices.liquidity.find_value("maximum_maintenance_fee_per_hour_satoshis").getInt<int64_t>()};
     liquidity.maximum_maintenance_fee_per_day = DGBSatoshis{choices.liquidity.find_value("maximum_maintenance_fee_per_day_satoshis").getInt<int64_t>()};
     liquidity.updated_at = 1;
-    if (!ValidateProviderLiquidityPolicy(liquidity, error)) throw std::runtime_error(error);
-    if (!ProviderLiquidityTargetsSatisfyPolicy(liquidity, policy)) throw std::runtime_error("PAYMASTER_USER_PAID_REQUIRES_CARRIER_POOL");
+    if (!ValidateProviderLiquidityPolicy(liquidity, error) ||
+        !CheckProviderTargets(ProviderLiquidityTargets(liquidity), policy, ProviderTargetRule::CONFIGURATION, error))
+        throw std::runtime_error(error);
 
     const int admission = choices.pool.find_value("admission_dgb_slots").getInt<int>();
     const int operational = choices.pool.find_value("operational_dgb_slots").getInt<int>();
     const int carriers = choices.pool.find_value("admission_carrier_slots").getInt<int>();
     const int operational_carriers = choices.pool.find_value("operational_carrier_slots").getInt<int>();
-    if (!ValidateProviderPoolFundingTargets({admission, operational, carriers, operational_carriers}, policy, error))
+    if (!CheckProviderTargets({admission, operational, carriers, operational_carriers}, policy,
+                              ProviderTargetRule::CONFIGURATION, error))
         throw std::runtime_error(error);
     if (!choices.pool.find_value("maximum_fee_satoshis").isNull()) {
         const auto fee = choices.pool.find_value("maximum_fee_satoshis").getInt<int64_t>();
