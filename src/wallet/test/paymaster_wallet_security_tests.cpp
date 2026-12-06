@@ -10049,7 +10049,8 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
                                          bool exercise_payment_executor = false,
                                          bool exercise_background_cleanup = false,
                                          bool receive_only = false,
-                                         bool exercise_provider_conflicts = false)
+                                         bool exercise_provider_conflicts = false,
+                                         bool original_wins = false)
 {
     auto& m_node = setup.m_node;
     auto& context = setup.context;
@@ -10144,6 +10145,7 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
     session.user_inputs = {COutPoint{minted.vtx.at(1)->GetHash(), 1}};
     ProviderAttempt original_attempt{fixture.attempt};
     std::optional<ProviderQuoteFixture> conflict_original;
+    std::optional<CMutableTransaction> original_final;
     if (confirmed_before_result) {
         // Native observations deliberately require a retained original attempt:
         // a tombstone's txid alone is never a receipt. Keep the actual original
@@ -10223,6 +10225,7 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
         CMutableTransaction unused_final;
         BOOST_REQUIRE_MESSAGE(BuildDurableClientFinalFixture(client, environment, original,
             now, session, unused_result, unused_final, error), error);
+        original_final = unused_final;
         if (exercise_provider_conflicts) conflict_original = original;
         if (exercise_payment_executor) {
             {
@@ -10395,7 +10398,7 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
     policy.updated_at = now;
     ClientFeeLedger ledger;
     ledger.accounting_time_high_water = now;
-    if (permanent_provider_loss) {
+    if (permanent_provider_loss || original_wins) {
         policy.maximum_service_fee_per_day = DDCents{200};
         BOOST_REQUIRE_MESSAGE(ReserveClientFee(ledger, policy, original_attempt.commit_key, DDCents{5}, now, error), error);
     }
@@ -10561,6 +10564,66 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
     }
     if (!confirmed_before_result) {
         ExerciseFirstProviderRecoveryCommit(m_node, recovery, provider_key, funding.vtx.at(2), result.result, now);
+    }
+    if (original_wins) {
+        // The user also signed a recovery, but the original provider's final
+        // spends the same DD input first and confirms.
+        BOOST_REQUIRE(confirmed_before_result && original_final);
+        const auto original_txid = CTransaction{*original_final}.GetHash();
+        const CBlock mined = setup.CreateAndProcessBlock({*original_final}, CScript() << OP_TRUE);
+        BOOST_REQUIRE(mined.GetHash() == WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip()->GetBlockHash()));
+        const auto update_client_tip = [&] {
+            IndexWaitSynced(*g_txindex);
+            const auto tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
+            LOCK(client.cs_wallet);
+            client.SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
+        };
+        update_client_tip();
+        {
+            LOCK(client.cs_wallet);
+            BOOST_REQUIRE(client.AddToWallet(mined.vtx.at(1),
+                TxStateConfirmed{mined.GetHash(), *m_node.chain->getHeight(), 1}));
+        }
+        bool completed{false};
+        BOOST_REQUIRE_MESSAGE(store.CompleteClientConfirmedFinal(session.request_id, GetTime(), completed, error), error);
+        BOOST_CHECK(!completed);
+        // The recovery provider's result now fails its chain checks.
+        const auto encoded = SerializePaymasterSecurityObject(result);
+        AlternativeRecoverySubmit expected_submit;
+        expected_submit.request_id = session.request_id;
+        expected_submit.session_id = session.session_id;
+        expected_submit.recovery_provider_id = recovery.recovery_provider_id;
+        BOOST_REQUIRE(manager.QueueOutboundDirectMessage(45, SecurityTestId(seed, 129), 100, expected_submit, now));
+        BOOST_REQUIRE_EQUAL(manager.TakeOutboundDirectMessages(45, 1, now).size(), 1U);
+        BOOST_REQUIRE(manager.EnqueueNetworkDirectMessage(45, Hash(encoded), encoded.size(), result, now,
+            45, {1, 2, 3}, DirectAdmissionClass::RECOVERY) == DirectEnqueueResult::ACCEPTED);
+        const auto refresh = [&] {
+            return paymaster_app::ResolvePaymasterSession(context, client,
+                paymaster_app::ClientSessionLookup{session.request_id}, "refresh", {});
+        };
+        // While the session stays open the failed result is still reported.
+        BOOST_CHECK_THROW(refresh(), ApplicationError);
+        for (int depth = 1; depth < DEFAULT_REORG_SAFETY_DEPTH; ++depth)
+            setup.CreateAndProcessBlock({}, CScript() << OP_TRUE);
+        update_client_tip();
+        const auto refreshed = refresh();
+        BOOST_REQUIRE(store.GetSessionByRequestId(session.request_id, session));
+        BOOST_CHECK(session.state == SessionState::CONFIRMED);
+        BOOST_CHECK(session.final_txid == original_txid);
+        BOOST_CHECK(session.recovery_txid.IsNull());
+        BOOST_REQUIRE(WalletBatch{client.GetDatabase()}.ReadPaymasterClientFeeLedger(ledger));
+        const auto fee_state = [&](const uint256& commit_key) {
+            const auto fee = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+                [&](const auto& entry) { return entry.commit_key == commit_key; });
+            BOOST_REQUIRE(fee != ledger.reservations.end());
+            return fee->state;
+        };
+        BOOST_CHECK(fee_state(response.recovery_commit_key) == BudgetReservationState::RELEASED);
+        BOOST_CHECK(fee_state(original_attempt.commit_key) == BudgetReservationState::SPENT);
+        PaymasterSessionObservation observation;
+        BOOST_REQUIRE_MESSAGE(store.GetSessionObservation(session, observation, error), error);
+        BOOST_CHECK(observation.PaymentConfirmed(session.state));
+        return;
     }
     if (confirmed_before_result && !receive_only) {
         const CBlock confirmed = setup.CreateAndProcessBlock({final_transaction}, CScript() << OP_TRUE);
@@ -11082,6 +11145,16 @@ BOOST_FIXTURE_TEST_CASE(client_recovery_confirmed_before_first_result_survives_e
                         ClientRecoveryReadSetup)
 {
     ExerciseClientRecoveryResult(*this, /*confirmed_before_result=*/true);
+}
+
+BOOST_FIXTURE_TEST_CASE(client_original_beating_signed_recovery_completes_and_releases_recovery_fee,
+                        ClientRecoveryReadSetup)
+{
+    ExerciseClientRecoveryResult(*this, /*confirmed_before_result=*/true,
+        /*exercise_provider_history=*/false, /*exercise_quote_intake=*/false,
+        /*observe_without_result=*/false, /*permanent_provider_loss=*/false,
+        /*exercise_payment_executor=*/false, /*exercise_background_cleanup=*/false,
+        /*receive_only=*/false, /*exercise_provider_conflicts=*/false, /*original_wins=*/true);
 }
 
 BOOST_FIXTURE_TEST_CASE(client_recovery_mempool_final_without_result_retries_exact_authorization,

@@ -116,7 +116,9 @@ changes with selected regression evidence, not proof against every variant.
 - Tor hides some routing information; it does not guarantee anonymity against
   traffic analysis or a compromised endpoint.
 - Recovery transactions can race the original and need confirmations. A local
-  cancellation action cannot revoke an already valid remote signature.
+  cancellation action cannot revoke an already valid remote signature. If the
+  original wins against a signed recovery, the session completes as paid at
+  the safety depth and the recovery fee reservation is released.
 
 New restricted sponsorship is disabled. Legacy artifact readers/recovery support
 must not be confused with permission for fresh restricted signing.

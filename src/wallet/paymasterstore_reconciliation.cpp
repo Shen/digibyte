@@ -1007,7 +1007,15 @@ bool PaymasterStore::CompleteClientConfirmedFinal(const std::string& request_id,
             return false;
         }
         if (status == DatabaseReadStatus::FOUND && !ValidateAlternativeRecoveryRecordShape(recovery, error)) return false;
-        if (status == DatabaseReadStatus::NOT_FOUND || recovery.phase != AlternativeRecoveryPhase::USER_SIGNED) {
+        if (status == DatabaseReadStatus::FOUND && recovery.phase == AlternativeRecoveryPhase::USER_SIGNED) {
+            const auto* observed = m_wallet.GetWalletTx(recovery.recovery_response.manifest.unsigned_txid);
+            if (observed && m_wallet.GetTxDepthInMainChain(*observed) >= DEFAULT_REORG_SAFETY_DEPTH) {
+                transaction = observed->tx;
+            }
+        }
+        // A signed recovery and the original spend the same user inputs, so
+        // the original can still win that race; check it like any payment.
+        if (!transaction) {
             if (!session.final_txid.IsNull()) return true;
             const uint256& attempt_id = session.attempt_ids.back();
             ProviderAttempt attempt;
@@ -1021,9 +1029,6 @@ bool PaymasterStore::CompleteClientConfirmedFinal(const std::string& request_id,
                  attempt.state != AttemptState::AMBIGUOUS)) return true;
             return CompleteClientConfirmedPayment(request_id, attempt.attempt_id, now, completed, error);
         }
-        const auto* observed = m_wallet.GetWalletTx(recovery.recovery_response.manifest.unsigned_txid);
-        if (!observed || m_wallet.GetTxDepthInMainChain(*observed) < DEFAULT_REORG_SAFETY_DEPTH) return true;
-        transaction = observed->tx;
     }
     // Same local-completion contract as an ordinary payment: no remote result
     // is synthesized. Spent-prevout reconstruction requires the opaque exact

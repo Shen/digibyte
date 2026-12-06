@@ -901,7 +901,10 @@ retains authority at 239 confirmations and after a disconnect, rejects altered
 witnesses, rolls back failed commits, then settles through public refresh at
 240 confirmations without a provider result. Require separate recovery/payment
 status, spent recovery fee, released original fee and idempotent tombstone replay.
-Keep incoming signed-result retention and ordinary DGB/DD balance/selection,
+In the reverse race the original final beats a USER-signed recovery: refresh
+still reports the failing recovery result while the session is open, then
+completes it at 240 confirmations as paid, with the recovery fee released and
+the original fee spent. Keep incoming signed-result retention and ordinary DGB/DD balance/selection,
 manual-lock and database regressions in the adjacent selection.
 
 For Qt use the filters below with `paymasterSendControllerClockAndEffects`,

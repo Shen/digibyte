@@ -1035,8 +1035,16 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
     PaymasterStore store{*wallet};
     DigiDollar::Paymaster::PaymentSession session;
     if (!FindClientSession(lookup, store, session)) ThrowClientSessionNotFound(store);
+    // A result that fails its checks, such as a recovery the original already
+    // beat, must not stop refresh from completing the session on local chain
+    // evidence. It is reported only while the session stays open.
+    std::exception_ptr receive_failure;
     if (action == "refresh") {
-        ReceiveAvailableClientResults(context, *wallet, session, GetTime());
+        try {
+            ReceiveAvailableClientResults(context, *wallet, session, GetTime());
+        } catch (...) {
+            receive_failure = std::current_exception();
+        }
         wallet->BlockUntilSyncedToCurrentChain();
     }
     if (context.paymaster && context.paymaster->Enabled()) {
@@ -1071,10 +1079,16 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
     if (action == "refresh") {
         bool locally_completed{false};
         std::string completion_error;
-        if (!CompleteClientConfirmedFinal(*wallet, store, session.request_id, GetTime(), locally_completed, completion_error))
+        if (!CompleteClientConfirmedFinal(*wallet, store, session.request_id, GetTime(), locally_completed, completion_error)) {
+            if (receive_failure) std::rethrow_exception(receive_failure);
             throw ApplicationError(ErrorKind::WALLET, completion_error);
+        }
         if (locally_completed && !store.GetSessionByRequestId(session.request_id, session))
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_DATABASE_READ");
+        if (receive_failure && session.state != SessionState::CONFIRMED &&
+            session.state != SessionState::CANCELED_SAFE) {
+            std::rethrow_exception(receive_failure);
+        }
         std::string history_error;
         if (!store.ReconcileClientPaymentHistory(session.request_id, history_error))
             wallet->WalletLogPrintf("Paymaster refreshed payment history update deferred: %s\n", history_error);

@@ -1677,6 +1677,30 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
             error = "PAYMASTER_CLIENT_FEE_RESERVATION_MISSING";
             return false;
         }
+        // An alternative recovery spends the same user inputs. With the
+        // original at safety depth it can no longer confirm: release its fee.
+        uint256 recovery_id;
+        const auto index_status = batch.ReadPaymasterAlternativeRecoveryRequestWithStatus(request_id, recovery_id);
+        if (index_status == DatabaseReadStatus::FOUND) {
+            AlternativeRecoveryRecord recovery;
+            if (batch.ReadPaymasterAlternativeRecoveryWithStatus(recovery_id, recovery) != DatabaseReadStatus::FOUND ||
+                recovery.provider_side || recovery.session_id != session.session_id) {
+                error = "PAYMASTER_RECOVERY_DATABASE_READ";
+                return false;
+            }
+            const auto recovery_fee = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+                [&](const ClientFeeReservation& entry) {
+                    return entry.commit_key == recovery.recovery_response.recovery_commit_key;
+                });
+            if (recovery_fee != ledger.reservations.end() && recovery_fee->state == BudgetReservationState::RESERVED) {
+                const uint256 recovery_commit_key{recovery_fee->commit_key};
+                if (!ReleaseClientFee(ledger, recovery_commit_key, now, error)) return false;
+                write_ledger = true;
+            }
+        } else if (index_status != DatabaseReadStatus::NOT_FOUND) {
+            error = "PAYMASTER_ALTERNATIVE_RECOVERY_INDEX_DATABASE_READ";
+            return false;
+        }
     }
     attempt.updated_at = std::max(attempt.updated_at, now);
     session.final_txid = attempt.final_txid;
