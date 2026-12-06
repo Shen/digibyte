@@ -1831,10 +1831,14 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                 break;
             }
             // The resumable window is bounded: an unsigned order without a
-            // live attempt ends at its deadline and releases its inputs.
+            // live attempt ends at its deadline and releases its inputs. A
+            // CANDIDATE that never received a quote (for example after a
+            // crash before the reply) has no authorization; the client may
+            // close it (CanCloseUnsigned), so it does not keep the order alive.
             if (session.state == SessionState::INPUTS_RESERVED && session.created_at > 0 &&
                 now >= session.created_at + DEFAULT_RETRY_SECONDS) {
                 bool live_attempt{false};
+                std::vector<ProviderAttempt> unquoted;
                 for (const uint256& attempt_id : session.attempt_ids) {
                     ProviderAttempt attempt;
                     if (!batch.ReadPaymasterAttempt(attempt_id, attempt) ||
@@ -1842,8 +1846,14 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                         error = "PAYMASTER_ATTEMPT_SESSION_CONFLICT";
                         return false;
                     }
-                    if (attempt.state == AttemptState::CANDIDATE ||
-                        (attempt.state == AttemptState::QUOTED && attempt.quote_expires_at > now)) {
+                    const bool unquoted_candidate = attempt.state == AttemptState::CANDIDATE &&
+                        attempt.commit_key.IsNull() && attempt.signed_quote.empty() &&
+                        attempt.user_signed_psbt.empty() && attempt.final_transaction.empty() &&
+                        attempt.final_txid.IsNull();
+                    if (unquoted_candidate) {
+                        unquoted.push_back(std::move(attempt));
+                    } else if (attempt.state == AttemptState::CANDIDATE ||
+                               (attempt.state == AttemptState::QUOTED && attempt.quote_expires_at > now)) {
                         live_attempt = true;
                         break;
                     }
@@ -1856,8 +1866,18 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                     }
                     session.pending_phase = PendingPhase::NONE;
                     session.updated_at = std::max(session.updated_at, now);
+                    for (ProviderAttempt& attempt : unquoted) {
+                        if (!ApplyState(attempt, AttemptState::REJECTED, StateRule::CLIENT_UNSIGNED_CLOSURE)) {
+                            error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
+                            return false;
+                        }
+                        attempt.updated_at = std::max(attempt.updated_at, now);
+                    }
                     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
                     if (!batch.WritePaymasterSession(session)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+                    for (const ProviderAttempt& attempt : unquoted) {
+                        if (!batch.WritePaymasterAttempt(attempt)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+                    }
                     if (!erase_input_reservations(session)) {
                         return Abort(batch, error, "PAYMASTER_RESERVATION_NOT_EXPIRABLE");
                     }

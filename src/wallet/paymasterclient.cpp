@@ -1992,13 +1992,10 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
             subtract_fee && error == "PAYMASTER_NO_ELIGIBLE_OFFER"
                 ? "PAYMASTER_NO_EXACT_GROSS_OFFER"
                 : error;
-        if (have_persisted_session) {
-            std::string abandon_error;
-            if (!store.AbandonUnsignedClientSession(
-                    request_id, now, abandon_error)) {
-                throw ApplicationError(ErrorKind::WALLET, abandon_error);
-            }
-        }
+        // A resumed order keeps its inputs and attempts unchanged: another
+        // offer may appear within its own attempt limit and order window,
+        // which the expiry job bounds. Fallback and abandon_unsigned remain
+        // explicit actions.
         throw ApplicationError(ErrorKind::WALLET, selection_error,
             have_persisted_session ? ErrorDisposition::RECONCILE : ErrorDisposition::RETRY_BEFORE_EXECUTION,
                 !have_persisted_session && paymaster_app::ClientSessionAbsenceProvable(store));

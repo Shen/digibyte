@@ -371,8 +371,11 @@ older operation.
 Client quote expiry ends only that attempt. Tip reconciliation keeps the unsigned
 order and its input reservations while its saved attempt limit allows another
 provider and less than 24 hours have passed since creation; only an explicit
-resume or `fallback` contacts another provider. After that window, or with no
-attempts left, the order fails and releases its inputs.
+resume or `fallback` contacts another provider. A resume that finds no
+eligible offer returns RECONCILE and changes nothing. After that window, or
+with no attempts left, the order fails and releases its inputs. A CANDIDATE
+attempt that never received quote data (for example after a crash before the
+reply) does not extend the window; it closes as REJECTED with the order.
 Client unsigned cancellation closes only work proven unsigned. Late responses
 cannot revive approval after closure. Signed or ambiguous client work remains
 protected and exposes only Core-permitted actions. Cancel-to-self is an on-chain
