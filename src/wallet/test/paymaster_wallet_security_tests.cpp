@@ -2497,6 +2497,17 @@ BOOST_AUTO_TEST_CASE(checkpoint_recovery_retirement_fences_other_copies)
     const auto guarded_records = database.m_records;
     BOOST_REQUIRE(CheckPaymasterCapitalRecoveryCheckpoint(database, revision, error));
     BOOST_CHECK(database.m_records == guarded_records);
+    // An open maintenance execution blocks recovery like a lost-checkpoint
+    // release, even without a native binding.
+    BOOST_REQUIRE(database.MakeBatch()->Write(std::string{"pmnativeexec"}, uint16_t{1}));
+    BOOST_CHECK(!CheckPaymasterCapitalRecoveryCheckpoint(database, revision, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_INCOMPLETE_OPERATION");
+    uint256 evidence;
+    BOOST_CHECK(!CheckPaymasterLostCheckpointRecovery(database, evidence, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_INCOMPLETE_OPERATION");
+    BOOST_REQUIRE(database.MakeBatch()->Erase(std::string{"pmnativeexec"}));
+    BOOST_CHECK(database.m_records == guarded_records);
+    BOOST_REQUIRE(CheckPaymasterCapitalRecoveryCheckpoint(database, revision, error));
     BOOST_REQUIRE(batch.TxnBegin());
     BOOST_CHECK(!batch.RetirePaymasterCheckpoint(uint256::ONE));
     BOOST_REQUIRE(batch.TxnAbort());

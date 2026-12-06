@@ -693,6 +693,19 @@ fs::path PaymasterCheckpointPath(const uint256& genesis, const uint256& provider
 #endif
 }
 
+namespace {
+/** True only when neither a native binding nor a maintenance execution record
+ * exists. An unreadable record counts as open: an unfinished maintenance
+ * broadcast must block every release of provider authority. */
+bool NoOpenNativeOperation(WalletDatabase& database)
+{
+    NativeBinding binding;
+    PaymasterMaintenanceExecution execution;
+    return database.MakeBatch()->ReadWithStatus(NATIVE_BINDING_KEY, binding) == DatabaseReadStatus::NOT_FOUND &&
+           WalletBatch{database}.ReadPaymasterMaintenanceExecutionWithStatus(execution) == DatabaseReadStatus::NOT_FOUND;
+}
+} // namespace
+
 bool CheckPaymasterCheckpoint(WalletDatabase& database, std::string& error)
 {
     error.clear();
@@ -735,9 +748,8 @@ bool CheckPaymasterCheckpoint(WalletDatabase& database, std::string& error)
         error = "PAYMASTER_MAINTENANCE_RECOVERY_REVIEW_REQUIRED";
         return false;
     }
-    NativeBinding orphan;
-    if (execution_status == DatabaseReadStatus::NOT_FOUND &&
-        batch->ReadWithStatus(NATIVE_BINDING_KEY, orphan) != DatabaseReadStatus::NOT_FOUND) {
+    // Without an execution record, any native binding is an orphan.
+    if (execution_status == DatabaseReadStatus::NOT_FOUND && !NoOpenNativeOperation(database)) {
         error = "PAYMASTER_MAINTENANCE_RECOVERY_REVIEW_REQUIRED";
         return false;
     }
@@ -766,12 +778,13 @@ bool CheckPaymasterCapitalRecoveryCheckpoint(WalletDatabase& database,
         error = "PAYMASTER_CAPITAL_RECOVERY_REQUIRES_RESTORED_WALLET";
         return false;
     }
-    auto raw = database.MakeBatch();
-    NativeBinding binding;
-    if (raw->ReadWithStatus(NATIVE_BINDING_KEY, binding) != DatabaseReadStatus::NOT_FOUND) {
+    // Same gate as a lost-checkpoint release: an open execution record is an
+    // unfinished operation too (review 6ad57a4, B-6).
+    if (!NoOpenNativeOperation(database)) {
         error = "PAYMASTER_PROVIDER_CHECKPOINT_INCOMPLETE_OPERATION";
         return false;
     }
+    auto raw = database.MakeBatch();
     PaymasterCheckpoint current;
     bool enrolled{false};
     if (!ReadCurrent(*raw, identity.provider_id, current, enrolled) || !enrolled ||
@@ -809,14 +822,11 @@ bool CheckPaymasterLostCheckpointRecovery(WalletDatabase& database,
         error = "PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED";
         return false;
     }
-    auto raw = database.MakeBatch();
-    NativeBinding binding;
-    PaymasterMaintenanceExecution execution;
-    if (raw->ReadWithStatus(NATIVE_BINDING_KEY, binding) != DatabaseReadStatus::NOT_FOUND ||
-        batch.ReadPaymasterMaintenanceExecutionWithStatus(execution) != DatabaseReadStatus::NOT_FOUND) {
+    if (!NoOpenNativeOperation(database)) {
         error = "PAYMASTER_PROVIDER_CHECKPOINT_INCOMPLETE_OPERATION";
         return false;
     }
+    auto raw = database.MakeBatch();
     PaymasterCheckpoint retired;
     return ReadLostCheckpoint(*raw, identity.provider_id, retired, evidence, error);
 }
