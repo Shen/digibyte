@@ -4,8 +4,10 @@
 
 /** \file
  * Closed state-transition rules for durable client sessions and attempts.
- * Terminal states are immutable and repeated transitions are idempotent,
- * preventing delayed network results from reopening or rewriting authority.
+ * Workflow rules never leave a terminal state and repeated transitions are
+ * idempotent, preventing delayed network results from reopening or rewriting
+ * authority. Only CHAIN_OBSERVATION moves a terminal state, between chain
+ * observation states, when a reorganization disconnects the transaction.
  */
 
 #include <paymaster/reservation.h>

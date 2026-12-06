@@ -3786,8 +3786,9 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
         PaymentIntent active_intent;
         PaymasterQuote active_quote;
         LOCK(expired.cs_wallet);
+        // The deadline itself is no longer current (IsPaymasterAuthorizationCurrent).
         BOOST_CHECK(!wallet::paymaster_app::FindDurableClientAuthorizationAttempt(expired, reopened,
-            restored, accepted_quote.client_manifest.expires_at + 1, active, active_intent, active_quote, error));
+            restored, accepted_quote.client_manifest.expires_at, active, active_intent, active_quote, error));
         BOOST_CHECK(error.empty());
         BOOST_REQUIRE(reopened.GetAttempt(quoted.attempt_id, active));
         BOOST_CHECK(active.state == AttemptState::REJECTED);

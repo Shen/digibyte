@@ -912,8 +912,10 @@ bool ReleaseProviderBudget(ProviderBudgetLedger& ledger,
                            std::string& error);
 /** Require one persistent provider-budget row to be the exact reservation
  * authorized by the immutable provider manifest. A historical policy hash is
- * accepted only while completing or recovering an already durable exact
- * provider signature; it cannot authorize a new signature. */
+ * accepted for a quote whose exact budget reservation is already durable: that
+ * quote may still be signed, completed or recovered after a later policy
+ * change. Every other reservation and manifest field must match exactly, so
+ * the exception never authorizes different terms. */
 bool ValidateProviderBudgetReservationBinding(
     const ProviderAuthorizationManifest& manifest,
     const ProviderAttempt& attempt,

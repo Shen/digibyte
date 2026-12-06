@@ -399,7 +399,7 @@ bool PaymasterStore::GetClientAuthorizationState(
     // authority. Every unsigned classification uses the same complete proof.
     if (!RequireNoClientAuthorizationEvidence(batch, current, error)) return false;
     const bool expired_unsigned = accepted && attempt.state == AttemptState::QUOTED &&
-        now > attempt.client_manifest.expires_at;
+        !IsPaymasterAuthorizationCurrent(attempt.client_manifest.expires_at, now);
     if (attempt.state == AttemptState::REJECTED || attempt.state == AttemptState::QUOTE_EXPIRED || expired_unsigned) {
         if (accepted) {
             ClientFeeLedger fees;

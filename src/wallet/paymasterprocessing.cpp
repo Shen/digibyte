@@ -355,7 +355,7 @@ PaymentResult SubmitPaymasterTransactionWithGuard(CWallet& target, PartiallySign
                 attempt, authorized_intent, authorized_quote,
                 authorized_template, error) ||
             attempt.provider_manifest.manifest_id.IsNull() ||
-            now > attempt.provider_manifest.expires_at ||
+            !IsPaymasterAuthorizationCurrent(attempt.provider_manifest.expires_at, now) ||
             !ValidateProviderAuthorizationManifest(
                 attempt.provider_manifest, authorized_intent,
                 authorized_quote, authorized_template, error)) {

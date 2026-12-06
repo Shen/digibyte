@@ -1339,7 +1339,7 @@ bool QueuePersistedPaymasterSubmit(
     }
     if (!LoadAttemptAuthorizationArtifacts(
             attempt, authorized_intent, authorized_quote, authorized_template, error) ||
-        now > attempt.client_manifest.expires_at ||
+        !IsPaymasterAuthorizationCurrent(attempt.client_manifest.expires_at, now) ||
         !ValidateClientAuthorizationManifest(
             attempt.client_manifest, authorized_intent, authorized_quote,
             attempt.capacity_snapshot, authorized_template, error)) {
@@ -1667,8 +1667,8 @@ bool GetValidatedClientAuthorizationCommitment(
     CollaborativePSBTTemplate trusted;
     if (!LoadAttemptAuthorizationArtifacts(attempt, intent, quote, trusted, error) ||
         attempt.client_manifest.manifest_id.IsNull() ||
-        (attempt.state == AttemptState::QUOTED && now > attempt.quote_expires_at) ||
-        now > attempt.client_manifest.expires_at ||
+        (attempt.state == AttemptState::QUOTED && !IsPaymasterAuthorizationCurrent(attempt.quote_expires_at, now)) ||
+        !IsPaymasterAuthorizationCurrent(attempt.client_manifest.expires_at, now) ||
         !ValidateClientAuthorizationManifest(
             attempt.client_manifest, intent, quote, attempt.capacity_snapshot,
             trusted, error)) {
