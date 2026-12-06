@@ -108,6 +108,16 @@ namespace {
     }
 
 #ifdef ENABLE_WALLET
+    /** Unreadable Paymaster reservations make the list unknown; report that
+     * as an error instead of a smaller balance. */
+    std::vector<DDUtxo> ListKnownDDUTXOs(const DigiDollarWallet& dd_wallet, bool include_unconfirmed)
+    {
+        bool availability_known{true};
+        std::vector<DDUtxo> utxos = dd_wallet.GetDDUTXOs(include_unconfirmed, &availability_known);
+        if (!availability_known) throw JSONRPCError(RPC_WALLET_ERROR, "DigiDollar spendable balance unavailable");
+        return utxos;
+    }
+
     bool HasPendingDigiDollarRedeem(const wallet::CWallet& wallet, const uint256& position_id)
     {
         const auto* dd_wallet = wallet.GetDDWallet();
@@ -2610,17 +2620,7 @@ RPCHelpMan sendmanydigidollar()
                 }
             }
 
-            const CAmount balance = dd_wallet->GetSpendableDDBalance();
-            if (total_amount > balance) {
-                const CAmount pending_balance = dd_wallet->GetPendingDDBalance();
-                if (total_amount <= balance + pending_balance) {
-                    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                        "Insufficient confirmed DD balance; please wait for prior DigiDollar transfer confirmation and try again.");
-                }
-                throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                    strprintf("Insufficient DD balance (have %d cents, need %d cents)",
-                             balance, total_amount));
-            }
+            wallet::CheckDigiDollarSpendable(*dd_wallet, total_amount);
             std::vector<COutPoint> selected_inputs;
             const std::vector<COutPoint>* preset_dd_inputs = nullptr;
             if (OptionalParamIsSet(request, 3)) {
@@ -3875,7 +3875,7 @@ RPCHelpMan listdigidollaraddresses()
 
             // Build address->balance map from DD UTXOs.
             std::map<std::string, CAmount> addressBalances;
-            std::vector<DDUtxo> utxos = dd_wallet->GetDDUTXOs();
+            std::vector<DDUtxo> utxos = ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/false);
             for (const auto& utxo : utxos) {
                 // Look up the prevout to get the scriptPubKey
                 const wallet::CWalletTx* wtx = pwallet->GetWalletTx(utxo.outpoint.hash);
@@ -4142,7 +4142,7 @@ RPCHelpMan getdigidollarbalance()
                 }
 
                 if (includeWatchOnly || !pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-                    std::vector<DDUtxo> utxos = dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/minConf == 0);
+                    std::vector<DDUtxo> utxos = ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/minConf == 0);
                     for (const auto& utxo : utxos) {
                         CTxOut txout;
                         int depth = 0;
@@ -4171,7 +4171,7 @@ RPCHelpMan getdigidollarbalance()
                 // Get total wallet balance
                 if (includeWatchOnly || !pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
                     std::map<std::string, CAmount> confirmedAddressBalances;
-                    std::vector<DDUtxo> utxos = dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/minConf == 0);
+                    std::vector<DDUtxo> utxos = ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/minConf == 0);
                     for (const auto& utxo : utxos) {
                         CTxOut txout;
                         int depth = 0;
@@ -4308,7 +4308,7 @@ static RPCHelpMan ListDigiDollarUnspentRpc(const std::string& rpc_name)
 
             UniValue results(UniValue::VARR);
             std::set<uint256> trusted_parents;
-            for (const DDUtxo& dd_utxo : dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/true)) {
+            for (const DDUtxo& dd_utxo : ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/true)) {
                 CTxOut txout;
                 int depth = 0;
                 bool safe = false;

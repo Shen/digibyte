@@ -594,7 +594,10 @@ public:
      * DD UTXOs; read-only display code may opt in to include pending outputs.
      * @return Vector of DD UTXOs (output index 1 of each DDTimeLock)
      */
-    std::vector<DDUtxo> GetDDUTXOs(bool include_unconfirmed = false) const;
+    /** Unreserved, unlocked DD outputs. An unreadable Paymaster reservation
+     * is excluded and clears *availability_known, so a caller can report
+     * the list as unavailable instead of complete. */
+    std::vector<DDUtxo> GetDDUTXOs(bool include_unconfirmed = false, bool* availability_known = nullptr) const;
 
     /**
      * Get DD amount from UTXO using DDTimeLock cache

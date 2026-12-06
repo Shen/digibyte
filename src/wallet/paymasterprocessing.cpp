@@ -2532,6 +2532,25 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     return result;
 }
 
+bool AwaitsClientAuthorization(SessionState state)
+{
+    return state == SessionState::INPUTS_RESERVED || state == SessionState::AWAITING_WALLET_UNLOCK ||
+           state == SessionState::AWAITING_USER_SIGNATURE || state == SessionState::AUTHORIZED;
+}
+
+/** Record that USER signing waits for an unlock, then report UNLOCK. */
+[[noreturn]] void ThrowPaymasterUnlockRequired(PaymasterStore& store, const PaymentSession& session, int64_t now)
+{
+    std::string error;
+    if ((session.state == SessionState::INPUTS_RESERVED || session.state == SessionState::AWAITING_WALLET_UNLOCK ||
+         session.state == SessionState::AWAITING_USER_SIGNATURE) &&
+        !store.TransitionSession(session.request_id, SessionState::AWAITING_WALLET_UNLOCK,
+                                 PendingPhase::NONE, {}, now, error)) {
+        throw ApplicationError(ErrorKind::WALLET, error);
+    }
+    throw ApplicationError(ErrorKind::UNLOCK, "Wallet unlock is required to sign Paymaster USER inputs");
+}
+
 } // namespace
 
 ProviderProcessingResult ProcessPaymasterRequests(WalletContext& context, CWallet& target, ExecutionMode mode)
@@ -2959,6 +2978,12 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
                 ErrorKind::INVALID_INPUT,
                 error.empty() ? "PAYMASTER_CAPACITY_NOT_CURRENT" : error);
         }
+        // Check the lock before accepting: an accepted but unsigned
+        // authorization would otherwise report authorization_required=false
+        // after the unlock was cancelled (review 6ad57a4, C-6).
+        if (wallet->IsLocked() && candidate.tx && AwaitsClientAuthorization(session.state)) {
+            ThrowPaymasterUnlockRequired(store, session, std::max(now, session.updated_at));
+        }
         if (!store.AcceptClientAuthorization(
                 session.request_id, attempt.attempt_id,
                 *supplied_authorization_commitment, now, error) ||
@@ -2985,11 +3010,7 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
         throw ApplicationError(ErrorKind::WALLET, "Paymaster quote expired");
     }
 
-    if (candidate.tx &&
-        session.state != DigiDollar::Paymaster::SessionState::INPUTS_RESERVED &&
-        session.state != DigiDollar::Paymaster::SessionState::AWAITING_WALLET_UNLOCK &&
-        session.state != DigiDollar::Paymaster::SessionState::AWAITING_USER_SIGNATURE &&
-        session.state != DigiDollar::Paymaster::SessionState::AUTHORIZED) {
+    if (candidate.tx && !AwaitsClientAuthorization(session.state)) {
         throw ApplicationError(ErrorKind::WALLET,
                            "Paymaster session is not awaiting a user authorization");
     }
@@ -3002,18 +3023,7 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
             throw ApplicationError(ErrorKind::WALLET, "Persisted Paymaster PSBT is corrupt");
         }
     } else {
-        if (wallet->IsLocked()) {
-            if ((session.state == DigiDollar::Paymaster::SessionState::INPUTS_RESERVED ||
-                 session.state == DigiDollar::Paymaster::SessionState::AWAITING_WALLET_UNLOCK ||
-                 session.state == DigiDollar::Paymaster::SessionState::AWAITING_USER_SIGNATURE) &&
-                !store.TransitionSession(session.request_id,
-                                         DigiDollar::Paymaster::SessionState::AWAITING_WALLET_UNLOCK,
-                                         DigiDollar::Paymaster::PendingPhase::NONE, {}, operation_now, error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
-            }
-            throw ApplicationError(ErrorKind::UNLOCK,
-                               "Wallet unlock is required to sign Paymaster USER inputs");
-        }
+        if (wallet->IsLocked()) ThrowPaymasterUnlockRequired(store, session, operation_now);
         if (session.state == DigiDollar::Paymaster::SessionState::INPUTS_RESERVED ||
             session.state == DigiDollar::Paymaster::SessionState::AWAITING_WALLET_UNLOCK) {
             if (!store.TransitionSession(session.request_id,

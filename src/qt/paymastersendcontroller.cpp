@@ -767,7 +767,8 @@ bool SendController::decodeSnapshot(const UniValue& result,
         snapshot.confirmation_state != QStringLiteral("unconfirmed") &&
         snapshot.confirmation_state != QStringLiteral("payment_confirmed") &&
         snapshot.confirmation_state != QStringLiteral("recovery_confirmed") &&
-        snapshot.confirmation_state != QStringLiteral("conflicted")) {
+        snapshot.confirmation_state != QStringLiteral("conflicted") &&
+        snapshot.confirmation_state != QStringLiteral("unknown")) {
         error = QStringLiteral("unknown confirmation state");
         return false;
     }

@@ -144,8 +144,14 @@ returns an action envelope containing `session` and current permitted actions.
 | `status=pending`, or a txid/mempool observation | Track the existing order and known transaction. This is not confirmed recipient payment. |
 | `status=success`, `payment_confirmed=true` | Verify the returned order/recipient/amount binding and local confirmation evidence. Apply any application-required additional confirmation policy separately. |
 | `confirmation_state=recovery_confirmed` | Funds recovered to the wallet, not payment to the recipient; do not mark an invoice paid. |
+| `status=unknown`, `observation_available=false` | The local chain read failed, or a pruned terminal record keeps no proof. Neither paid nor unpaid: re-read later and do not start a new payment. |
 | `final=true` with canceled/failed/conflicted status | Terminal order, not success. Inspect the financial result before deciding what the user should do next. |
 | Read failure, unsupported persisted version or unexpectedly missing known order | Treat outcome as unknown. Preserve IDs/evidence and investigate; do not release application obligations or send a new payment automatically. |
+
+When a Paymaster reservation record cannot be read, `getdigidollarbalance`,
+`listdigidollaraddresses`, `listdigidollarunspent`, `senddigidollar` and
+`sendmanydigidollar` fail with `DigiDollar spendable balance unavailable`
+instead of reporting a smaller balance.
 
 Confirmation can change on reorg. Re-read the current view instead of treating
 a previously observed success string as irrevocable settlement. Missing optional
@@ -212,7 +218,8 @@ visible until detailed inspection proves safe closure. Qt follows these pages
 before allowing a new transfer and reads the selected session separately.
 
 High-level send/session responses include `status`, `final`,
-`payment_confirmed` and, when available, `payment_view`. `final=true` alone
+`payment_confirmed` and, when available, `payment_view` and
+`observation_available`. `final=true` alone
 is not successful recipient payment: cancellation/recovery can also be final.
 Require local confirmation of the intended payment. Low-level quote/PSBT/submit
 responses need not use this envelope; consult same-build RPC help.

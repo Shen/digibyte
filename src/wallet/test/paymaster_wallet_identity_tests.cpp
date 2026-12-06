@@ -1218,6 +1218,10 @@ BOOST_AUTO_TEST_CASE(unreadable_paymaster_locks_fail_closed_for_coin_selection)
     BOOST_CHECK_EQUAL(unavailable.confirmed_total, 9000);
     BOOST_CHECK_EQUAL(unavailable.spendable, 0);
     BOOST_CHECK_EQUAL(unavailable.paymaster_reserved, 0);
+    // The output list reports the same gap instead of looking complete.
+    bool listed_known{true};
+    BOOST_CHECK(dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/false, &listed_known).empty());
+    BOOST_CHECK(!listed_known);
     {
         LOCK(m_wallet.cs_wallet);
         PaymasterInputReservations reservations{&m_wallet};
@@ -1235,6 +1239,8 @@ BOOST_AUTO_TEST_CASE(unreadable_paymaster_locks_fail_closed_for_coin_selection)
     BOOST_CHECK(available.availability_known);
     BOOST_CHECK_EQUAL(available.confirmed_total, 9000);
     BOOST_CHECK_EQUAL(available.spendable, 9000);
+    BOOST_CHECK_EQUAL(dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/false, &listed_known).size(), 1U);
+    BOOST_CHECK(listed_known);
 }
 
 BOOST_AUTO_TEST_CASE(paymaster_input_scan_reuses_pool_without_cross_scan_cache)

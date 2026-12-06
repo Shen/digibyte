@@ -90,6 +90,24 @@ RPCResult PaymasterTransportResult()
     }};
 }
 
+RPCResult PaymasterObservationAvailableResult()
+{
+    return {RPCResult::Type::BOOL, "observation_available", /*optional=*/true,
+            "False when the local chain observation failed or a terminal record keeps no proof; status is then unknown"};
+}
+
+RPCResult PaymasterStatusResult()
+{
+    return {RPCResult::Type::STR, "status",
+            "success, canceled, failed, conflicted, pending, or unknown; success requires a locally confirmed recipient payment"};
+}
+
+RPCResult PaymasterConfirmationStateResult()
+{
+    return {RPCResult::Type::STR, "confirmation_state",
+            "unconfirmed, payment_confirmed, recovery_confirmed, conflicted, or unknown"};
+}
+
 RPCResult PaymasterPaymentViewResult()
 {
     const auto transaction = [](const char* key, bool recipient) {

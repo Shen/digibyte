@@ -4595,17 +4595,28 @@ std::vector<WalletCollateralPosition> DigiDollarWallet::GetDDTimeLocks(bool acti
     }
 }
 
-std::vector<DDUtxo> DigiDollarWallet::GetDDUTXOs(bool include_unconfirmed) const {
+std::vector<DDUtxo> DigiDollarWallet::GetDDUTXOs(bool include_unconfirmed, bool* availability_known) const {
     auto locks = LockDDWallet();
     wallet::PaymasterInputReservations paymaster_inputs{m_wallet};
     std::vector<DDUtxo> utxos;
+    if (availability_known) *availability_known = true;
 
     LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: GetDDUTXOs - Scanning dd_utxos map (FIX #1)\n");
 
     // FIX #1: Use actual tracked UTXOs instead of assuming positions
     for (const auto& [outpoint, dd_amount] : dd_utxos) {
-        if (m_wallet && (paymaster_inputs.IsReserved(outpoint) || m_wallet->IsManuallyLockedCoin(outpoint))) {
-            continue;
+        if (m_wallet) {
+            const auto reservation = paymaster_inputs.GetReservationStatus(outpoint);
+            if (reservation != wallet::DatabaseReadStatus::NOT_FOUND) {
+                // Spent outputs are never listed, so their records cannot
+                // make the list incomplete.
+                if (reservation != wallet::DatabaseReadStatus::FOUND && availability_known &&
+                    !m_wallet->IsSpent(outpoint)) {
+                    *availability_known = false;
+                }
+                continue;
+            }
+            if (m_wallet->IsManuallyLockedCoin(outpoint)) continue;
         }
         // Verify UTXO is still unspent in wallet
         if (m_wallet && m_wallet->IsSpent(outpoint)) {

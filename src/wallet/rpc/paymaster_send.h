@@ -38,6 +38,10 @@ std::optional<UniValue> PrepareDigiDollarFeeFunding(
     const JSONRPCRequest& request, CWallet& wallet, DigiDollarWallet& dd_wallet,
     const std::string& addressStr, CAmount amount,
     const PaymasterSendOptions& options, const std::vector<COutPoint>* preset_dd_inputs);
+/** Ordinary DD affordability for senddigidollar and sendmanydigidollar.
+ * Unreadable reservation state is reported as unavailable, never as a
+ * zero balance. */
+void CheckDigiDollarSpendable(const DigiDollarWallet& dd_wallet, CAmount amount);
 } // namespace wallet
 
 #endif // DIGIBYTE_WALLET_RPC_PAYMASTER_SEND_H

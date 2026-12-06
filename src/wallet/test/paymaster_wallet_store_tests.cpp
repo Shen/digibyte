@@ -1784,6 +1784,7 @@ BOOST_FIXTURE_TEST_CASE(session_payment_view_is_read_only_and_reorg_sensitive, P
     const UniValue confirmed = SessionToJSON(session, &store);
     BOOST_CHECK_EQUAL(confirmed.find_value("status").get_str(), "success");
     BOOST_CHECK(confirmed.find_value("payment_confirmed").get_bool());
+    BOOST_CHECK(confirmed.find_value("observation_available").get_bool());
     const UniValue& payment = confirmed.find_value("payment_view").find_value("payment");
     BOOST_CHECK_EQUAL(payment.find_value("confirmations").getInt<int>(), 1);
     BOOST_CHECK_EQUAL(payment.find_value("block_hash").get_str(), block_hash.GetHex());
@@ -1810,12 +1811,18 @@ BOOST_FIXTURE_TEST_CASE(session_payment_view_is_read_only_and_reorg_sensitive, P
     }
     const UniValue invalid = SessionToJSON(session, &store);
     BOOST_CHECK(!invalid.find_value("payment_confirmed").get_bool());
+    // A failed observation is unknown, never "pending" or "unconfirmed".
+    BOOST_CHECK(!invalid.find_value("observation_available").get_bool());
+    BOOST_CHECK_EQUAL(invalid.find_value("status").get_str(), "unknown");
+    BOOST_CHECK_EQUAL(invalid.find_value("confirmation_state").get_str(), "unknown");
+    BOOST_CHECK_EQUAL(invalid.find_value("broadcast_state").get_str(), "unknown");
     BOOST_CHECK_EQUAL(invalid.find_value("payment_view").find_value("error").get_str(),
                       "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH");
     // A tombstone retains identity and terminal state, never payment proof.
     session.attempt_ids.clear();
     const UniValue pruned = SessionToJSON(session, &store);
-    BOOST_CHECK_EQUAL(pruned.find_value("status").get_str(), "pending");
+    BOOST_CHECK_EQUAL(pruned.find_value("status").get_str(), "unknown");
+    BOOST_CHECK(!pruned.find_value("observation_available").get_bool());
     BOOST_CHECK(!pruned.find_value("payment_view").find_value("payment").find_value("details_available").get_bool());
     BOOST_CHECK_EQUAL(database.m_write_count, 0U);
     BOOST_CHECK(database.m_records == records);

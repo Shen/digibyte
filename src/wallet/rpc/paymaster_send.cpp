@@ -205,6 +205,12 @@ std::optional<UniValue> PrepareDigiDollarFeeFunding(
         return finalize_paymaster_result(RequestAutomaticPaymasterQuote(
             request, addressStr, amount, send_options, preset_dd_inputs));
     }
+    CheckDigiDollarSpendable(dd_wallet, amount);
+    return std::nullopt;
+}
+
+void CheckDigiDollarSpendable(const DigiDollarWallet& dd_wallet, CAmount amount)
+{
     const auto summary = dd_wallet.GetDDBalanceSummary();
     if (!summary.availability_known) {
         throw JSONRPCError(RPC_WALLET_ERROR, "DigiDollar spendable balance unavailable");
@@ -218,6 +224,5 @@ std::optional<UniValue> PrepareDigiDollarFeeFunding(
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
             strprintf("Insufficient DD balance (have %d cents, need %d cents)", balance, amount));
     }
-    return std::nullopt;
 }
 } // namespace wallet

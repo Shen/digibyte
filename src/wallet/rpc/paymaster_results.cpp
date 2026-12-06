@@ -553,15 +553,24 @@ void AddSessionPaymentStatus(UniValue& result, const SessionSnapshot& snapshot)
     const bool paid = observation.PaymentConfirmed(session.state);
     const bool recovered = observation.recovery.observation_available &&
                            observation.recovery.confirmations > 0;
-    const std::string status{observation.Status(session.state)};
+    // Unknown is not "pending" or "unconfirmed": a failed local read, or a
+    // terminal tombstone that keeps no proof, says nothing about the chain.
+    // Stored FAILED, CONFLICTED and CANCELED_SAFE states remain authoritative.
+    const bool state_decides{session.state == SessionState::FAILED || session.state == SessionState::CONFLICTED ||
+                             session.state == SessionState::CANCELED_SAFE};
+    const bool unobserved{snapshot.observation_requested && !state_decides &&
+                          (!error.empty() || (session.attempt_ids.empty() && IsTerminal(session.state)))};
+    if (snapshot.observation_requested) result.pushKV("observation_available", !unobserved);
+    const std::string status{unobserved ? "unknown" : std::string{observation.Status(session.state)}};
     result.pushKV("status", status);
     result.pushKV("payment_confirmed", paid);
     result.pushKV("final", IsTerminal(session.state));
-    result.pushKV("confirmation_state", paid ? "payment_confirmed" :
+    result.pushKV("confirmation_state", unobserved ? "unknown" : paid ? "payment_confirmed" :
                   (recovered ? "recovery_confirmed" :
                    (status == "conflicted" ? "conflicted" : "unconfirmed")));
     std::string broadcast_state{"not_attempted"};
-    if (paid || recovered) broadcast_state = "confirmed";
+    if (unobserved) broadcast_state = "unknown";
+    else if (paid || recovered) broadcast_state = "confirmed";
     else if (observation.payment.in_mempool || observation.recovery.in_mempool ||
              session.state == SessionState::MEMPOOL ||
              session.pending_phase == PendingPhase::CANCEL_MEMPOOL) broadcast_state = "accepted_mempool";
