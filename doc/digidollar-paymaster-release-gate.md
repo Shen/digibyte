@@ -4,6 +4,52 @@
 The checks below are tied to the source state and test executables used on
 December 7, 2026. A later checkout needs its own build and verification record.
 
+## Provider lock reporting and standard CLI build (2026-12-07)
+
+Windows x64 Release on `ad7916b53f` plus the local RPC schema, lock display
+and CLI link fixes. The incremental one-job MSBuild invocation built
+`digibyte-cli`, `digibyted`, `digibyte-qt` and `test_digibyte-qt` with exit 0.
+The stock CLI project linked its declared consensus and secp256k1 libraries
+without a local targets import. The binary reported v9.26.7 and advertised
+`-paymastersetup` and `-paymasterstatus`. The Autotools dependency list was
+aligned with the existing transaction-tool link order. No Autotools build
+was executed in this check.
+
+| Regtest selection | Result |
+| --- | --- |
+| `wallet_paymaster_locks.py --descriptors` | Passed in 23 seconds. Checks manual lock reload, a single entry when both protections apply, distinction from idle pool liquidity, and continued lock reporting for the reserved carrier after manual unlock. |
+| `wallet_paymaster_reorg.py --descriptors` | Passed in 27 seconds with strict RPC result validation. |
+| `wallet_basic.py --descriptors` | Passed in 99 seconds, including ordinary wallet lock/unlock RPCs. |
+
+The three variants ran sequentially and the runner exited 0. Seven boundary
+fixtures and working-tree dependency checks also passed. Build arguments,
+functional logs, the source diff and executable fingerprints are in
+`.ai/paymaster-lock-cli-fix/`.
+
+## Incremental Windows build (2026-12-07)
+
+Source `ad7916b53f4a5b991afc98ac5b45fa7db157f487` with a working-tree change to
+the Paymaster RPC result schemas and the lock fixture. Windows x64 Release,
+MSVC v143/14.43, static Qt 5.15.10, one MSBuild job. The daemon, GUI and Qt test
+binary built with the normal project targets. The CLI linked with a local
+targets import adding `libdigibyte_consensus` and `libsecp256k1` after the
+standard CLI link failed with `LNK2019`/`LNK1120`. The focused native binary
+contains seven test source files. Its alternate output name produced MSB8012,
+so the test launcher explicitly used `test_digibyte-paymaster-focused.exe`.
+
+| Check | Result |
+| --- | --- |
+| Native focused | 14 selected cases, 1,798/1,798 assertions, exit 0. Covers the fixed-width MSVC integer implementation, liquidity targets, exact provider authority and role locks, unavailable finance and DD inputs, SQLite/native checkpoint replay, and index readiness. |
+| Qt | Six selected functions, 19 data rows excluding init/cleanup, all passed. Covers guided setup, finance paging, send closure, ordinary DD availability and ordinary DGB wallet controls. |
+| `wallet_paymaster_reorg.py --descriptors` | Passed in 31 seconds with strict RPC result validation. Earlier runs exposed schema gaps in send, session inspection and receipt replies. The shared schemas now describe the actual observation, original order and retained attempt fields. |
+| `wallet_paymaster_locks.py --descriptors` | Failed. The diagnostic rerun reached the final assertion. The carrier remained reserved in the pool and was not spendable through ordinary DD listing, but disappeared from `listlockunspent` after the manual unlock. The lock-list assertion remains enabled. |
+| Architecture | Seven boundary fixtures passed. The committed documentation comparison and working-tree dependency check passed. |
+
+The local artifact directory `.ai/paymaster-ad7916b/` contains build arguments,
+logs, the candidate diff and SHA256, executable fingerprints, and exact test
+selectors. The [candidate gates](#required-candidate-gates) still require
+a clean rebuild and the broader platform, sanitizer, and compatibility checks.
+
 ## Latest targeted verification
 
 Windows x64, MSVC 14.43, static Qt 5.15.10. These are isolated links with
