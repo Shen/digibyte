@@ -32,41 +32,6 @@ inline bool IsCanonicalNonNullPaymasterHash(const QString& value)
         value != QString(64, QLatin1Char('0'));
 }
 
-/** Return true only for a response that identifies an exact transaction and
- * reports a Core-validated completion state. This check deliberately does not
- * depend on the response echo of the pre-signing commitment: Core has already
- * enforced that durable manifest before returning either Paymaster result. */
-inline bool IsValidatedPaymasterCompletion(const QString& txid,
-                                           const QString& session_state,
-                                           const QString& direct_status,
-                                           const QString& result_status,
-                                           bool reported_final = false,
-                                           bool payment_confirmed = false)
-{
-    // The field is deliberately accepted only so callers and tests can prove
-    // that it has no authority over the success decision. Core marks every
-    // terminal state final, including failure, conflict and safe recovery.
-    (void)reported_final;
-    if (!IsCanonicalNonNullPaymasterHash(txid)) return false;
-    const bool result_state_is_final =
-        session_state == QStringLiteral("MEMPOOL") ||
-        session_state == QStringLiteral("CONFIRMED");
-    const bool validated_result = result_state_is_final && payment_confirmed &&
-        direct_status == QStringLiteral("success") &&
-        (result_status == QStringLiteral("final_committed") ||
-         result_status == QStringLiteral("broadcast_attempted"));
-    // `final` is intentionally not an input to this decision. Core uses that
-    // field for every terminal session, including FAILED, CANCELED_SAFE and
-    // CONFLICTED, none of which proves that the recipient was paid.
-    // Core can reconstruct the exact final from the accepted manifest and
-    // USER PSBT after a lost provider reply. Its validated local confirmation
-    // proves payment without inventing a signed provider result.
-    const bool validated_observation =
-        session_state == QStringLiteral("CONFIRMED") && payment_confirmed &&
-        direct_status == QStringLiteral("success") && result_status.isEmpty();
-    return validated_result || validated_observation;
-}
-
 /** The exact user-visible fields that must be reviewed before a Paymaster
  * authorization. Core remains authoritative and independently validates its
  * persisted authorization manifest; this value only controls the Qt prompt. */

@@ -14,7 +14,9 @@
 #include <serialize.h>
 #include <uint256.h>
 
+#include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -620,8 +622,23 @@ StateRule UnsignedClosureRule(const PaymentSession& session);
 void RestoreSessionFromTombstone(PaymentSession& session, const IdempotencyTombstone& tombstone);
 
 std::string_view SessionStateName(SessionState state);
+/** Inverse of SessionStateName; nullopt for any other text. */
+std::optional<SessionState> ParseSessionStateName(std::string_view name);
 std::string_view PendingPhaseName(PendingPhase phase);
 std::string_view AttemptStateName(AttemptState state);
+
+/** Seconds an interactive frontend drives one send, retry or recovery before
+ * it stops and only observes the session. */
+static constexpr int64_t CLIENT_ACTIVE_SEND_SECONDS{120};
+constexpr bool IsClientActiveSendExpired(std::chrono::milliseconds elapsed)
+{
+    return elapsed >= std::chrono::seconds{CLIENT_ACTIVE_SEND_SECONDS};
+}
+/** When a frontend should suggest returning the payment to the wallet: at
+ * once (0) for a failed or conflicted session, after the active send window
+ * for an authorized payment still waiting for its provider, otherwise never.
+ * The session's allowed actions still decide what may run. */
+std::optional<int64_t> ClientRecoverySuggestedAt(SessionState state, int64_t created_at);
 
 } // namespace DigiDollar::Paymaster
 

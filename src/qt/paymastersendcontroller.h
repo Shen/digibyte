@@ -35,7 +35,7 @@ struct PaymasterSessionSnapshot {
     qint64 result_sequence{-1};
     qint64 recovery_expires_at{-1};
     bool recovery_signed{false};
-    qint64 created_at{0};
+    qint64 recovery_suggested_at{-1};
     QStringList allowed_actions;
     qint64 payment_cents{-1};
     qint64 service_fee_cents{-1};
@@ -66,7 +66,6 @@ public:
         void invalidate() { m_started = -1; }
         bool isValid() const { return m_started >= 0; }
         qint64 elapsed() const { return isValid() ? m_clock() - m_started : 0; }
-        bool hasExpired(qint64 timeout) const { return isValid() && elapsed() > timeout; }
     private:
         const Clock& m_clock;
         qint64 m_started{-1};
@@ -164,7 +163,7 @@ public:
         qint64 resultSequence{-1};
         qint64 recoveryExpiresAt{-1};
         bool recoverySigned{false};
-        qint64 sessionCreatedAt{0};
+        qint64 recoverySuggestedAt{-1};
         QStringList allowedActions;
         QString address;
         QString authorizationCommitment;
@@ -212,7 +211,6 @@ private:
     bool m_absence_verified{false};
     Clock m_clock;
     bool m_poll_scheduled{false};
-    static constexpr int MAX_PAYMASTER_ACTIVE_SEND_MS{120000};
     View m_state{m_clock};
 };
 } // namespace PaymasterQt

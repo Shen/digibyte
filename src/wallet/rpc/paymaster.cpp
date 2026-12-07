@@ -102,6 +102,19 @@ RPCResult PaymasterStatusResult()
             "success, canceled, failed, conflicted, pending, or unknown; success requires a locally confirmed recipient payment"};
 }
 
+RPCResult PaymasterOutcomeResult(bool optional)
+{
+    return {RPCResult::Type::STR, "outcome", optional,
+            "Core's canonical result for every frontend: paid, recovered, canceled, attention, pending, or unknown; "
+            "paid requires a validated, locally confirmed recipient payment"};
+}
+
+RPCResult PaymasterRecoverySuggestedAtResult()
+{
+    return {RPCResult::Type::NUM_TIME, "recovery_suggested_at", /*optional=*/true,
+            "From this time a return to the wallet may be suggested (0: at once); allowed actions still decide what may run"};
+}
+
 RPCResult PaymasterConfirmationStateResult()
 {
     return {RPCResult::Type::STR, "confirmation_state",

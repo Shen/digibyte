@@ -221,6 +221,14 @@ High-level send/session responses include `status`, `final`,
 `payment_confirmed` and, when available, `payment_view` and
 `observation_available`. `final=true` alone
 is not successful recipient payment: cancellation/recovery can also be final.
+`outcome` is Core's single classification for frontends: `paid` (validated,
+locally confirmed recipient payment of a settled session), `recovered`,
+`canceled`, `attention` (failed or conflicted), `pending` or `unknown`. Qt
+shows it instead of deriving its own. `recovery_suggested_at` is the time from
+which a return to the wallet may be offered (`0`: at once); the session's
+allowed actions still decide what may run. Interactive send, retry and recovery
+reach the same Core timeout at 120 seconds of active work. A history refresh
+pauses the unsigned preparation clock. Observation can continue after timeout.
 Require local confirmation of the intended payment. Low-level quote/PSBT/submit
 responses need not use this envelope; consult same-build RPC help.
 

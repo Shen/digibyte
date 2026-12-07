@@ -311,7 +311,7 @@ RPCHelpMan requestpaymasterquote()
                                                                                             {RPCResult::Type::BOOL, "payment_confirmed", "Validated recipient payment has positive local confirmation depth"},
                                                                                             PaymasterPaymentViewResult(),
                                                                                             {RPCResult::Type::STR, "broadcast_state", "not_attempted, unknown, accepted_mempool, accepted_stempool, or confirmed"},
-                                                                                            PaymasterConfirmationStateResult(),
+                                                                                            PaymasterConfirmationStateResult(), PaymasterOutcomeResult(), PaymasterRecoverySuggestedAtResult(),
                                                                                             {RPCResult::Type::NUM_TIME, "created_at", "Persistent session creation time"},
                                                                                             {RPCResult::Type::NUM_TIME, "updated_at", "Last durable session update"},
         {RPCResult::Type::NUM_TIME, "observed_at", true, "Time the current action capabilities were evaluated"},

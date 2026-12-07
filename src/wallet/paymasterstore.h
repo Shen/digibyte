@@ -121,6 +121,10 @@ struct PaymasterTransactionObservation {
     DigiDollar::Paymaster::DDCents recipient_amount;
 };
 
+/** The one outcome every frontend shows for a client session. */
+enum class ClientPaymentOutcome { UNKNOWN, PENDING, PAID, RECOVERED, CANCELED, ATTENTION };
+std::string_view ClientPaymentOutcomeName(ClientPaymentOutcome outcome);
+
 struct PaymasterSessionObservation {
     uint256 tip_hash;
     int tip_height{-1};
@@ -129,6 +133,13 @@ struct PaymasterSessionObservation {
 
     bool PaymentConfirmed(DigiDollar::Paymaster::SessionState state) const;
     std::string_view Status(DigiDollar::Paymaster::SessionState state) const;
+    /** A stored FAILED or CONFLICTED state needs ATTENTION. CANCELED_SAFE is
+     * RECOVERED only with a confirmed recovery transaction, else CANCELED.
+     * Otherwise an unobserved chain is UNKNOWN; PAID needs a session that
+     * settled on its final (MEMPOOL or CONFIRMED), a known final txid and a
+     * validated recipient output at positive local depth. A terminal flag or
+     * a provider result alone is never payment. */
+    ClientPaymentOutcome Outcome(DigiDollar::Paymaster::SessionState state, bool observed) const;
 };
 
 enum class ClientAuthorizationState { NONE, ACCEPTED_UNSIGNED, CLOSED_UNSIGNED, SIGNED, FINAL };

@@ -12,6 +12,8 @@
 
 #include <paymaster/reservation.h>
 
+#include <limits>
+
 namespace DigiDollar::Paymaster {
 namespace {
 
@@ -295,6 +297,28 @@ void RestoreSessionFromTombstone(PaymentSession& session, const IdempotencyTombs
     } else {
         session.final_txid = tombstone.final_txid;
     }
+}
+
+std::optional<SessionState> ParseSessionStateName(std::string_view name)
+{
+    for (const SessionState state : {SessionState::CREATED, SessionState::INPUTS_RESERVED,
+             SessionState::AWAITING_WALLET_UNLOCK, SessionState::AWAITING_USER_SIGNATURE,
+             SessionState::AUTHORIZED, SessionState::DGB_COMMITTING, SessionState::STEMPOOL,
+             SessionState::MEMPOOL, SessionState::CONFIRMED, SessionState::PENDING_PROVIDER,
+             SessionState::FAILED, SessionState::CANCELED_SAFE, SessionState::CONFLICTED}) {
+        if (SessionStateName(state) == name) return state;
+    }
+    return std::nullopt;
+}
+
+std::optional<int64_t> ClientRecoverySuggestedAt(SessionState state, int64_t created_at)
+{
+    if (state == SessionState::FAILED || state == SessionState::CONFLICTED) return 0;
+    if ((state == SessionState::AUTHORIZED || state == SessionState::PENDING_PROVIDER) &&
+        created_at > 0 && created_at <= std::numeric_limits<int64_t>::max() - CLIENT_ACTIVE_SEND_SECONDS) {
+        return created_at + CLIENT_ACTIVE_SEND_SECONDS;
+    }
+    return std::nullopt;
 }
 
 std::string_view SessionStateName(SessionState state)

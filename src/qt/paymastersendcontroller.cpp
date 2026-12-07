@@ -4,6 +4,7 @@
 #include <qt/paymasterconfirmation.h>
 #include <paymaster/types.h>
 #include <paymaster/protocol.h>
+#include <paymaster/reservation.h>
 #include <QDateTime>
 #include <exception>
 #include <chrono>
@@ -175,11 +176,13 @@ SendController::Effect SendController::advance(const PollEvent& event) const
     if (!event.wallet_available || m_state.busy || m_state.requestId.isEmpty()) return Effect::NONE;
     if (m_state.preparationCancelRequested) return Effect::OBSERVE;
     if (m_state.activeRetryRequest == m_state.requestId) {
-        return !m_state.activeRetryStarted.isValid() || m_state.activeRetryStarted.hasExpired(MAX_PAYMASTER_ACTIVE_SEND_MS)
+        return !m_state.activeRetryStarted.isValid() ||
+                DigiDollar::Paymaster::IsClientActiveSendExpired(std::chrono::milliseconds{m_state.activeRetryStarted.elapsed()})
             ? Effect::TIMED_OUT : Effect::RETRY;
     }
     if (m_state.recoveryActive && m_state.activeRecoveryParams.isArray()) {
-        return !m_state.activeRecoveryStarted.isValid() || m_state.activeRecoveryStarted.hasExpired(MAX_PAYMASTER_ACTIVE_SEND_MS)
+        return !m_state.activeRecoveryStarted.isValid() ||
+                DigiDollar::Paymaster::IsClientActiveSendExpired(std::chrono::milliseconds{m_state.activeRecoveryStarted.elapsed()})
             ? Effect::TIMED_OUT : Effect::RECOVER;
     }
     if (!canContinue(event.wallet_available)) return Effect::OBSERVE;
@@ -205,12 +208,7 @@ int SendController::nextPoll(bool state_changed)
 
 bool SendController::shouldSuggestRecovery(qint64 epoch_seconds) const
 {
-    if (m_state.sessionState == QLatin1String("FAILED") ||
-        m_state.sessionState == QLatin1String("CONFLICTED")) return true;
-    return (m_state.sessionState == QLatin1String("AUTHORIZED") ||
-            m_state.sessionState == QLatin1String("PENDING_PROVIDER")) &&
-        m_state.sessionCreatedAt > 0 && epoch_seconds >= m_state.sessionCreatedAt &&
-        epoch_seconds - m_state.sessionCreatedAt >= MAX_PAYMASTER_ACTIVE_SEND_MS / 1000;
+    return m_state.recoverySuggestedAt >= 0 && epoch_seconds >= m_state.recoverySuggestedAt;
 }
 
 SendController::PollOperation SendController::beginPoll(const PollEvent& event)
@@ -298,10 +296,14 @@ SendController::Completion SendController::completion(const UniValue& result)
     }
     const auto& embedded = result.find_value("session");
     const auto& session = embedded.isObject() ? embedded : result;
-    const auto& status = session.find_value("status");
-    const bool payment_success = IsValidatedPaymasterCompletion(m_state.transactionId, m_state.sessionState,
-        status.isStr() ? QString::fromStdString(status.get_str()) : QString{}, m_state.resultStatus,
-        session.find_value("final").isTrue(), session.find_value("payment_confirmed").isTrue());
+    // Core decides the outcome; Qt only checks that it names this exact payment.
+    const auto& outcome_value = session.find_value("outcome");
+    const QString outcome = outcome_value.isStr() ? QString::fromStdString(outcome_value.get_str()) : QString{};
+    const auto& payment_txid = session.find_value("txid");
+    const bool payment_success = outcome == QLatin1String("paid") &&
+        m_state.confirmationState == QLatin1String("payment_confirmed") &&
+        IsCanonicalNonNullPaymasterHash(m_state.transactionId) &&
+        payment_txid.isStr() && payment_txid.get_str() == m_state.transactionId.toStdString();
     const bool payment = payment_success || m_state.sessionState == QLatin1String("CONFIRMED");
     const bool recovery_state = m_state.sessionState == QLatin1String("CANCELED_SAFE");
     const bool attention = m_state.sessionState == QLatin1String("FAILED") || m_state.sessionState == QLatin1String("CONFLICTED");
@@ -312,8 +314,7 @@ SendController::Completion SendController::completion(const UniValue& result)
     if (payment) {
         qint64 amount{0};
         if (!payment_success || !ReadInt64(session, "payment_cents", amount) || amount <= 0 ||
-            amount > DigiDollar::Paymaster::MAX_DD_OUTPUT_CENTS ||
-            (m_state.sessionState == QLatin1String("CONFIRMED") && m_state.confirmationState != QLatin1String("payment_confirmed"))) {
+            amount > DigiDollar::Paymaster::MAX_DD_OUTPUT_CENTS) {
             observationFailed();
             return {CompletionKind::PAYMENT_UNVERIFIED};
         }
@@ -322,9 +323,7 @@ SendController::Completion SendController::completion(const UniValue& result)
         return {CompletionKind::PAYMENT, amount};
     }
     const auto& recovery = session.find_value("payment_view").find_value("recovery");
-    qint64 depth{0};
-    if (!recovery.isObject() || !recovery.find_value("details_available").isTrue() ||
-        !recovery.find_value("observation_available").isTrue() || !ReadInt64(recovery, "confirmations", depth) || depth <= 0) {
+    if (outcome != QLatin1String("recovered") || !recovery.isObject()) {
         observationFailed();
         return {CompletionKind::RECOVERY_UNVERIFIED};
     }
@@ -488,7 +487,7 @@ void SendController::setSnapshotForTesting(const PaymasterSessionSnapshot& snaps
     m_state.allowedActionsKnown = snapshot.allowed_actions_known;
     m_state.recoveryExpiresAt = snapshot.recovery_expires_at;
     m_state.recoverySigned = snapshot.recovery_signed;
-    m_state.sessionCreatedAt = snapshot.created_at;
+    m_state.recoverySuggestedAt = snapshot.recovery_suggested_at;
     m_state.sessionPersisted = persisted;
     bindInput(snapshot.recipient, snapshot.requested_amount_cents);
 }
@@ -592,22 +591,7 @@ bool ReadInt64(const UniValue& object, const char* key, qint64& value)
 
 bool IsKnownSessionState(const QString& state)
 {
-    static const QStringList STATES{
-        QStringLiteral("CREATED"),
-        QStringLiteral("INPUTS_RESERVED"),
-        QStringLiteral("AWAITING_WALLET_UNLOCK"),
-        QStringLiteral("AWAITING_USER_SIGNATURE"),
-        QStringLiteral("AUTHORIZED"),
-        QStringLiteral("DGB_COMMITTING"),
-        QStringLiteral("STEMPOOL"),
-        QStringLiteral("MEMPOOL"),
-        QStringLiteral("CONFIRMED"),
-        QStringLiteral("PENDING_PROVIDER"),
-        QStringLiteral("FAILED"),
-        QStringLiteral("CANCELED_SAFE"),
-        QStringLiteral("CONFLICTED"),
-    };
-    return STATES.contains(state);
+    return DigiDollar::Paymaster::ParseSessionStateName(state.toStdString()).has_value();
 }
 
 bool IsKnownAttemptState(const QString& state)
@@ -717,10 +701,22 @@ bool SendController::decodeSnapshot(const UniValue& result,
             snapshot.restored_options.pushKV(key, value);
         }
     }
+    qint64 created_at{0};
     if (session.exists("created_at") &&
-        (!ReadInt64(session, "created_at", snapshot.created_at) || snapshot.created_at <= 0)) {
+        (!ReadInt64(session, "created_at", created_at) || created_at <= 0)) {
         error = QStringLiteral("invalid session creation time");
         return false;
+    }
+    snapshot.recovery_suggested_at = -1;
+    if (session.exists("recovery_suggested_at")) {
+        if (!ReadInt64(session, "recovery_suggested_at", snapshot.recovery_suggested_at) || snapshot.recovery_suggested_at < 0) {
+            error = QStringLiteral("invalid recovery suggestion time");
+            return false;
+        }
+    } else if (!session.exists("outcome")) {
+        // Older replies carry only the creation time. Apply Core's compatibility rule.
+        const auto state = DigiDollar::Paymaster::ParseSessionStateName(snapshot.state.toStdString());
+        if (state) snapshot.recovery_suggested_at = DigiDollar::Paymaster::ClientRecoverySuggestedAt(*state, created_at).value_or(-1);
     }
     snapshot.transaction_id = read_string(session, "txid");
     snapshot.recovery_transaction_id = read_string(session, "recovery_txid");
@@ -1120,7 +1116,7 @@ bool SendController::activeSendExpired() const
     if (!m_state.activeSendStarted.isValid()) return false;
     const qint64 elapsed = m_state.activeSendStarted.elapsed();
     const qint64 current_pause = m_state.historyPausedAt < 0 ? 0 : elapsed - m_state.historyPausedAt;
-    return elapsed - m_state.historyPausedMs - current_pause >= MAX_PAYMASTER_ACTIVE_SEND_MS;
+    return DigiDollar::Paymaster::IsClientActiveSendExpired(std::chrono::milliseconds{elapsed - m_state.historyPausedMs - current_pause});
 }
 
 bool SendController::canContinue(bool wallet_available) const
@@ -1199,7 +1195,7 @@ bool SendController::applySnapshot(const PaymasterSessionSnapshot& snapshot, QSt
     m_state.resultSequence = snapshot.result_sequence;
     m_state.recoveryExpiresAt = snapshot.recovery_expires_at;
     m_state.recoverySigned = snapshot.recovery_signed;
-    m_state.sessionCreatedAt = snapshot.created_at;
+    m_state.recoverySuggestedAt = snapshot.recovery_suggested_at;
     // Replace optional state atomically. Missing fields explicitly clear stale
     // values; a new session can never inherit an old attempt or artifact.
     m_state.artifact = snapshot.artifact;
@@ -1309,7 +1305,7 @@ void SendController::resetSession()
     m_state.resultSequence = -1;
     m_state.recoveryExpiresAt = -1;
     m_state.recoverySigned = false;
-    m_state.sessionCreatedAt = 0;
+    m_state.recoverySuggestedAt = -1;
     m_state.terminalNoticeShown = false;
     m_state.allowedActions.clear();
     m_state.allowedActionsKnown = false;
@@ -1354,7 +1350,7 @@ SendController::FailureDecision SendController::failedReply(const RpcError& erro
         m_state.resultSequence = -1;
         m_state.recoveryExpiresAt = -1;
         m_state.recoverySigned = false;
-        m_state.sessionCreatedAt = 0;
+        m_state.recoverySuggestedAt = -1;
         m_state.terminalNoticeShown = false;
         m_state.sessionPersisted = false;
         clearReview();

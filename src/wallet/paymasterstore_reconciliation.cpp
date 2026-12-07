@@ -256,6 +256,34 @@ bool PaymasterSessionObservation::PaymentConfirmed(SessionState state) const
            payment.confirmations > 0 && recovery.confirmations <= 0;
 }
 
+ClientPaymentOutcome PaymasterSessionObservation::Outcome(SessionState state, bool observed) const
+{
+    if (state == SessionState::FAILED || state == SessionState::CONFLICTED) return ClientPaymentOutcome::ATTENTION;
+    if (state == SessionState::CANCELED_SAFE) {
+        return observed && !recovery.txid.IsNull() && recovery.details_available && recovery.observation_available && recovery.confirmations > 0
+            ? ClientPaymentOutcome::RECOVERED : ClientPaymentOutcome::CANCELED;
+    }
+    if (!observed) return ClientPaymentOutcome::UNKNOWN;
+    if ((state == SessionState::MEMPOOL || state == SessionState::CONFIRMED) &&
+        !payment.txid.IsNull() && PaymentConfirmed(state)) {
+        return ClientPaymentOutcome::PAID;
+    }
+    return ClientPaymentOutcome::PENDING;
+}
+
+std::string_view ClientPaymentOutcomeName(ClientPaymentOutcome outcome)
+{
+    switch (outcome) {
+    case ClientPaymentOutcome::UNKNOWN: return "unknown";
+    case ClientPaymentOutcome::PENDING: return "pending";
+    case ClientPaymentOutcome::PAID: return "paid";
+    case ClientPaymentOutcome::RECOVERED: return "recovered";
+    case ClientPaymentOutcome::CANCELED: return "canceled";
+    case ClientPaymentOutcome::ATTENTION: return "attention";
+    }
+    return "unknown";
+}
+
 std::string_view PaymasterSessionObservation::Status(SessionState state) const
 {
     if (state == SessionState::CONFLICTED) return "conflicted";

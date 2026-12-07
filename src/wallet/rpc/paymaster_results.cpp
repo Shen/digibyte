@@ -558,12 +558,18 @@ void AddSessionPaymentStatus(UniValue& result, const SessionSnapshot& snapshot)
     // Stored FAILED, CONFLICTED and CANCELED_SAFE states remain authoritative.
     const bool state_decides{session.state == SessionState::FAILED || session.state == SessionState::CONFLICTED ||
                              session.state == SessionState::CANCELED_SAFE};
-    const bool unobserved{snapshot.observation_requested && !state_decides &&
-                          (!error.empty() || (session.attempt_ids.empty() && IsTerminal(session.state)))};
-    if (snapshot.observation_requested) result.pushKV("observation_available", !unobserved);
+    const bool observed = snapshot.observation_requested && error.empty() &&
+                          !(session.attempt_ids.empty() && IsTerminal(session.state));
+    const bool unobserved = snapshot.observation_requested && !observed && !state_decides;
+    if (snapshot.observation_requested) result.pushKV("observation_available", observed);
     const std::string status{unobserved ? "unknown" : std::string{observation.Status(session.state)}};
     result.pushKV("status", status);
     result.pushKV("payment_confirmed", paid);
+    result.pushKV("outcome", std::string{ClientPaymentOutcomeName(
+        observation.Outcome(session.state, observed))});
+    if (const auto suggested = ClientRecoverySuggestedAt(session.state, session.created_at)) {
+        result.pushKV("recovery_suggested_at", *suggested);
+    }
     result.pushKV("final", IsTerminal(session.state));
     result.pushKV("confirmation_state", unobserved ? "unknown" : paid ? "payment_confirmed" :
                   (recovered ? "recovery_confirmed" :

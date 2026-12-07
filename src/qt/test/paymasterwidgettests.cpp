@@ -376,6 +376,15 @@ UniValue PaymasterSessionView(const std::string& state,
     session.pushKV("send_all_spendable_dd", false);
     session.pushKV("session_state", state);
     session.pushKV("payment_confirmed", state == "CONFIRMED");
+    if (const auto parsed = DigiDollar::Paymaster::ParseSessionStateName(state)) {
+        if (const auto deadline = DigiDollar::Paymaster::ClientRecoverySuggestedAt(*parsed, 0)) {
+            session.pushKV("recovery_suggested_at", *deadline);
+        }
+    }
+    // Mirrors Core's canonical outcome for these confirmed fixtures.
+    session.pushKV("outcome", state == "CONFIRMED" ? "paid" :
+                   state == "CANCELED_SAFE" ? "recovered" :
+                   state == "FAILED" || state == "CONFLICTED" ? "attention" : "pending");
     session.pushKV("status", state == "CONFIRMED" ? "success" :
                    state == "CANCELED_SAFE" ? "canceled" :
                    state == "FAILED" ? "failed" :
@@ -3148,6 +3157,7 @@ void PaymasterWidgetTests::paymasterClientConfirmationRequiresObservation()
     snapshot = PaymasterSessionView("CONFIRMED", "final_transaction", "MEMPOOL");
     UniValue missing = snapshot.find_value("session");
     missing.pushKV("payment_confirmed", false);
+    missing.pushKV("outcome", "pending");
     missing.pushKV("status", "pending");
     missing.pushKV("confirmation_state", "unconfirmed");
     snapshot.pushKV("session", missing);
@@ -3159,96 +3169,8 @@ void PaymasterWidgetTests::paymasterClientConfirmationRequiresObservation()
 
 void PaymasterWidgetTests::paymasterConfirmationGuardDetectsMaterialChanges()
 {
-    // A provider result proves submission, not recipient confirmation.
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("MEMPOOL"), QString{},
-        QStringLiteral("broadcast_attempted")));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("MEMPOOL"), QString{},
-        QStringLiteral("final_committed")));
-    QVERIFY(IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("CONFIRMED"),
-        QStringLiteral("success"), QStringLiteral("final_committed"), true, true));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("CONFIRMED"),
-        QStringLiteral("success"), QStringLiteral("final_committed"), true, false));
-    QVERIFY(IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("CONFIRMED"),
-        QStringLiteral("success"), QString{}, true, true));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("CONFIRMED"),
-        QStringLiteral("success"), QString{}, true, false));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("CONFIRMED"),
-        QStringLiteral("success"), QStringLiteral("unknown_result"), true, true));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("PENDING_PROVIDER"),
-        QStringLiteral("success"), QString{}, true, true));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QString{}, QStringLiteral("success"),
-        QString{}));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("FAILED"), QString{},
-        QStringLiteral("broadcast_attempted")));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString{}, QStringLiteral("MEMPOOL"), QString{},
-        QStringLiteral("broadcast_attempted")));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString{}, QString{}, QStringLiteral("success"), QString{}));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('0')), QString{}, QStringLiteral("success"),
-        QString{}));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QStringLiteral("not-a-transaction-id"), QString{},
-        QStringLiteral("success"), QString{}));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QString{},
-        QStringLiteral("unexpected"), QString{}));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("PENDING_PROVIDER"),
-        QString{}, QString{}));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('0')), QStringLiteral("CONFIRMED"),
-        QString{}, QStringLiteral("final_committed")));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("CONFLICTED"),
-        QString{}, QStringLiteral("final_committed")));
-    QVERIFY(!IsValidatedPaymasterCompletion(
-        QString(64, QLatin1Char('1')), QStringLiteral("CANCELED_SAFE"),
-        QString{}, QStringLiteral("final_committed")));
-
-    // `final` is a persistence/terminal marker, not a payment-success marker.
-    // Exercise every terminal state with both marker values and both txid
-    // shapes so a future decoder cannot accidentally reintroduce that trust.
-    const QString valid_txid(64, QLatin1Char('7'));
-    const QStringList terminal_states{
-        QStringLiteral("MEMPOOL"), QStringLiteral("CONFIRMED"),
-        QStringLiteral("FAILED"), QStringLiteral("CONFLICTED"),
-        QStringLiteral("CANCELED_SAFE")};
-    for (const QString& terminal_state : terminal_states) {
-        for (const bool reported_final : {false, true}) {
-            for (const bool has_txid : {false, true}) {
-                const bool expected = false; // no local confirmation evidence
-                QCOMPARE(IsValidatedPaymasterCompletion(
-                             has_txid ? valid_txid : QString{},
-                             terminal_state, QString{},
-                             QStringLiteral("final_committed"),
-                             reported_final),
-                         expected);
-            }
-        }
-    }
-    for (const bool reported_final : {false, true}) {
-        QCOMPARE(IsValidatedPaymasterCompletion(
-                     valid_txid, QString{}, QStringLiteral("success"),
-                     QString{}, reported_final),
-                 false);
-        QCOMPARE(IsValidatedPaymasterCompletion(
-                     QString{}, QString{}, QStringLiteral("success"),
-                     QString{}, reported_final),
-                 false);
-    }
-
+    // Core decides the payment outcome (PaymasterSessionObservation::Outcome,
+    // covered by paymaster_wallet_store_tests); Qt only reads it.
     PaymasterConfirmationGuard guard;
     PaymasterConfirmationSelection incomplete;
     QVERIFY(guard.RequiresConfirmation(incomplete));
@@ -4213,6 +4135,7 @@ void PaymasterWidgetTests::paymasterClientLiveSendProgressesAcrossAsyncPhases()
                     result.pushKV("broadcast_state", "confirmed");
                     result.pushKV("confirmation_state", "payment_confirmed");
                     result.pushKV("payment_confirmed", true);
+                    result.pushKV("outcome", "paid");
                     result.pushKV("status", "success");
                     result.pushKV("result_status", "final_committed");
                     result.pushKV("result_sequence", 1);
@@ -17490,6 +17413,7 @@ void PaymasterWidgetTests::paymasterClientTimeoutKeepsObserving()
     auto snapshot = PaymasterSessionView("PENDING_PROVIDER", "user_psbt", "USER_SIGNED");
     UniValue session = snapshot.find_value("session");
     session.pushKV("created_at", QDateTime::currentSecsSinceEpoch() - 180);
+    session.pushKV("recovery_suggested_at", QDateTime::currentSecsSinceEpoch() - 60);
     snapshot.pushKV("session", session);
     client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
         if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
@@ -17772,7 +17696,9 @@ void PaymasterWidgetTests::paymasterSendControllerClosureFreshness()
     UniValue paid{UniValue::VOBJ};
     paid.pushKV("status", "success");
     paid.pushKV("payment_confirmed", true);
+    paid.pushKV("outcome", "paid");
     paid.pushKV("payment_cents", 100);
+    paid.pushKV("txid", snapshot.transaction_id.toStdString());
     QCOMPARE(controller.completion(paid).kind, Controller::CompletionKind::PAYMENT);
     PaymasterQt::RpcError unavailable;
     unavailable.failed = true;
@@ -17800,8 +17726,14 @@ void PaymasterWidgetTests::paymasterSendControllerClosureFreshness()
     snapshot.confirmation_state = QStringLiteral("payment_confirmed");
     QVERIFY(controller.applySnapshot(snapshot));
     QCOMPARE(controller.completion(paid).kind, Controller::CompletionKind::PAYMENT);
+    UniValue other = paid;
+    other.pushKV("txid", std::string(64, '3'));
+    QCOMPARE(controller.completion(other).kind, Controller::CompletionKind::PAYMENT_UNVERIFIED);
+    QVERIFY(!controller.clearAfterClosure());
+    QVERIFY(controller.applySnapshot(snapshot));
     UniValue malformed = paid;
     malformed.pushKV("payment_confirmed", false);
+    malformed.pushKV("outcome", "pending");
     QCOMPARE(controller.completion(malformed).kind, Controller::CompletionKind::PAYMENT_UNVERIFIED);
     QVERIFY(!controller.clearAfterClosure());
     QCOMPARE(controller.completion(paid).kind, Controller::CompletionKind::NONE);
@@ -17894,20 +17826,23 @@ void PaymasterWidgetTests::paymasterSendControllerClockAndEffects()
     snapshot.unsigned_closed = false;
     snapshot.state = QStringLiteral("PENDING_PROVIDER");
     snapshot.artifact = QStringLiteral("user_psbt");
-    snapshot.created_at = 1000;
+    snapshot.recovery_suggested_at = 1120;
     snapshot.allowed_actions = QStringList{QStringLiteral("refresh"), QStringLiteral("retry_same")};
     QVERIFY(controller.applySnapshot(snapshot));
     QVERIFY(!controller.shouldSuggestRecovery(999));
     QVERIFY(!controller.shouldSuggestRecovery(1119));
     QVERIFY(controller.shouldSuggestRecovery(1120));
     QVERIFY(controller.beginRetry());
-    now += 120000;
+    now += 119999;
     QCOMPARE(controller.advance({true, false}), Controller::Effect::RETRY);
     now += 1;
     QCOMPARE(controller.advance({true, false}), Controller::Effect::TIMED_OUT);
     controller.beginPoll({true, false});
     QCOMPARE(controller.advance({true, false}), Controller::Effect::OBSERVE);
     snapshot.state = QStringLiteral("CONFLICTED");
+    QVERIFY(controller.applySnapshot(snapshot));
+    QVERIFY(!controller.shouldSuggestRecovery(999));
+    snapshot.recovery_suggested_at = 0;
     QVERIFY(controller.applySnapshot(snapshot));
     QVERIFY(controller.shouldSuggestRecovery(999));
 }

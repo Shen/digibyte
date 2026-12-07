@@ -39,6 +39,8 @@ RPCResult PaymasterPaymentViewResult();
 RPCResult PaymasterObservationAvailableResult();
 RPCResult PaymasterStatusResult();
 RPCResult PaymasterConfirmationStateResult();
+RPCResult PaymasterOutcomeResult(bool optional = false);
+RPCResult PaymasterRecoverySuggestedAtResult();
 RPCResult PaymasterTransportResult();
 RPCHelpMan getpaymasterclientinfo();
 RPCHelpMan getdigidollarsendsession();

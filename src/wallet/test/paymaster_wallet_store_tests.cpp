@@ -1717,7 +1717,75 @@ BOOST_AUTO_TEST_CASE(session_status_requires_current_recipient_evidence)
             state == SessionState::CONFLICTED ? "conflicted" : "pending";
         BOOST_CHECK_EQUAL(result.find_value("status").get_str(), expected);
         BOOST_CHECK(result.find_value("confirmation_state").get_str() != "payment_confirmed");
+        // Without a requested chain observation only the stored failure or cancellation is known.
+        const std::string outcome = state == SessionState::FAILED || state == SessionState::CONFLICTED ? "attention" :
+            state == SessionState::CANCELED_SAFE ? "canceled" : "unknown";
+        BOOST_CHECK_EQUAL(result.find_value("outcome").get_str(), outcome);
     }
+    {
+        // Core owns the outcome every frontend shows.
+        PaymasterSessionObservation paid;
+        paid.payment.txid = uint256::ONE;
+        paid.payment.details_available = true;
+        paid.payment.recipient_vout = 0;
+        paid.payment.observation_available = true;
+        paid.payment.confirmations = 1;
+        for (const auto state : states) {
+            const bool settled = state == SessionState::MEMPOOL || state == SessionState::CONFIRMED;
+            const auto expected = state == SessionState::FAILED || state == SessionState::CONFLICTED
+                ? ClientPaymentOutcome::ATTENTION
+                : state == SessionState::CANCELED_SAFE ? ClientPaymentOutcome::CANCELED
+                : settled ? ClientPaymentOutcome::PAID : ClientPaymentOutcome::PENDING;
+            BOOST_CHECK(paid.Outcome(state, true) == expected);
+            if (expected == ClientPaymentOutcome::PAID || expected == ClientPaymentOutcome::PENDING) {
+                BOOST_CHECK(paid.Outcome(state, false) == ClientPaymentOutcome::UNKNOWN);
+            } else {
+                BOOST_CHECK(paid.Outcome(state, false) == expected);
+            }
+        }
+        for (int missing{0}; missing < 5; ++missing) {
+            auto partial{paid};
+            if (missing == 0) partial.payment.txid.SetNull();
+            if (missing == 1) partial.payment.details_available = false;
+            if (missing == 2) partial.payment.recipient_vout.reset();
+            if (missing == 3) partial.payment.confirmations = 0;
+            if (missing == 4) partial.recovery.confirmations = 1;
+            BOOST_CHECK(partial.Outcome(SessionState::CONFIRMED, true) == ClientPaymentOutcome::PENDING);
+        }
+        PaymasterSessionObservation recovered;
+        recovered.recovery.txid = uint256::ONE;
+        recovered.recovery.details_available = true;
+        recovered.recovery.observation_available = true;
+        recovered.recovery.confirmations = 1;
+        BOOST_CHECK(recovered.Outcome(SessionState::CANCELED_SAFE, true) == ClientPaymentOutcome::RECOVERED);
+        BOOST_CHECK(recovered.Outcome(SessionState::CANCELED_SAFE, false) == ClientPaymentOutcome::CANCELED);
+        recovered.recovery.txid.SetNull();
+        BOOST_CHECK(recovered.Outcome(SessionState::CANCELED_SAFE, true) == ClientPaymentOutcome::CANCELED);
+        recovered.recovery.txid = uint256::ONE;
+        recovered.recovery.observation_available = false;
+        BOOST_CHECK(recovered.Outcome(SessionState::CANCELED_SAFE, true) == ClientPaymentOutcome::CANCELED);
+        BOOST_CHECK_EQUAL(std::string{ClientPaymentOutcomeName(ClientPaymentOutcome::PAID)}, "paid");
+        BOOST_CHECK_EQUAL(std::string{ClientPaymentOutcomeName(ClientPaymentOutcome::RECOVERED)}, "recovered");
+    }
+    BOOST_CHECK(!IsClientActiveSendExpired(std::chrono::milliseconds{119999}));
+    BOOST_CHECK(IsClientActiveSendExpired(std::chrono::milliseconds{120000}));
+    BOOST_CHECK(IsClientActiveSendExpired(std::chrono::milliseconds{120001}));
+    // Core also owns when a return to the wallet may be suggested.
+    for (const auto state : states) {
+        const auto name = SessionStateName(state);
+        BOOST_CHECK(ParseSessionStateName(name) == state);
+        const auto suggested = ClientRecoverySuggestedAt(state, 1000);
+        if (state == SessionState::FAILED || state == SessionState::CONFLICTED) {
+            BOOST_CHECK(suggested == int64_t{0});
+        } else if (state == SessionState::AUTHORIZED || state == SessionState::PENDING_PROVIDER) {
+            BOOST_CHECK(suggested == 1000 + CLIENT_ACTIVE_SEND_SECONDS);
+            BOOST_CHECK(!ClientRecoverySuggestedAt(state, 0));
+        } else {
+            BOOST_CHECK(!suggested);
+        }
+    }
+    BOOST_CHECK(!ParseSessionStateName("confirmed"));
+    BOOST_CHECK(!ParseSessionStateName("UNKNOWN"));
     PaymasterSessionObservation observation;
     observation.payment.details_available = true;
     observation.payment.recipient_vout = 0;
