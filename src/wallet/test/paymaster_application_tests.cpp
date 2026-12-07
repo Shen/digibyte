@@ -511,7 +511,7 @@ BOOST_FIXTURE_TEST_CASE(created_payment_resume_selects_original_unreserved_walle
         original.mode, GetTime(), session, error, &*order) == CreatePaymasterSessionResult::CREATED);
     BOOST_REQUIRE(session.user_inputs.empty()); // Crash before ReserveInputs.
     const auto new_input = add_confirmed_input(uint256S("23"), 2000);
-    BOOST_REQUIRE_EQUAL(dd_wallet.GetSpendableDDBalance(), 5000);
+    BOOST_REQUIRE_EQUAL(dd_wallet.GetSpendableDDBalance().value(), 5000);
     std::vector<COutPoint> selected;
     std::vector<CAmount> amounts;
     CAmount total{0};

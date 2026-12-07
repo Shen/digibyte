@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 #include <map>
 #include <optional>
 #include <regex>
@@ -1713,9 +1714,14 @@ bool DigiDollarWallet::TransferDigiDollarMany(const std::vector<std::pair<CDigiD
         // Ordinary sends must not consume Paymaster-protected inputs. Internal
         // provider retirement is the one explicit exception and has already
         // validated its exact pool inputs in PlanDigiDollarTransfer().
-        CAmount currentBalance = allow_paymaster_pool_inputs
+        const auto balance = allow_paymaster_pool_inputs
             ? GetTotalDDBalance()
             : GetSpendableDDBalance();
+        if (!balance) {
+            error = "DigiDollar spendable balance unavailable";
+            return false;
+        }
+        CAmount currentBalance = *balance;
         if (currentBalance == 0) {
             // Fallback to legacy mock balance for testing
             currentBalance = mockBalance;
@@ -4039,7 +4045,9 @@ bool DigiDollarWallet::BurnDigiDollars(CAmount amount, std::vector<COutPoint>& b
     burnedUtxos.clear();
 
     // Step 1: Get all spendable DD UTXOs
-    std::vector<DDUtxo> available_utxos = GetDDUTXOs();
+    bool known;
+    std::vector<DDUtxo> available_utxos = GetDDUTXOs(false, &known);
+    if (!known) return false;
     if (available_utxos.empty()) {
         LogPrintf("DigiDollar: BurnDigiDollars - No DD UTXOs available\n");
         return false;
@@ -4452,18 +4460,33 @@ CAmount DigiDollarWallet::GetTotalDDBalance() const {
     }
 }
 
-CAmount DigiDollarWallet::GetSpendableDDBalance() const
+namespace {
+enum class DDInputAvailability { SPENDABLE, PAYMASTER_RESERVED, MANUALLY_LOCKED, UNKNOWN };
+
+DDInputAvailability ClassifyDDInput(const wallet::CWallet& wallet, wallet::PaymasterInputReservations& reservations,
+                                    const COutPoint& outpoint)
 {
-    const CAmount balance = GetDDBalanceSummary().spendable;
-    LogPrint(BCLog::DIGIDOLLAR,
-             "DigiDollar: GetSpendableDDBalance calculated %lld selectable cents\n",
-             static_cast<long long>(balance));
-    return balance;
+    switch (reservations.GetReservationStatus(outpoint)) {
+    case wallet::DatabaseReadStatus::FOUND: return DDInputAvailability::PAYMASTER_RESERVED;
+    case wallet::DatabaseReadStatus::NOT_FOUND:
+        return wallet.IsManuallyLockedCoin(outpoint) ? DDInputAvailability::MANUALLY_LOCKED : DDInputAvailability::SPENDABLE;
+    default: return DDInputAvailability::UNKNOWN;
+    }
+}
+} // namespace
+
+std::optional<CAmount> DigiDollarWallet::GetSpendableDDBalance() const
+{
+    const auto summary = GetDDBalanceSummary();
+    if (!summary.availability_known) return std::nullopt;
+    return summary.spendable;
 }
 
-CAmount DigiDollarWallet::GetPaymasterReservedDDBalance() const
+std::optional<CAmount> DigiDollarWallet::GetPaymasterReservedDDBalance() const
 {
-    return GetDDBalanceSummary().paymaster_reserved;
+    const auto summary = GetDDBalanceSummary();
+    if (!summary.availability_known) return std::nullopt;
+    return summary.paymaster_reserved;
 }
 
 DigiDollarBalanceSummary DigiDollarWallet::GetDDBalanceSummary() const
@@ -4494,14 +4517,11 @@ DigiDollarBalanceSummary DigiDollarWallet::GetDDBalanceSummary() const
         }
 
         summary.confirmed_total += dd_amount;
-        const auto reservation_status = paymaster_inputs.GetReservationStatus(outpoint);
-        if (reservation_status != wallet::DatabaseReadStatus::FOUND &&
-            reservation_status != wallet::DatabaseReadStatus::NOT_FOUND) {
-            summary.availability_known = false;
-        } else if (reservation_status == wallet::DatabaseReadStatus::FOUND) {
-            summary.paymaster_reserved += dd_amount;
-        } else if (!m_wallet->IsManuallyLockedCoin(outpoint)) {
-            summary.spendable += dd_amount;
+        switch (ClassifyDDInput(*m_wallet, paymaster_inputs, outpoint)) {
+        case DDInputAvailability::SPENDABLE: summary.spendable += dd_amount; break;
+        case DDInputAvailability::PAYMASTER_RESERVED: summary.paymaster_reserved += dd_amount; break;
+        case DDInputAvailability::MANUALLY_LOCKED: break;
+        case DDInputAvailability::UNKNOWN: summary.availability_known = false; break;
         }
     }
 
@@ -4605,19 +4625,6 @@ std::vector<DDUtxo> DigiDollarWallet::GetDDUTXOs(bool include_unconfirmed, bool*
 
     // FIX #1: Use actual tracked UTXOs instead of assuming positions
     for (const auto& [outpoint, dd_amount] : dd_utxos) {
-        if (m_wallet) {
-            const auto reservation = paymaster_inputs.GetReservationStatus(outpoint);
-            if (reservation != wallet::DatabaseReadStatus::NOT_FOUND) {
-                // Spent outputs are never listed, so their records cannot
-                // make the list incomplete.
-                if (reservation != wallet::DatabaseReadStatus::FOUND && availability_known &&
-                    !m_wallet->IsSpent(outpoint)) {
-                    *availability_known = false;
-                }
-                continue;
-            }
-            if (m_wallet->IsManuallyLockedCoin(outpoint)) continue;
-        }
         // Verify UTXO is still unspent in wallet
         if (m_wallet && m_wallet->IsSpent(outpoint)) {
             LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Skipping spent UTXO %s:%d\n",
@@ -4635,6 +4642,16 @@ std::vector<DDUtxo> DigiDollarWallet::GetDDUTXOs(bool include_unconfirmed, bool*
                          outpoint.hash.ToString(), outpoint.n, static_cast<long long>(dd_amount));
                 continue;
             }
+        }
+
+        if (m_wallet) {
+            const auto availability = ClassifyDDInput(*m_wallet, paymaster_inputs, outpoint);
+            if (availability == DDInputAvailability::UNKNOWN) {
+                if (!availability_known) throw std::runtime_error("DigiDollar spendable balance unavailable");
+                *availability_known = false;
+                return {};
+            }
+            if (availability != DDInputAvailability::SPENDABLE) continue;
         }
 
         DDUtxo utxo(outpoint, dd_amount);
@@ -7124,10 +7141,14 @@ bool DigiDollarWallet::ValidateTransferParams(const CDigiDollarAddress& to, cons
         return false;
     }
 
-    const CAmount spendable_balance = GetSpendableDDBalance();
-    if (amount > spendable_balance) {
+    const auto spendable_balance = GetSpendableDDBalance();
+    if (!spendable_balance) {
+        LogPrintf("DigiDollar: spendable balance unavailable\n");
+        return false;
+    }
+    if (amount > *spendable_balance) {
         LogPrintf("DigiDollar: Transfer amount exceeds spendable balance: %d > %d\n",
-                  amount, spendable_balance);
+                  amount, *spendable_balance);
         return false;
     }
 
@@ -7167,6 +7188,13 @@ bool DigiDollarWallet::ValidateRedeemParams(const uint256& dd_timelock_id, const
 }
 
 bool DigiDollarWallet::SelectDDCoins(const CAmount& target_amount, std::vector<COutPoint>& selected_utxos, CAmount& selected_total, std::vector<CAmount>* amounts, std::string* error) const {
+    return SelectSpendableDDCoins(target_amount, selected_utxos, selected_total, amounts, error) == DDTransferPlanError::NONE;
+}
+
+DDTransferPlanError DigiDollarWallet::SelectSpendableDDCoins(const CAmount& target_amount,
+    std::vector<COutPoint>& selected_utxos, CAmount& selected_total,
+    std::vector<CAmount>* amounts, std::string* error) const
+{
     auto locks = LockDDWallet();
     // Reset output parameters
     if (error) error->clear();
@@ -7178,18 +7206,23 @@ bool DigiDollarWallet::SelectDDCoins(const CAmount& target_amount, std::vector<C
     if (target_amount <= 0) {
         if (error) *error = "Amount must be positive";
         LogPrintf("DigiDollar: SelectDDCoins - Invalid target amount %lld\n", static_cast<long long>(target_amount));
-        return false;
+        return DDTransferPlanError::INSUFFICIENT_DD_INPUTS;
     }
 
     LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: SelectDDCoins - target: %lld cents\n", static_cast<long long>(target_amount));
 
     // Get all spendable DD UTXOs
-    std::vector<DDUtxo> available_utxos = GetDDUTXOs();
+    bool known;
+    std::vector<DDUtxo> available_utxos = GetDDUTXOs(false, &known);
+    if (!known) {
+        if (error) *error = "DigiDollar spendable balance unavailable";
+        return DDTransferPlanError::DD_AVAILABILITY_UNKNOWN;
+    }
 
     if (available_utxos.empty()) {
         if (error) *error = "No spendable confirmed DD UTXOs found. Please wait for prior DigiDollar transfer confirmation or confirm a mint before sending again.";
         LogPrintf("DigiDollar: SelectDDCoins - No DD UTXOs available\n");
-        return false;
+        return DDTransferPlanError::INSUFFICIENT_DD_INPUTS;
     }
 
     // Greedy selection: Sort by amount (smallest first for better privacy)
@@ -7229,7 +7262,7 @@ bool DigiDollarWallet::SelectDDCoins(const CAmount& target_amount, std::vector<C
             selected_utxos.clear();
             selected_total = 0;
             if (amounts) amounts->clear();
-            return false;
+            return DDTransferPlanError::INSUFFICIENT_DD_INPUTS;
         }
 
         selected_utxos.push_back(utxo.outpoint);
@@ -7263,7 +7296,7 @@ bool DigiDollarWallet::SelectDDCoins(const CAmount& target_amount, std::vector<C
                   static_cast<long long>(selected_total), selected_utxos.size(), static_cast<long long>(change));
     }
 
-    return success;
+    return success ? DDTransferPlanError::NONE : DDTransferPlanError::INSUFFICIENT_DD_INPUTS;
 }
 
 bool DigiDollarWallet::SelectDDCoins(const CAmount& target_amount,
@@ -7367,7 +7400,12 @@ bool DigiDollarWallet::SelectAllSpendableDDCoins(
         return false;
     }
 
-    std::vector<DDUtxo> available = GetDDUTXOs();
+    bool known;
+    std::vector<DDUtxo> available = GetDDUTXOs(false, &known);
+    if (!known) {
+        error = "DigiDollar spendable balance unavailable";
+        return false;
+    }
     std::sort(available.begin(), available.end(),
               [](const DDUtxo& lhs, const DDUtxo& rhs) {
                   return lhs.outpoint < rhs.outpoint;
@@ -7447,9 +7485,10 @@ bool DigiDollarWallet::PlanDigiDollarTransfer(const std::vector<std::pair<CDigiD
             plan.error_code = DDTransferPlanError::INVALID_DD_INPUTS;
             return false;
         }
-    } else if (!SelectDDCoins(plan.total_amount, plan.dd_utxos, plan.selected_dd_total, &plan.dd_amounts, &error)) {
-        plan.error_code = DDTransferPlanError::INSUFFICIENT_DD_INPUTS;
-        return false;
+    } else {
+        plan.error_code = SelectSpendableDDCoins(plan.total_amount, plan.dd_utxos,
+            plan.selected_dd_total, &plan.dd_amounts, &error);
+        if (plan.error_code != DDTransferPlanError::NONE) return false;
     }
 
     plan.dd_change = plan.selected_dd_total - plan.total_amount;

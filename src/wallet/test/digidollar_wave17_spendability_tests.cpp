@@ -542,7 +542,7 @@ BOOST_AUTO_TEST_CASE(w17_15_selected_dd_planner_is_non_mutating)
         LOCK(m_wallet.cs_wallet);
         BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterReservation(reservation));
     }
-    BOOST_CHECK_GE(dd_wallet.GetSpendableDDBalance(), plan.total_amount);
+    BOOST_CHECK_GE(dd_wallet.GetSpendableDDBalance().value(), plan.total_amount);
     const auto reserved = database.m_records;
     BOOST_CHECK(!dd_wallet.BuildDigiDollarTransfer(plan, built, error));
     BOOST_CHECK(built.vin.empty());
@@ -945,14 +945,14 @@ BOOST_AUTO_TEST_CASE(dd_selection_distinguishes_internal_protection_and_manual_v
     CAmount total{0};
     std::string error;
     BOOST_REQUIRE(dd_wallet.SelectDDCoins(100, preset, selected, total, nullptr, &error));
-    BOOST_CHECK_EQUAL(dd_wallet.GetSpendableDDBalance(), 1000);
+    BOOST_CHECK_EQUAL(dd_wallet.GetSpendableDDBalance().value(), 1000);
     {
         LOCK(m_wallet.cs_wallet);
         WalletBatch batch{m_wallet.GetDatabase()};
         BOOST_REQUIRE(m_wallet.LockCoin(input, &batch));
     }
     BOOST_CHECK_EQUAL(dd_wallet.GetTotalDDBalance(), 1000);
-    BOOST_CHECK_EQUAL(dd_wallet.GetSpendableDDBalance(), 0);
+    BOOST_CHECK_EQUAL(dd_wallet.GetSpendableDDBalance().value(), 0);
     BOOST_CHECK(dd_wallet.GetDDUTXOs().empty());
     BOOST_CHECK(!dd_wallet.SelectDDCoins(100, preset, selected, total, nullptr, &error));
     BOOST_CHECK(selected.empty());

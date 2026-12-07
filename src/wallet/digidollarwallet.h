@@ -15,6 +15,7 @@
 #include <base58.h>
 
 #include <array>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -136,6 +137,7 @@ enum class DDTransferPlanError : uint8_t {
     INVALID_DD_INPUTS,
     INSUFFICIENT_DGB_FEE_INPUTS,
     CAPACITY,
+    DD_AVAILABILITY_UNKNOWN,
 };
 
 /** A single-lock snapshot of the wallet's DigiDollar balance categories. */
@@ -479,17 +481,18 @@ public:
     /**
      * Get confirmed DD currently selectable by an ordinary wallet spend.
      * Active Paymaster reservations and provider-pool carriers are excluded.
-     * @return Confirmed spendable DD balance in cents
+     * @return Confirmed spendable DD cents, or nullopt if reservation state is unavailable
      */
-    CAmount GetSpendableDDBalance() const;
+    std::optional<CAmount> GetSpendableDDBalance() const;
 
     /**
      * Get confirmed wallet-owned DD protected by Paymaster reservations.
+     * Returns nullopt when reservation state is unavailable.
      * This includes provider-pool carrier outputs and client inputs bound to
      * an active Paymaster session.
      * @return Confirmed Paymaster-reserved DD balance in cents
      */
-    CAmount GetPaymasterReservedDDBalance() const;
+    std::optional<CAmount> GetPaymasterReservedDDBalance() const;
 
     /**
      * Get pending DD balance.
@@ -589,14 +592,9 @@ public:
      */
     std::vector<WalletCollateralPosition> GetDDTimeLocks(bool active_only = true) const;
 
-    /**
-     * Get tracked DigiDollar UTXOs. By default this returns spendable confirmed
-     * DD UTXOs; read-only display code may opt in to include pending outputs.
-     * @return Vector of DD UTXOs (output index 1 of each DDTimeLock)
-     */
-    /** Unreserved, unlocked DD outputs. An unreadable Paymaster reservation
-     * is excluded and clears *availability_known, so a caller can report
-     * the list as unavailable instead of complete. */
+    /** List all unreserved, unlocked DD outputs, optionally including unconfirmed
+     * outputs for display. If a reservation cannot be classified, return an
+     * empty list and clear *availability_known, or throw when no flag is supplied. */
     std::vector<DDUtxo> GetDDUTXOs(bool include_unconfirmed = false, bool* availability_known = nullptr) const;
 
     /**
@@ -1286,6 +1284,10 @@ protected:
     bool ValidateRedeemParams(const uint256& dd_timelock_id, const CAmount& amount) const;
 
 private:
+    DDTransferPlanError SelectSpendableDDCoins(const CAmount& target_amount,
+        std::vector<COutPoint>& selected_utxos, CAmount& selected_total,
+        std::vector<CAmount>* amounts, std::string* error) const;
+
     /**
      * Helper: Load all positions from database
      */

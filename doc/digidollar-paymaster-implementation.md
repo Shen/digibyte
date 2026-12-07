@@ -565,9 +565,9 @@ unchanged. Payment, recovery and provider control proofs reuse
 `SignPaymasterBip86Control` for ownership, BIP86 tweak and digest signing; callers
 retain their domain-separated hashes and protocol bindings.
 `GetDDBalanceSummary().availability_known` distinguishes unavailable safety
-classification from known zero spendable/reserved amounts. Owned confirmed and
-pending totals remain independent; Qt and setup funding views preserve that
-distinction.
+classification from known zero spendable/reserved amounts. Both balance accessors
+return an empty optional when classification fails. DD selection and send-all
+require a complete output list. Owned confirmed and pending totals remain available.
 CLI and Qt use `CalculateSetupCapital` for checked reserve amounts. Paid-refill
 approval requires a complete current provider offer; Qt binds its reviewed fee
 basis and liquidity revision atomically with `expected_provider_policy_hash`

@@ -1159,7 +1159,7 @@ BOOST_AUTO_TEST_CASE(paymaster_dd_reservations_are_owned_but_not_spendable)
     BOOST_CHECK_EQUAL(reserved.spendable, 9000);
     BOOST_CHECK_EQUAL(reserved.paymaster_reserved, 1000);
     BOOST_CHECK_EQUAL(dd_wallet->GetTotalDDBalance(), 10000);
-    BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance(), 9000);
+    BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance().value(), 9000);
 
     const std::vector<DDUtxo> selectable = dd_wallet->GetDDUTXOs();
     BOOST_REQUIRE_EQUAL(selectable.size(), 1U);
@@ -1216,6 +1216,21 @@ BOOST_AUTO_TEST_CASE(unreadable_paymaster_locks_fail_closed_for_coin_selection)
     dd_wallet->AddDDUTXO(COutPoint{uint256S("08"), 0}, 9000);
     const auto unavailable = dd_wallet->GetDDBalanceSummary();
     BOOST_CHECK(!unavailable.availability_known);
+    BOOST_CHECK(!dd_wallet->GetSpendableDDBalance());
+    BOOST_CHECK(!dd_wallet->GetPaymasterReservedDDBalance());
+    std::vector<COutPoint> selected;
+    CAmount selected_total{0};
+    std::string selection_error;
+    BOOST_CHECK(!dd_wallet->SelectAllSpendableDDCoins(9000, selected, selected_total, nullptr, selection_error));
+    BOOST_CHECK_EQUAL(selection_error, "DigiDollar spendable balance unavailable");
+    BOOST_CHECK(selected.empty());
+    BOOST_CHECK_EQUAL(selected_total, 0);
+    CKey recipient_key;
+    recipient_key.MakeNewKey(true);
+    const CDigiDollarAddress recipient{EncodeDigiDollarAddress(WitnessV1Taproot{XOnlyPubKey{recipient_key.GetPubKey()}})};
+    DDTransferPlan plan;
+    BOOST_CHECK(!dd_wallet->PlanDigiDollarTransfer({{recipient, 100}}, plan, selection_error));
+    BOOST_CHECK(plan.error_code == DDTransferPlanError::DD_AVAILABILITY_UNKNOWN);
     BOOST_CHECK_EQUAL(unavailable.confirmed_total, 9000);
     BOOST_CHECK_EQUAL(unavailable.spendable, 0);
     BOOST_CHECK_EQUAL(unavailable.paymaster_reserved, 0);
@@ -1223,6 +1238,7 @@ BOOST_AUTO_TEST_CASE(unreadable_paymaster_locks_fail_closed_for_coin_selection)
     bool listed_known{true};
     BOOST_CHECK(dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/false, &listed_known).empty());
     BOOST_CHECK(!listed_known);
+    BOOST_CHECK_THROW(dd_wallet->GetDDUTXOs(), std::runtime_error);
     {
         LOCK(m_wallet.cs_wallet);
         PaymasterInputReservations reservations{&m_wallet};
@@ -5424,7 +5440,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_fences_only_after_exact_construction)
             BOOST_REQUIRE(batch.ReadDDUTXO(COutPoint{funding.GetHash(), 1}, persisted_amount));
             BOOST_CHECK_EQUAL(persisted_amount, 100); // Retained until confirmation, excluded by IsSpent.
             BOOST_CHECK_EQUAL(dd_wallet->GetTotalDDBalance(), 0);
-            BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance(), 0);
+            BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance().value(), 0);
             BOOST_CHECK_EQUAL(dd_wallet->GetPendingDDBalance(), 100);
             DDTransaction history;
             BOOST_REQUIRE(batch.ReadDDTransaction(record.transaction_id, history));
@@ -5551,7 +5567,7 @@ BOOST_AUTO_TEST_CASE(carrier_withdrawal_stale_fee_input_does_not_fence_provider)
             BOOST_CHECK(wallet.IsSpent(carrier.outpoint));
             BOOST_CHECK_EQUAL(dd_wallet->GetDDFromUTXO(carrier.outpoint), 0);
             BOOST_CHECK_EQUAL(dd_wallet->GetTotalDDBalance(), 0);
-            BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance(), 0);
+            BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance().value(), 0);
             BOOST_CHECK_EQUAL(dd_wallet->GetPendingDDBalance(), 200);
             DDTransaction history;
             BOOST_REQUIRE(WalletBatch{database}.ReadDDTransaction(*executed.txid, history));
@@ -5569,7 +5585,7 @@ BOOST_AUTO_TEST_CASE(carrier_withdrawal_stale_fee_input_does_not_fence_provider)
             BOOST_CHECK_EQUAL(history.address, "multiple");
             BOOST_CHECK_EQUAL(history.comment, "Paymaster carrier excess withdrawal");
             BOOST_CHECK_EQUAL(dd_wallet->GetTotalDDBalance(), 200);
-            BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance(), 100);
+            BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance().value(), 100);
             BOOST_CHECK_EQUAL(dd_wallet->GetPendingDDBalance(), 0);
             CAmount amount{0};
             BOOST_CHECK(!WalletBatch{database}.ReadDDUTXO(carrier.outpoint, amount));
@@ -5630,7 +5646,7 @@ BOOST_AUTO_TEST_CASE(carrier_refill_preserves_multiple_outputs_and_send_history_
     BOOST_CHECK(wallet.IsSpent(source));
     BOOST_CHECK_EQUAL(dd_wallet->GetDDFromUTXO(source), 0);
     BOOST_CHECK_EQUAL(dd_wallet->GetTotalDDBalance(), 0);
-    BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance(), 0);
+    BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance().value(), 0);
     BOOST_CHECK_EQUAL(dd_wallet->GetPendingDDBalance(), 200);
     CKey owner;
     BOOST_CHECK(dd_wallet->GetOwnerKey(txid, owner));
@@ -5655,8 +5671,8 @@ BOOST_AUTO_TEST_CASE(carrier_refill_preserves_multiple_outputs_and_send_history_
     BOOST_REQUIRE(batch.ReadPaymasterProviderPool(pool));
     BOOST_CHECK_EQUAL(paymaster_app::CountLiquiditySlots(pool, PoolPurpose::ADMISSION, PoolAsset::DD_CARRIER, 2).ready, 2U);
     BOOST_CHECK_EQUAL(dd_wallet->GetTotalDDBalance(), 200);
-    BOOST_CHECK_EQUAL(dd_wallet->GetPaymasterReservedDDBalance(), 200);
-    BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance(), 0);
+    BOOST_CHECK_EQUAL(dd_wallet->GetPaymasterReservedDDBalance().value(), 200);
+    BOOST_CHECK_EQUAL(dd_wallet->GetSpendableDDBalance().value(), 0);
     BOOST_CHECK_EQUAL(dd_wallet->GetPendingDDBalance(), 0);
     CAmount amount{0};
     BOOST_CHECK(!batch.ReadDDUTXO(source, amount));

@@ -2263,6 +2263,8 @@ RPCHelpMan senddigidollar()
                         {RPCResult::Type::BOOL, "final", /*optional=*/true, "Whether the Paymaster session is terminal"},
                         {RPCResult::Type::STR, "broadcast_state", /*optional=*/true, "Authoritative broadcast state"},
                         {RPCResult::Type::STR, "confirmation_state", /*optional=*/true, "Authoritative confirmation state"},
+                        wallet::PaymasterOutcomeResult(/*optional=*/true),
+                        wallet::PaymasterRecoverySuggestedAtResult(),
                         {RPCResult::Type::NUM_TIME, "created_at", /*optional=*/true, "Session creation time"},
                         {RPCResult::Type::NUM_TIME, "updated_at", /*optional=*/true, "Last durable session update"},
                         {RPCResult::Type::STR_HEX, "recovery_txid", /*optional=*/true, "Known idempotent self-recovery transaction id"},
