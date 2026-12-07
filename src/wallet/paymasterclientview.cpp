@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see COPYING.
 #include <wallet/paymasterclientview.h>
 #include <wallet/paymasterapplication_internal.h>
+
+#include <limits>
 #include <paymaster/error.h>
 #include <base58.h>
 #include <chainparams.h>
@@ -130,6 +132,56 @@ bool IsUnsignedAttempt(const ProviderAttempt& attempt)
            attempt.provider_signed_result.empty();
 }
 
+bool ValidateClientOrderBinding(const PaymentSession& session, const ProviderAttempt& attempt,
+                                const PaymentIntent& intent)
+{
+    return !session.provider_side && !session.session_id.IsNull() &&
+           attempt.session_id == session.session_id && !attempt.attempt_id.IsNull() &&
+           std::find(session.attempt_ids.begin(), session.attempt_ids.end(), attempt.attempt_id) != session.attempt_ids.end() &&
+           intent.request_id == session.request_id &&
+           intent.session_id == session.session_id &&
+           intent.canonical_request_hash == session.canonical_request_hash &&
+           intent.requested_fee_mode == session.fee_mode_requested &&
+           intent.provider_id == attempt.provider_id &&
+           intent.privacy_profile == attempt.privacy_profile &&
+           intent.user_dd_inputs == session.user_inputs;
+}
+
+bool ClientOrderMatchesRequest(const PaymentSession& session, const ProviderAttempt& attempt,
+                               const PaymentIntent& intent, const PaymasterQuote& quote,
+                               const ClientOrderRequest& request)
+{
+    if (!ValidateClientOrderBinding(session, attempt, intent) ||
+        intent.request_id != request.request_id ||
+        intent.requested_fee_mode != request.mode ||
+        intent.privacy_profile != request.privacy ||
+        intent.selection_mode != request.selection ||
+        intent.recipient_script != request.recipient_script ||
+        quote.service_fee.value > request.fee_cap ||
+        (request.inputs && *request.inputs != session.user_inputs) ||
+        (request.provider_id && attempt.provider_id != *request.provider_id) ||
+        (request.offer_id && intent.offer_id != *request.offer_id)) {
+        return false;
+    }
+    if (request.recipient_payment) {
+        if (intent.recipient_amount.value != *request.recipient_payment) return false;
+    } else if (request.subtract_fee) {
+        if (intent.recipient_amount.value > std::numeric_limits<int64_t>::max() - quote.service_fee.value ||
+            intent.recipient_amount.value + quote.service_fee.value != request.requested_amount) return false;
+    } else if (intent.recipient_amount.value != request.requested_amount) {
+        return false;
+    }
+    // Sessions written before the requested amount was recorded carry only
+    // plain payments of exactly the requested amount.
+    if (session.requested_amount.value == 0) {
+        return !request.subtract_fee && !request.send_all &&
+               intent.recipient_amount.value == request.requested_amount;
+    }
+    return session.requested_amount.value == request.requested_amount &&
+           session.subtract_paymaster_fee_from_amount == request.subtract_fee &&
+           session.send_all_spendable_dd == request.send_all;
+}
+
 bool LoadClientIntentDisplayBinding(const PaymentSession& session,
                                     const ProviderAttempt& attempt,
                                     std::string& recipient_address,
@@ -162,14 +214,8 @@ bool LoadClientIntentDisplayBinding(const PaymentSession& session,
         attempt.provider_id.IsNull() ||
         !attempt.provider_identity_key.IsFullyValid() ||
         GetPaymasterId(attempt.provider_identity_key) != attempt.provider_id ||
-        intent.request_id != session.request_id ||
-        intent.session_id != session.session_id ||
-        intent.canonical_request_hash != session.canonical_request_hash ||
-        intent.requested_fee_mode != session.fee_mode_requested ||
-        intent.provider_id != attempt.provider_id ||
+        !ValidateClientOrderBinding(session, attempt, intent) ||
         intent.client_nonce != attempt.client_nonce ||
-        intent.user_dd_inputs != session.user_inputs ||
-        intent.privacy_profile != attempt.privacy_profile ||
         intent.sponsorship_authorization_hash !=
             attempt.sponsorship_capability_hash ||
         (intent.funding_model != FundingModel::USER_PAID &&

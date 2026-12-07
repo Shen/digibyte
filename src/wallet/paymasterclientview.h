@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see COPYING.
 #ifndef DIGIBYTE_WALLET_PAYMASTERCLIENTVIEW_H
 #define DIGIBYTE_WALLET_PAYMASTERCLIENTVIEW_H
+#include <paymaster/protocol.h>
 #include <paymaster/recovery.h>
 #include <paymaster/reservation.h>
 #include <wallet/paymasterresults.h>
@@ -43,6 +44,39 @@ struct ClientSessionView {
     bool unsigned_closed{false};
     std::vector<std::string> allowed_actions;
 };
+/** One binding rule between a client session, its attempt and the persisted
+ * intent: same request, session, canonical order hash, requested fee mode,
+ * provider, privacy profile and reserved inputs. Replay and signature checks
+ * use the live binding. Archived replay metadata retains its original inputs
+ * after the session releases its reservations. */
+bool ValidateClientOrderBinding(const DigiDollar::Paymaster::PaymentSession& session,
+                                const DigiDollar::Paymaster::ProviderAttempt& attempt,
+                                const DigiDollar::Paymaster::PaymentIntent& intent);
+/** The order parameters a caller replays against durable client work. */
+struct ClientOrderRequest {
+    std::string request_id;
+    DigiDollar::Paymaster::FeeMode mode{DigiDollar::Paymaster::FeeMode::PAYMASTER};
+    DigiDollar::Paymaster::PrivacyProfile privacy{DigiDollar::Paymaster::PrivacyProfile::STANDARD};
+    DigiDollar::Paymaster::SelectionMode selection{DigiDollar::Paymaster::SelectionMode::LOWEST_TOTAL_COST};
+    CScript recipient_script;
+    CAmount requested_amount{0};
+    //! Exact recipient payment fixed by the caller; otherwise derived from the
+    //! requested amount and, when subtracted, the quoted service fee.
+    std::optional<CAmount> recipient_payment;
+    bool subtract_fee{false};
+    bool send_all{false};
+    CAmount fee_cap{0};
+    std::optional<std::vector<COutPoint>> inputs;
+    std::optional<uint256> provider_id;
+    std::optional<uint256> offer_id;
+};
+/** Whether durable client work is the same order as a replayed request:
+ * ValidateClientOrderBinding plus every material request parameter. */
+bool ClientOrderMatchesRequest(const DigiDollar::Paymaster::PaymentSession& session,
+                               const DigiDollar::Paymaster::ProviderAttempt& attempt,
+                               const DigiDollar::Paymaster::PaymentIntent& intent,
+                               const DigiDollar::Paymaster::PaymasterQuote& quote,
+                               const ClientOrderRequest& request);
 /** Summary mode performs bounded point reads and exposes refresh only. Full
  * unsigned evidence proofs and mutation capabilities require a detail read. */
 bool LoadClientSessionView(PaymasterStore& store, const DigiDollar::Paymaster::PaymentSession& session,

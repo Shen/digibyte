@@ -3067,12 +3067,7 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
                 ErrorKind::WALLET,
                 error.empty() ? "PAYMASTER_CLIENT_AUTHORIZATION_EXPIRED" : error);
         }
-        if (signing_intent.canonical_request_hash !=
-                session.canonical_request_hash ||
-            signing_intent.requested_fee_mode !=
-                session.fee_mode_requested ||
-            signing_intent.privacy_profile !=
-                signing_attempt.privacy_profile) {
+        if (!ValidateClientOrderBinding(session, signing_attempt, signing_intent)) {
             throw ApplicationError(
                 ErrorKind::WALLET,
                 "PAYMASTER_CLIENT_ORDER_BINDING_MISMATCH");

@@ -10823,4 +10823,119 @@ BOOST_AUTO_TEST_CASE(unquoted_candidate_does_not_keep_an_order_past_its_window)
     }
 }
 
+BOOST_AUTO_TEST_CASE(client_order_binding_and_replay_share_one_rule)
+{
+    PaymentSession session;
+    session.request_id = "00000000-0000-4000-8000-000000000001";
+    session.session_id = uint256{1};
+    session.canonical_request_hash = uint256{2};
+    session.fee_mode_requested = FeeMode::PAYMASTER;
+    session.user_inputs = {COutPoint{uint256{3}, 0}};
+    session.requested_amount = DDCents{1000};
+    ProviderAttempt attempt;
+    attempt.session_id = session.session_id;
+    attempt.attempt_id = uint256{6};
+    session.attempt_ids = {attempt.attempt_id};
+    attempt.provider_id = uint256{4};
+    attempt.privacy_profile = PrivacyProfile::STANDARD;
+    PaymentIntent intent;
+    intent.request_id = session.request_id;
+    intent.session_id = session.session_id;
+    intent.canonical_request_hash = session.canonical_request_hash;
+    intent.requested_fee_mode = session.fee_mode_requested;
+    intent.provider_id = attempt.provider_id;
+    intent.privacy_profile = attempt.privacy_profile;
+    intent.user_dd_inputs = session.user_inputs;
+    intent.recipient_script = CScript() << OP_TRUE;
+    intent.recipient_amount = DDCents{1000};
+    intent.offer_id = uint256{5};
+    PaymasterQuote quote;
+    quote.service_fee = DDCents{25};
+    BOOST_CHECK(paymaster_app::ValidateClientOrderBinding(session, attempt, intent));
+    // Every bound field alone breaks the binding.
+    for (int field{0}; field < 11; ++field) {
+        BOOST_TEST_CONTEXT("binding field " << field) {
+            PaymentSession s{session};
+            ProviderAttempt a{attempt};
+            PaymentIntent i{intent};
+            if (field == 0) i.request_id = "00000000-0000-4000-8000-000000000002";
+            if (field == 1) i.session_id = uint256{9};
+            if (field == 2) i.canonical_request_hash = uint256{9};
+            if (field == 3) s.fee_mode_requested = FeeMode::AUTO;
+            if (field == 4) a.provider_id = uint256{9};
+            if (field == 5) a.privacy_profile = PrivacyProfile::HIGH;
+            if (field == 6) s.user_inputs.emplace_back(uint256{3}, 1);
+            if (field == 7) a.session_id = uint256{9};
+            if (field == 8) a.attempt_id = uint256{9};
+            if (field == 9) s.provider_side = true;
+            if (field == 10) s.attempt_ids.clear();
+            BOOST_CHECK(!paymaster_app::ValidateClientOrderBinding(s, a, i));
+        }
+    }
+
+    paymaster_app::ClientOrderRequest request;
+    request.request_id = session.request_id;
+    request.mode = FeeMode::PAYMASTER;
+    request.privacy = PrivacyProfile::STANDARD;
+    request.selection = intent.selection_mode;
+    request.recipient_script = intent.recipient_script;
+    request.requested_amount = 1000;
+    request.fee_cap = 25;
+    request.inputs = session.user_inputs;
+    request.provider_id = attempt.provider_id;
+    request.offer_id = intent.offer_id;
+    const auto matches = [&](const paymaster_app::ClientOrderRequest& replayed, const PaymentSession& s) {
+        return paymaster_app::ClientOrderMatchesRequest(s, attempt, intent, quote, replayed);
+    };
+    BOOST_CHECK(matches(request, session));
+    // Optional parameters bind only when the caller fixed them.
+    auto open{request};
+    open.inputs.reset();
+    open.provider_id.reset();
+    open.offer_id.reset();
+    BOOST_CHECK(matches(open, session));
+    for (int field{0}; field < 8; ++field) {
+        BOOST_TEST_CONTEXT("request field " << field) {
+            auto changed{request};
+            if (field == 0) changed.fee_cap = 24;
+            if (field == 1) changed.offer_id = uint256{9};
+            if (field == 2) changed.provider_id = uint256{9};
+            if (field == 3) changed.inputs = std::vector<COutPoint>{};
+            if (field == 4) changed.recipient_script = CScript() << OP_FALSE;
+            if (field == 5) changed.requested_amount = 999;
+            if (field == 6) changed.send_all = true;
+            if (field == 7) changed.recipient_payment = 999;
+            BOOST_CHECK(!matches(changed, session));
+        }
+    }
+    auto fixed_payment{request};
+    fixed_payment.recipient_payment = 1000;
+    BOOST_CHECK(matches(fixed_payment, session));
+
+    // Subtract mode: the requested amount is the recipient amount plus the
+    // quoted fee, recorded with the session.
+    PaymentSession subtracted{session};
+    subtracted.requested_amount = DDCents{1025};
+    subtracted.subtract_paymaster_fee_from_amount = true;
+    auto subtract{request};
+    subtract.requested_amount = 1025;
+    subtract.subtract_fee = true;
+    BOOST_CHECK(matches(subtract, subtracted));
+    subtract.requested_amount = 1024;
+    BOOST_CHECK(!matches(subtract, subtracted));
+
+    // A session written before the requested amount was recorded carries a
+    // plain payment of exactly the requested amount.
+    PaymentSession legacy{session};
+    legacy.requested_amount = DDCents{0};
+    BOOST_CHECK(matches(request, legacy));
+    BOOST_CHECK(matches(fixed_payment, legacy));
+    auto legacy_mismatch{fixed_payment};
+    legacy_mismatch.requested_amount = 999;
+    BOOST_CHECK(!matches(legacy_mismatch, legacy));
+    auto legacy_send_all{request};
+    legacy_send_all.send_all = true;
+    BOOST_CHECK(!matches(legacy_send_all, legacy));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -729,26 +729,22 @@ std::optional<PaymentResult> TryResumeClientQuoteAuthorization(ClientQuoteOperat
         if (FindDurableClientAuthorizationAttempt(
                 *wallet, store, durable_session, GetTime(), durable_attempt,
                 durable_intent, durable_quote, error)) {
-            if (durable_attempt.provider_id != provider_id ||
-                durable_intent.request_id != request_id ||
-                durable_intent.session_id != durable_session.session_id ||
-                durable_intent.canonical_request_hash !=
-                    durable_session.canonical_request_hash ||
-                durable_intent.requested_fee_mode != requested_mode ||
-                durable_intent.privacy_profile != privacy ||
-                durable_intent.selection_mode != selection ||
-                durable_attempt.privacy_profile != privacy ||
-                durable_intent.recipient_script != recipient_script ||
-                durable_intent.recipient_amount != DDCents{payment} ||
-                (durable_session.requested_amount.value == 0
-                     ? (subtract_fee || send_all || requested_amount != payment)
-                     : (durable_session.requested_amount != DDCents{requested_amount} ||
-                        durable_session.subtract_paymaster_fee_from_amount != subtract_fee ||
-                        durable_session.send_all_spendable_dd != send_all)) ||
-                durable_intent.user_dd_inputs != requested_inputs ||
-                durable_quote.service_fee.value > fee_cap ||
-                (requested_offer &&
-                 durable_intent.offer_id != *requested_offer)) {
+            paymaster_app::ClientOrderRequest replayed;
+            replayed.request_id = request_id;
+            replayed.mode = requested_mode;
+            replayed.privacy = privacy;
+            replayed.selection = selection;
+            replayed.recipient_script = recipient_script;
+            replayed.requested_amount = requested_amount;
+            replayed.recipient_payment = payment;
+            replayed.subtract_fee = subtract_fee;
+            replayed.send_all = send_all;
+            replayed.fee_cap = fee_cap;
+            replayed.inputs = requested_inputs;
+            replayed.provider_id = provider_id;
+            replayed.offer_id = requested_offer;
+            if (!paymaster_app::ClientOrderMatchesRequest(durable_session, durable_attempt,
+                                                          durable_intent, durable_quote, replayed)) {
                 throw ApplicationError(
                     ErrorKind::WALLET,
                     "PAYMASTER_PERSISTED_CLIENT_ORDER_CONFLICT");
@@ -1563,34 +1559,19 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
             const CDigiDollarAddress dd_address{address};
             const CScript recipient_script = GetScriptForDestination(
                 dd_address.GetDigiDollarDestination());
-            if (durable_intent.request_id != request_id ||
-                durable_intent.session_id != durable_session.session_id ||
-                durable_intent.canonical_request_hash !=
-                    durable_session.canonical_request_hash ||
-                durable_intent.requested_fee_mode !=
-                    durable_session.fee_mode_requested ||
-                durable_intent.requested_fee_mode != requested_mode ||
-                durable_intent.privacy_profile != privacy ||
-                durable_intent.selection_mode != selection ||
-                durable_attempt.privacy_profile != privacy ||
-                durable_intent.recipient_script != recipient_script ||
-                (subtract_fee
-                     ? (durable_intent.recipient_amount.value >
-                            std::numeric_limits<int64_t>::max() -
-                                durable_quote.service_fee.value ||
-                        durable_intent.recipient_amount.value +
-                                durable_quote.service_fee.value !=
-                            amount)
-                     : durable_intent.recipient_amount != DDCents{amount}) ||
-                (durable_session.requested_amount.value == 0
-                     ? (subtract_fee || send_all)
-                     : (durable_session.requested_amount != DDCents{amount} ||
-                        durable_session.subtract_paymaster_fee_from_amount !=
-                            subtract_fee ||
-                        durable_session.send_all_spendable_dd != send_all)) ||
-                durable_quote.service_fee.value > fee_cap ||
-                (preset_inputs &&
-                 *preset_inputs != durable_session.user_inputs)) {
+            paymaster_app::ClientOrderRequest replayed;
+            replayed.request_id = request_id;
+            replayed.mode = requested_mode;
+            replayed.privacy = privacy;
+            replayed.selection = selection;
+            replayed.recipient_script = recipient_script;
+            replayed.requested_amount = amount;
+            replayed.subtract_fee = subtract_fee;
+            replayed.send_all = send_all;
+            replayed.fee_cap = fee_cap;
+            if (preset_inputs) replayed.inputs = *preset_inputs;
+            if (!paymaster_app::ClientOrderMatchesRequest(durable_session, durable_attempt,
+                                                          durable_intent, durable_quote, replayed)) {
                 throw ApplicationError(
                     ErrorKind::WALLET,
                     "PAYMASTER_PERSISTED_CLIENT_ORDER_CONFLICT");
