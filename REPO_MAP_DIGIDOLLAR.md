@@ -1002,7 +1002,13 @@ and loaded-wallet lifetime handling.
 - `SignPaymasterBip86Control` shares exact prevout ownership, tweak and digest
   signing for payment, recovery and provider control proofs.
 
-### src/wallet/paymasterprovider.{h,cpp}
+### src/wallet/paymasterprovider.{h,cpp}, paymasterprovider_finalization.cpp
+
+The wallet provider interface is shared. `paymasterprovider_finalization.cpp`
+owns exact final adoption, conflict observation and durable commit recovery.
+Provider configuration, pools and advertised capacity are implemented in
+`paymasterprovider.cpp`.
+
 - `ExactFinalWalletObservation` and `ApplyExactPaymasterFinalObservation` bind the
   shared preflight to current chain/pool state through exact native wallet mutation.
 - `PaymasterFinalizationFailure` carries producer-established failures; local
@@ -1027,7 +1033,7 @@ and loaded-wallet lifetime handling.
 - Canonical exact-final preflight alone issues `ExactFinalTransactionProof`
   (`src/paymaster/validation.h`), bound to full transaction/witness, chainstate
   and observed tip. Historical spent-prevout reconstruction requires that proof.
-  `paymaster_app::ProviderTxIndexIsReady` in `wallet/paymasterprovider.*` is the
+  `paymaster_app::ProviderTxIndexIsReady` in `paymasterprovider_finalization.cpp` is the
   common active-tip hash/height check for blocking and nonblocking callers.
 - Wallet-specific provider proof construction, announcement generation,
   operational slot reservation, and policy/pool readiness integration.
