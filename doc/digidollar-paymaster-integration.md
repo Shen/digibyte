@@ -1,8 +1,9 @@
 # Paymaster client integration contract
 
 Integration version is 1. Use authenticated local wallet RPC and inspect
-`getpaymasterclientinfo` from the selected build. There is one DD recipient;
-this document does not establish an HTTP adapter or batch-payment contract.
+`getpaymasterclientinfo` from the selected build. Paymaster supports one DD
+recipient per `senddigidollar` payment. `sendmanydigidollar` funds fees from
+the sending wallet.
 
 Examples target Mainnet. Before preparing an order, verify `network` is `main`
 and `genesis_hash` from `getpaymasterclientinfo` matches the intended chain.

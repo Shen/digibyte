@@ -610,6 +610,10 @@ gates are separate from source inventory in the
 
 ## Paymaster Network
 
+Start with the [Paymaster developer entry point](PAYMASTER.md#follow-one-payment-through-core)
+to trace a payment or prepare an AI-assisted handoff. This map indexes the code
+and tests by subsystem.
+
 Canonical architecture/source ownership: [implementation](doc/digidollar-paymaster-implementation.md).
 API: [RPC groups](doc/digidollar-paymaster.md) and [client contract](doc/digidollar-paymaster-integration.md).
 
