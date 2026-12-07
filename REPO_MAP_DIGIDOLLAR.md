@@ -1190,7 +1190,10 @@ Files outside the DigiDollar/Oracle directories that contain DD integration code
 ### src/wallet/walletdb.h / src/wallet/walletdb.cpp
 - ⚠️ `WalletBatch` DD persistence methods: `WriteDDBalance()`, `WriteDDTimeLock()`, `ReadDDTimeLock()`, `WriteDDTransaction()`, `WriteDDOwnerKey()`, `WriteDDAddressKey()`, `EraseDDTimeLock()` (74 references)
 - ⚠️ `WalletBatch` encrypted DD key methods (T4-03a): `WriteCryptedDDOwnerKey()`, `ReadCryptedDDOwnerKey()`, `EraseCryptedDDOwnerKey()`, `WriteCryptedDDAddressKey()`, `ReadCryptedDDAddressKey()`, `EraseCryptedDDAddressKey()`
-- Paymaster methods and record-key definitions live in `src/wallet/paymasterdb.cpp`.
+- Paymaster methods and record-key definitions live in `src/wallet/paymasterdb.cpp`;
+  capacity and finance/ledger codecs are in `paymasterdb_capacity.cpp` and
+  `paymasterdb_finance.cpp`, sharing the checkpointed codec templates of
+  `paymasterdb_internal.h`.
   They remain members of `WalletBatch`, sharing its original database batch,
   write accounting and explicit transaction. Finance v1 development records are
   validated and atomically migrated to v2; other record formats are unchanged.

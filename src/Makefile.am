@@ -421,6 +421,7 @@ DIGIBYTE_CORE_H = \
   wallet/paymasterconflicts.h \
   wallet/paymasterstore.h \
   wallet/paymastersessionindex.h \
+  wallet/paymasterdb_internal.h \
   wallet/paymasterstore_internal.h \
   wallet/wallettool.h \
   wallet/walletutil.h \
@@ -616,6 +617,8 @@ libdigibyte_wallet_a_SOURCES = \
   wallet/paymasterclient.cpp \
   wallet/paymasterservice.cpp \
   wallet/paymasterdb.cpp \
+  wallet/paymasterdb_capacity.cpp \
+  wallet/paymasterdb_finance.cpp \
   wallet/paymasterpsbt.cpp \
   wallet/paymasteridentity.cpp \
   wallet/paymasterprovider.cpp \
