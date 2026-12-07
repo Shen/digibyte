@@ -6466,11 +6466,17 @@ BOOST_AUTO_TEST_CASE(due_client_recovery_expires_without_waiting_for_the_tip_pas
     database.ClearFailureInjection();
     BOOST_CHECK(database.m_records == before);
 
-    // At the deadline the same transition as the tip pass applies at once:
-    // the record stays as an expired replay barrier, the payment is detached
-    // and the original inputs remain reserved.
-    BOOST_REQUIRE_MESSAGE(store.ExpireDueClientAlternativeRecovery(session.request_id, 150, expired_now, error), error);
-    BOOST_CHECK(expired_now);
+    // Refresh should expose the original attempt at the deadline without a
+    // new block or another recovery request.
+    SetMockTime(150);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    const auto refreshed = paymaster_app::ResolvePaymasterSession(context, m_wallet,
+        session.request_id, "refresh", {});
+    BOOST_CHECK_EQUAL(refreshed.view.artifact, "user_psbt");
+    BOOST_CHECK(std::find(refreshed.view.allowed_actions.begin(), refreshed.view.allowed_actions.end(),
+        "cancel_to_self") != refreshed.view.allowed_actions.end());
     AlternativeRecoveryRecord old;
     BOOST_REQUIRE(store.GetAlternativeRecoveryById(recovery.recovery_id, old));
     BOOST_CHECK(old.expired);

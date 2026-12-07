@@ -156,6 +156,47 @@ RPCResult PaymasterConfirmationStateResult()
             "unconfirmed, payment_confirmed, recovery_confirmed, conflicted, or unknown"};
 }
 
+RPCResult PaymasterAlternativeRecoveryResult(bool nullable)
+{
+    // The client includes a null field before a recovery exists. The provider
+    // omits the field and still validates the complete object when it is present.
+    return {RPCResult::Type::OBJ, "recovery", /*optional=*/!nullable,
+            nullable ? "Persistent alternative-recovery authority and state, or null when none exists" :
+                       "Persistent alternative-recovery authority and state", {
+        {RPCResult::Type::STR_HEX, "recovery_id", "Stable recovery identifier"},
+        {RPCResult::Type::STR_HEX, "recovery_provider_id", "Distinct recovery provider"},
+        {RPCResult::Type::STR_HEX, "offer_id", "Exact USER_PAID offer"},
+        {RPCResult::Type::STR_HEX, "policy_hash", "Exact provider policy"},
+        {RPCResult::Type::STR_HEX, "original_commit_key", "Ambiguous original provider commit"},
+        {RPCResult::Type::STR_HEX, "original_template_commitment", "Ambiguous original transaction template"},
+        {RPCResult::Type::STR, "privacy_profile", "Inherited standard or high privacy profile"},
+        {RPCResult::Type::STR, "phase", "capacity_pending, request_ready, response_validated, user_signed, or final_committed"},
+        {RPCResult::Type::BOOL, "expired", "Whether a safely expirable unsigned recovery expired"},
+        {RPCResult::Type::ARR, "user_dd_inputs", "Canonical original user inputs", {{RPCResult::Type::OBJ, "", "User DD input", {
+            {RPCResult::Type::STR_HEX, "txid", "Creating transaction"},
+            {RPCResult::Type::NUM, "vout", "Output index"},
+        }}}},
+        {RPCResult::Type::ARR, "wallet_returns", "Canonical wallet-owned recovery outputs", {{RPCResult::Type::OBJ, "", "Wallet return", {
+            {RPCResult::Type::STR_HEX, "script_pub_key", "Exact return script"},
+            {RPCResult::Type::STR, "address", /*optional=*/true, "Display address when decodable"},
+            {RPCResult::Type::NUM, "amount_cents", "Exact DD amount"},
+        }}}},
+        {RPCResult::Type::STR_HEX, "capacity_snapshot_id", /*optional=*/true, "Validated Capacity-v5 snapshot"},
+        {RPCResult::Type::STR_HEX, "capacity_resource_commitment", /*optional=*/true, "Exact capacity resources"},
+        {RPCResult::Type::STR_HEX, "authorization_commitment", /*optional=*/true, "Wallet-local exact recovery authorization"},
+        {RPCResult::Type::BOOL, "authorization_accepted", /*optional=*/true, "Whether that exact commitment was accepted"},
+        {RPCResult::Type::NUM_TIME, "authorization_accepted_at", /*optional=*/true, "Durable acceptance time"},
+        {RPCResult::Type::NUM, "maximum_service_fee_cents", "Effective local fee ceiling"},
+        {RPCResult::Type::NUM, "service_fee_cents", "Exact recovery service fee"},
+        {RPCResult::Type::NUM, "network_fee_satoshis", /*optional=*/true, "Exact provider-paid network fee"},
+        {RPCResult::Type::NUM_TIME, "expires_at", "Recovery authorization expiry"},
+        {RPCResult::Type::BOOL, "deadline_elapsed", "Whether the recorded deadline has elapsed; signed recovery remains valid"},
+        {RPCResult::Type::STR_HEX, "raw_transaction", /*optional=*/true, "Exact final recovery transaction"},
+        {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Final recovery txid"},
+        {RPCResult::Type::STR_HEX, "wtxid", /*optional=*/true, "Final recovery wtxid"},
+    }, /*skip_type_check=*/nullable};
+}
+
 RPCResult PaymasterPaymentViewResult()
 {
     const auto transaction = [](const char* key, bool recipient) {

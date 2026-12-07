@@ -35,6 +35,7 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
                                         const std::vector<COutPoint>* preset_inputs);
 /** Shared additive RPC schema, independent of wire and wallet record versions. */
 RPCResult PaymasterPaymentViewResult();
+RPCResult PaymasterAlternativeRecoveryResult(bool nullable);
 /** Session status fields shared by every session result. */
 RPCResult PaymasterObservationAvailableResult();
 RPCResult PaymasterStatusResult();

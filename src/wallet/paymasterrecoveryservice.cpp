@@ -1079,6 +1079,16 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
             session.state != SessionState::CANCELED_SAFE) {
             std::rethrow_exception(receive_failure);
         }
+        // A user checking status may be waiting for a retry of an unsigned
+        // recovery whose deadline passed without another block. Apply the
+        // same guarded cleanup used by cancel_to_self and tip maintenance.
+        if (session.state == SessionState::PENDING_PROVIDER) {
+            bool expired_recovery{false};
+            std::string expiry_error;
+            if (!store.ExpireDueClientAlternativeRecovery(session.request_id, GetTime(), expired_recovery, expiry_error)) {
+                throw ApplicationError(ErrorKind::WALLET, expiry_error);
+            }
+        }
         std::string history_error;
         if (!store.ReconcileClientPaymentHistory(session.request_id, history_error))
             wallet->WalletLogPrintf("Paymaster refreshed payment history update deferred: %s\n", history_error);
