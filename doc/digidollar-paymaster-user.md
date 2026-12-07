@@ -108,11 +108,23 @@ Closing the window or restarting does not undo signed work. An unsigned local
 preparation resumes with its saved original amount and selection settings.
 If an older or damaged record lacks these settings, the wallet keeps status,
 safe cancellation and signed recovery available; it does not guess new limits
-from the compose form. A safely cancelled unsigned order can be prepared again
-as a separate payment with another exact review. An unsigned local
-cancellation may leave the provider's reservation until expiry; it does not
-charge a service fee or send the payment. After signing, cancellation is not a
-simple undo: the original and a recovery transaction may compete for confirmation.
+from the compose form. If the Paymaster goes offline, **Cancel payment**
+immediately releases the reserved funds without a fee when Core can prove
+that no signature left the wallet. This is possible even if the wallet already
+signed locally. The form keeps the recipient and amount for a new offer.
+Provider reservations may remain until their expiry.
+
+If the signature may already have reached the Paymaster, **Cancel payment**
+prepares a conflicting return to your wallet through a different eligible
+Paymaster. Review its exact amount and fee before approval.
+If none is available, the original inputs stay reserved. After Core confirms
+cancellation, **Choose another Paymaster** returns to the form with the original
+recipient and amount. This draft uses the exact DigiDollar outputs of the
+confirmed return and excludes the canceled provider. A reorg that removes the
+return also removes the inputs for the new payment. Check offers and review a
+new exact quote. If the returned balance cannot cover the full draft and its
+fee, edit the amount. If the original payment confirms first, it is shown as paid.
+
 Manual coin locks are independent: cancelling preparation or expiring an offer
 does not remove a manual lock set during preparation. Persistent manual locks
 also survive wallet restart.

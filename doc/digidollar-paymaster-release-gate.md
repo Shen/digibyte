@@ -4,6 +4,68 @@
 The checks below are tied to the source state and test executables used on
 December 7, 2026. A later checkout needs its own build and verification record.
 
+## Signature exposure during provider interruption (2026-12-07)
+
+The Windows x64 Release daemon, Qt application and focused test binaries
+were rebuilt with MSVC 14.43 and Qt 5.15.10 against existing build outputs.
+The descriptor Regtest covered cancellation before signature handoff and
+confirmed same-input recovery after handoff and client restart. The descriptor
+offer-selection test also passed. Five wallet store tests passed with 567
+assertions, including database commit failures
+and restoration with a clock rollback. Qt covered the action matrix,
+offline-provider cancellation, authorized recovery and ordinary DigiDollar
+availability. Logs are in `.ai/paymaster-signature-exposure/`.
+
+## Linked replacement after confirmed recovery (2026-12-07)
+
+The Windows x64 Qt application and test executable were incrementally rebuilt
+against the existing verified wallet library. Qt tested an exact recovered
+outpoint in the replacement request, an excluded original provider, refusal
+to open a replacement draft without its return artifact, and a one-shot
+transport retry that leaves the polling parameters unchanged. The session
+action matrix, authorized recovery path and ordinary DigiDollar actions
+also passed.
+
+The existing native wallet executable passed both the exact order binding
+and reorg-sensitive payment observation tests, with 303 assertions.
+Build and test logs are in `.ai/paymaster-linked-replacement/`.
+
+## Client cancellation after provider interruption (2026-12-07)
+
+Windows x64 Release on `e779305df9` plus the current client cancellation
+changes. Recompiled the changed wallet and Qt sources with MSVC 14.43 and Qt
+5.15.10 and relinked `digibyted`, `digibyte-qt` and the selected test
+executables against the existing Windows build outputs.
+
+- Qt covered the visible cancellation action, unavailable recovery provider,
+  reservation protection, and opening another payment only after Core
+  confirmed cancellation. The session action matrix and all unsigned
+  recipientless cancellation cases passed.
+- The native expiry regression passed all 36 assertions. A status check
+  retired the expired unsigned recovery without a new block and kept the
+  original input reserved.
+- The extended `wallet_paymaster_failover.py --descriptors` passed with seed
+  `5085629764313323910`. The `--descriptors --v2transport` run passed with
+  seed `20261207` after the fixture's reconnect waited for the intended
+  peer independently of short-lived Direct sockets. The test covers a
+  provider disconnect before signing and
+  process shutdown after signing, client restart, unsafe cancellation
+  refusal, exact alternate-provider recovery and both sides' accounting.
+  The original fee remains reserved at one confirmation for reorg safety.
+- The previous failover fixture read `provider_id` before Core bound an
+  attempt. Extending it exposed a second failure in strict RPC validation.
+  The provider returned `deadline_elapsed` inside `recovery` without it in
+  the result schema. The rebuilt Windows daemon and Qt executables share
+  the corrected schema across the client and provider RPCs.
+- Four targeted Qt checks and seven native store, recovery and DD input
+  selection checks passed. Adjacent Regtest selections passed for Paymaster
+  reorg, lock ownership, ordinary DD sending with Paymaster disabled and
+  mixed-output DigiDollar accounting.
+- Working-tree boundary checks and all seven boundary fixtures passed.
+
+Build and test logs are in `.ai/paymaster-client-exit/` and
+`.ai/paymaster-outage-checks/`.
+
 ## Provider lock reporting and standard CLI build (2026-12-07)
 
 Windows x64 Release on `ad7916b53f` plus the local RPC schema, lock display

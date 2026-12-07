@@ -1696,7 +1696,7 @@ oracle P2P proof is `digidollar_wave20_oracle_p2p.py`.
 | `wallet_paymaster_auto.py` | Own-DGB AUTO preparation/commitment/concurrent-ID/CLI rejection before signing, with explicit ordinary DGB send and post-confirmation retry coverage. |
 | `wallet_paymaster_provider.py` | Provider policy/pools, full payment and drain-recovery variants, finance, backup, logging and optional old-node relay. |
 | `wallet_paymaster_offer_selection.py` | Two-provider price selection, expiry/replacement and unselected-provider isolation. |
-| `wallet_paymaster_failover.py` | Contended capacity, same-input fallback, post-signature exclusion and unsigned closure. |
+| `wallet_paymaster_failover.py` | Contended capacity, same-input fallback, provider disconnection before signing and recovery after provider shutdown and client restart. |
 | `wallet_paymaster_reorg.py` | Client, finance and pool rollback/reconfirmation without duplicate accounting. |
 | `test_framework/paymaster_reference.py` | Shared official-reference selection, binary/version checks, absent-Paymaster RPC check, and RC2 Thaw Day configuration/assertions for the three historical compatibility scripts; twelve runner variants cover v9.26.5 and RC2 before/after activation |
 | `p2p_paymaster_v9_26_5_bridge.py` | Current provider and client separated only by an official v9.26.5 node; proves ordinary DGB/DD relay and old-node mining, no Paymaster-gossip relay or eligible offer across the old bridge, fail-closed selection, and discovery restoration after a direct current-current link |

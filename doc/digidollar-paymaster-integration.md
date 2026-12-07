@@ -199,6 +199,11 @@ work before creating a new request.
 Recovery approval uses its own `recovery_authorization_commitment` and exact
 recovery terms. A payment commitment cannot authorize self-recovery, and a
 recovery confirmation cannot be substituted for recipient-payment evidence.
+An explicit recovery retry may set `retry_transport` for one connection
+attempt. Polling keeps the same request and omits that option.
+Qt's **Choose another Paymaster** draft binds the new request to the exact
+wallet return outpoints of the confirmed recovery and excludes the original
+provider. The replacement cannot settle on a branch that omits its return.
 
 ## Status and recovery
 
@@ -208,7 +213,7 @@ recovery confirmation cannot be substituted for recipient-payment evidence.
 | `getpaymasteroffers` | Local directory preview; no reservation, authorization or availability guarantee. |
 | `getdigidollarsendsession {"request_id":"..."}` | Read the existing order; `session_id` can also identify it. |
 | `listdigidollarsendsessions` | Bounded pages; follow the cursor, use `active_only=false` for completed history. A failed session view rejects the whole page; no partial successful list is returned. |
-| `resolvepaymastersession` | Follow `allowed_actions`. `refresh` can persist received evidence, but grants no new payment authority. Other actions can mutate, communicate or sign. |
+| `resolvepaymastersession` | Follow `allowed_actions`. `refresh` can persist received evidence and retire an expired unsigned recovery preparation using the same guards as tip maintenance. The original signed inputs stay reserved. Other actions can mutate, communicate or sign. |
 
 The list limit bounds scanned database rows, including provider and filtered
 terminal records, with an additional byte budget. A page can be empty and still
@@ -244,20 +249,21 @@ Retained acceptance markers on rejected or expired unsigned attempts remain
 audit history. Core checks independent authorization/recovery evidence and fee
 release before excluding that attempt from live payment authority.
 
-Unsigned preparation can be abandoned only after Core confirms it is safe.
-Qt waits for durable read-back; late quotes cannot revive approval. Lost replies,
-unknown state, an unexpectedly missing known session or a signature from another
-caller keep the transfer protected. Provider reservations may remain until
-expiry after local unsigned closure. Signed/ambiguous work needs the supported
-recovery flow, not UI reset. Cancellation does not interrupt canonical scans.
-Accepted terms without a USER signature can still be closed safely. Independent
-authorization, result and recovery records are checked before every unsigned
-release, including expiry and repeated cancellation; unreadable records keep
-inputs protected.
+Core offers `abandon_unsigned` to cancel preparation or a payment whose
+signature is still private to the wallet (`CLIENT_SIGNATURE_LOCAL`). It discards
+a private signature and releases the client inputs and fee reservation in one
+database transaction. Provider reservations may remain until expiry. Core records
+possible exposure before handing the signed PSBT to direct transport or exporting
+it through `walletprocesspaymasterpsbt`. Status reads and coordinated retries
+withhold the private signature. Once exposure is possible, including a failed
+queue insertion after the durable write or a legacy signed session, use the
+same-input recovery flow. Independent authorization, result and recovery records
+are checked before release. Missing or unreadable evidence of safety keeps the
+inputs protected. Qt waits for durable read-back before closing the order.
 
 `resolvepaymastersession` returns `unsigned_closed: true` only when Core has
-proven that a `FAILED` session never produced payment authority. Every attempt
-is unsigned, and no artifact, recovery, provider result, pending phase,
+proven that a `FAILED` session released no payment authority. Every remaining
+attempt is unsigned, and no artifact, recovery, provider result, pending phase,
 transaction or live reservation remains. The wallet's indexed authorization,
 commit, result and recovery records are rechecked as well. Contradicting
 evidence sets `requires_attention` instead. Close an order and offer a new
@@ -270,10 +276,10 @@ A client session created before the restore that was still open then, or was
 closed afterwards, reports `authorization_may_exist: true` and never
 `unsigned_closed`; a closed one also sets `requires_attention`. Sessions
 already closed in the backup and sessions created after the restore keep the
-normal rules. No action is withheld: spending the session's inputs still
-defeats any such signature. Check the wallet's transaction history before
-paying the same recipient again. Copying wallet files by hand does not record
-a restore.
+normal rules. A restored record of a private signature cannot prove that the
+original wallet kept it private. Recover using the same inputs to defeat any
+later signature. Check transaction history before paying the same recipient
+again. Copying wallet files by hand does not record a restore.
 
 ## Capability and readiness query
 

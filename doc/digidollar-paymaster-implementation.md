@@ -240,12 +240,15 @@ versions and read failures cannot substitute for absence.
 Local absence proves nothing about a signature given after a restored backup
 was made. `RestoreWallet` therefore calls `MarkPaymasterClientRestored` next to
 the provider guard; when a client session (or an unreadable session page)
-exists it stores the latest restore time in a versioned `pmclientrestore`
-record and adds a warning. `LoadClientSessionView` sets
-`authorization_may_exist` for a client session created before that time unless
+exists it adds a warning. The versioned `pmclientrestore` record covers the
+restore time and the creation times of client sessions in the backup, including
+when the clock rolled back. `LoadClientSessionView` sets
+`authorization_may_exist` for a client session created at or before that time unless
 it was already terminal before it, which also withholds `unsigned_closed`. The
-marker blocks no action, because spending the inputs defeats any signature; an
-unknown version or unreadable marker fails the view and a later restore.
+restore marker also prevents fee-free closure of sessions recorded as
+`CLIENT_SIGNATURE_LOCAL` at or before the restore. A same-input recovery can
+still defeat a signature that left the original wallet after the backup.
+An unknown version or unreadable restore marker fails the view and a later restore.
 The same session-wide check covers client quote expiry, unsigned abandonment
 and fallback, including idempotent success paths and every historical attempt.
 It also checks self/alternative recovery authority. Accepted unsigned terms and
