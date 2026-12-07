@@ -4,6 +4,37 @@ There is **no complete current-revision release certification** in this record.
 The candidate below and historical checkpoints identify actual verification;
 implemented behavior alone does not establish release acceptance.
 
+## Shared release, order, receipt and observation rules (2026-12-07)
+
+Local working tree on `383a664e9977b734c82c78086c66f683d1d105fb`. Windows x64,
+MSVC 14.43, static Qt 5.15.10. All 34 changed or new C++ translation units
+were compiled for the targeted links. Both test executables used retained
+libraries and objects for other sources.
+
+| Executed check | Result |
+| --- | --- |
+| Native Boost | 25 selected cases in one process, 2,615/2,615 assertions, exit 0. Covers reservation read errors and ordinary DD selection, exact client replay, receipt retention, live recipient evidence, transport retirement, authorization expiry, capital/checkpoint release, liquidity and setup approval, and capacity/finance persistence across reloads. |
+| Qt | All seven selected `PaymasterWidgetTests` functions passed. Covers closure freshness and transaction identity, clock boundaries, snapshot binding, manual provider results, recovery expiry/review and observation after timeout. |
+| Architecture and build registration | Working-tree dependency checks and seven boundary fixtures passed. The MSVC generator mapped each of the five new sources to its intended library, including the legacy fixture exclusively in `libtest_util`. Checking changed paths against the HEAD policy identifies one pre-existing generated Qt project diff outside the agreed surface, `build_msvc/libdigibyte_qt/libdigibyte_qt.vcxproj`. |
+
+Final native executable SHA256 `a9875fb2c12a8e1656fed9c20bb07e79dcd73a43d4b78e8caa3ef5b408ade251`.
+Final Qt executable SHA256 `833a0948743bd7b949b9dc14c26aa177a44d050e69a17a4b51680054654d0247`.
+The clean product rebuild, complete native/Qt suites and functional/platform
+runs remain operator checks in the [test runbook](digidollar-paymaster-testing.md).
+
+### Provider finalization file split
+
+Commit `e149037a43` moves the exact-final, conflict and durable-recovery
+implementation. Both translation units passed MSVC 14.43 C++17 syntax checks
+with the staged headers. A targeted Windows x64 link from the working tree
+compiled both units and reused cached libraries. It passed 11 selected native
+cases and 11,574 assertions with exit 0. The selection covers exact final
+observation, atomic provider commit, durable replay, active-chain conflicts,
+reorg retention, provider readiness and capital release. SHA256
+`3bec71f97d6f9abc7c36de928cc285da4d45f386cfcf5e12d8f3c93d047d9c1f`.
+The native selection and detailed output are retained locally under
+`pm-check-e63b56f7` as `native-provider-extraction.*`.
+
 ## Evidence expiry and current payment observations (2026-11-22)
 
 Review baseline: `e7caced34e635b8b61bec7d3790e46bd558f134c`. AP1-AP4:
