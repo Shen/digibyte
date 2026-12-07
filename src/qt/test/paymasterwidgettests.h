@@ -187,6 +187,7 @@ private Q_SLOTS:
     void paymasterClientLiveRecoveryProgresses();
     void paymasterClientRecoveryErrorKeepsObserving_data();
     void paymasterClientRecoveryErrorKeepsObserving();
+    void paymasterClientOfflineProviderCancelsBeforeSwitch();
     void paymasterClientAutomaticDgbRequiresExplicitSelection();
     void paymasterFinanceRetainsUnresolvedMaintenance();
     void paymasterClientPercentageLimits();

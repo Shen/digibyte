@@ -77,6 +77,7 @@ public:
     void setWalletModel(WalletModel* model);
     void send(const QString& address, CAmount amount_cents);
     void resetEntry();
+    bool usesRecoveryReturnInputs() const { return !m_replacementInputs.empty(); }
     /** Test hook for exercising the non-mutating Paymaster focus-state presentation. */
     void setPaymasterSessionForTesting(const QString& state, const QString& artifact,
                                        bool persisted, const QString& address, double amount,
@@ -202,7 +203,7 @@ private:
     void clearClosedPaymasterSession();
     void closeUnusablePaymasterOffer(const QString& reason, bool allow_cancel = true);
     void setPaymasterNotice(const QString& text, DigiDollarStatus::Kind kind = DigiDollarStatus::Kind::ACTION);
-    void executeAlternativePaymasterRecovery(bool allow_unlock);
+    void executeAlternativePaymasterRecovery(bool allow_unlock, bool retry_transport = false);
     PaymasterRecoveryConfirmationSelection paymasterRecoveryConfirmationSelection(
         const UniValue& recovery) const;
     bool confirmPaymasterRecoveryBeforeSigning(
@@ -276,6 +277,8 @@ private:
     UniValue m_offerPreview{UniValue::VARR};
     UniValue m_advertisedOffers{UniValue::VARR};
     qint64 m_offerBalanceCents{-1};
+    UniValue m_replacementInputs{UniValue::VARR};
+    QString m_replacedProvider;
     QString m_selectedOfferProvider;
     QString m_selectedOfferId;
     bool m_offerManuallySelected{false};

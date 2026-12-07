@@ -35,6 +35,7 @@ struct PaymasterSessionSnapshot {
     qint64 result_sequence{-1};
     qint64 recovery_expires_at{-1};
     bool recovery_signed{false};
+    UniValue recovery_inputs{UniValue::VARR};
     qint64 recovery_suggested_at{-1};
     QStringList allowed_actions;
     qint64 payment_cents{-1};
@@ -128,7 +129,7 @@ public:
     void stopRetry();
     bool beginRecovery(qint64 maximum_fee);
     void stopRecovery() { m_state.recoveryActive = false; }
-    void startRecoveryCall();
+    UniValue startRecoveryCall(bool retry_transport);
     void observeOnly();
     void finishCancellation() { m_state.preparationCancelRequested = false; }
     void markNoticeShown() { m_state.terminalNoticeShown = true; }
@@ -159,6 +160,8 @@ public:
         QString confirmationState;
         QString transactionId;
         QString recoveryTransactionId;
+        QString providerId;
+        UniValue recoveryInputs{UniValue::VARR};
         QString resultStatus;
         qint64 resultSequence{-1};
         qint64 recoveryExpiresAt{-1};

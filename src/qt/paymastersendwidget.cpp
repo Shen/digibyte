@@ -19,6 +19,7 @@
 #include <pubkey.h>
 #include <uint256.h>
 #include <paymaster/directory.h>
+#include <paymaster/reservation.h>
 #include <paymaster/types.h>
 #include <univalue.h>
 #include <util/strencodings.h>
@@ -31,6 +32,7 @@
 #include <limits>
 
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -242,7 +244,8 @@ void PaymasterSendWidget::amountChanged(bool setting_sweep)
 bool PaymasterSendWidget::setComposeInputIntent(ComposeInputIntent intent)
 {
     if (!m_send.view().requestId.isEmpty()) return false;
-    if (intent == ComposeInputIntent::ALL_SPENDABLE && !m_form.paymentInput().selected_inputs.empty()) return false;
+    if (intent == ComposeInputIntent::ALL_SPENDABLE &&
+        (usesRecoveryReturnInputs() || !m_form.paymentInput().selected_inputs.empty())) return false;
     m_composeInputIntent = intent;
     invalidatePaymasterOfferPreview();
     return true;
@@ -939,23 +942,23 @@ void PaymasterSendWidget::setupFeeSection()
     m_fallbackSessionButton->setObjectName("fallbackPaymasterSession");
     m_fallbackSessionButton->setToolTip(
         DigiDollarSendWidget::tr("Available only before a user payment signature exists; keeps the exact reserved inputs"));
-    m_recoverSessionButton = new QPushButton(DigiDollarSendWidget::tr("Recover safely to this wallet"), m_paymasterSecondaryActions);
+    m_recoverSessionButton = new QPushButton(DigiDollarSendWidget::tr("Cancel payment…"), m_paymasterSessionFrame);
     m_recoverSessionButton->setObjectName("recoverPaymasterSession");
-    m_recoverSessionButton->setToolTip(
-        DigiDollarSendWidget::tr("Creates one durable same-input conflict transaction; the original payment may still confirm first"));
+    m_recoverSessionButton->setToolTip(DigiDollarSendWidget::tr(
+        "Prepare a return to this wallet with a different Paymaster. The original payment may still confirm first."));
     m_abandonSessionButton = new QPushButton(
-        DigiDollarSendWidget::tr("Cancel unsigned transfer and release $DD"), m_paymasterSecondaryActions);
+        DigiDollarSendWidget::tr("Cancel unsigned payment…"), m_paymasterSessionFrame);
     m_abandonSessionButton->setObjectName("abandonUnsignedPaymasterSession");
     m_abandonSessionButton->setToolTip(DigiDollarSendWidget::tr(
         "Available only while Core can prove that no transaction signature or final transaction exists"));
     m_cancelQuoteButton = new QPushButton(DigiDollarSendWidget::tr("Stop automatic checks"), m_paymasterSecondaryActions);
     m_cancelQuoteButton->setObjectName("stopPaymasterAutomaticChecks");
     m_cancelQuoteButton->setToolTip(DigiDollarSendWidget::tr("Stop polling without releasing any durable reservation"));
+    disclosure_row->addWidget(m_abandonSessionButton);
+    disclosure_row->addWidget(m_recoverSessionButton);
     secondary_layout->addWidget(m_retrySessionButton, 0, 0);
     secondary_layout->addWidget(m_fallbackSessionButton, 0, 1);
-    secondary_layout->addWidget(m_recoverSessionButton, 1, 0, 1, 2);
-    secondary_layout->addWidget(m_abandonSessionButton, 2, 0, 1, 2);
-    secondary_layout->addWidget(m_cancelQuoteButton, 3, 0, 1, 2);
+    secondary_layout->addWidget(m_cancelQuoteButton, 1, 0, 1, 2);
     session_layout->addWidget(m_paymasterSecondaryActions, 7, 0, 1, 2);
 
     m_paymasterTechnicalDetails = new QFrame(m_paymasterSessionFrame);
@@ -1006,7 +1009,7 @@ void PaymasterSendWidget::setupFeeSection()
 
 bool PaymasterSendWidget::paymasterOnlySelected() const
 {
-    return m_feeModeCombo->currentData().toString() == QStringLiteral("paymaster");
+    return feeMode() == QStringLiteral("paymaster");
 }
 
 bool PaymasterSendWidget::paymasterModeSelected() const
@@ -1016,6 +1019,7 @@ bool PaymasterSendWidget::paymasterModeSelected() const
 
 QString PaymasterSendWidget::feeMode() const
 {
+    if (usesRecoveryReturnInputs()) return QStringLiteral("paymaster");
     return m_feeModeCombo ? m_feeModeCombo->currentData().toString() : QStringLiteral("dgb");
 }
 
@@ -1111,7 +1115,10 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
         return DigiDollarSendWidget::tr("Transfer confirmed. The recipient has received the DigiDollar payment.");
     }
     if (m_send.view().confirmationState == QStringLiteral("recovery_confirmed")) {
-        return DigiDollarSendWidget::tr("Recovery confirmed. The original recipient payment was canceled.");
+        if (m_send.view().recoveryInputs.empty() || !IsCanonicalNonNullPaymasterHash(m_send.view().providerId)) {
+            return DigiDollarSendWidget::tr("Cancellation confirmed. The wallet is still checking whether a new payment can safely use the returned funds.");
+        }
+        return DigiDollarSendWidget::tr("Cancellation confirmed. A new payment to this recipient will spend the returned funds.");
     }
     if (m_send.view().sessionState == QStringLiteral("CONFIRMED") ||
         m_send.view().sessionState == QStringLiteral("CANCELED_SAFE")) {
@@ -1132,9 +1139,16 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
             : DigiDollarSendWidget::tr("Completing the exact recovery you authorized. No additional authorization or offer search is needed.");
     }
     if (m_send.view().sessionState == QStringLiteral("PENDING_PROVIDER")) {
-        return m_send.view().artifact == QStringLiteral("user_psbt")
-            ? DigiDollarSendWidget::tr("Your signed payment is waiting for the provider. Status checks continue automatically. Do not send the payment again. If it remains unresolved, prepare a return to this wallet; review any recovery fee before signing. Funds become available only after a payment or recovery is confirmed.")
-            : DigiDollarSendWidget::tr("Waiting for the selected provider. No additional action is normally required.");
+        if (m_send.view().artifact == QStringLiteral("alternative_recovery")) {
+            return m_send.view().recoverySigned
+                ? DigiDollarSendWidget::tr("The cancellation transaction has been signed. Check which transaction confirms before sending this payment again.")
+                : DigiDollarSendWidget::tr("Cancellation is still in preparation. The original payment may still confirm. Check the current status to see which action is available.");
+        }
+        if (m_send.view().artifact == QStringLiteral("user_psbt") ||
+            m_send.view().artifact == QStringLiteral("final_transaction")) {
+            return DigiDollarSendWidget::tr("This payment has been signed. If the Paymaster is unavailable, use Cancel payment to prepare a return to this wallet. Wait for confirmed cancellation before sending to this recipient again.");
+        }
+        return DigiDollarSendWidget::tr("Waiting for the selected provider. Check the current status for available actions.");
     }
     if (m_send.view().sessionState == QStringLiteral("MEMPOOL") ||
         m_send.view().sessionState == QStringLiteral("STEMPOOL")) {
@@ -1212,6 +1226,10 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     m_paymasterSessionFrame->setVisible(focus);
 
     m_form.setPaymasterFormFocus(focus);
+    if (!focus && usesRecoveryReturnInputs()) {
+        m_form.m_coinControlButton->setEnabled(false);
+        m_form.m_useAvailableBalanceButton->setEnabled(false);
+    }
 
     updateOfferCheckControls();
     m_cancelPreparationButton->setVisible(focus &&
@@ -1270,9 +1288,14 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
                                recovery_not_expired &&
                                (core_allows(QStringLiteral("cancel_to_self")) ||
                                 core_allows(QStringLiteral("recover")));
-    if (completed) {
+    const bool recovered = m_send.view().confirmationState == QStringLiteral("recovery_confirmed");
+    const bool replacement_available = !m_send.view().recoveryInputs.empty() &&
+        IsCanonicalNonNullPaymasterHash(m_send.view().providerId);
+    if (completed && (!recovered || replacement_available)) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::NEW_TRANSFER;
-        m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Start a new transfer"));
+        m_paymasterPrimaryButton->setText(recovered
+            ? DigiDollarSendWidget::tr("Choose another Paymaster")
+            : DigiDollarSendWidget::tr("Start a new transfer"));
     } else if (!m_paymasterClosureReason.isEmpty()) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::REFRESH;
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Check current status"));
@@ -1292,7 +1315,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
                 : DigiDollarSendWidget::tr("Try another Paymaster"));
     } else if (m_send.shouldSuggestRecovery(QDateTime::currentSecsSinceEpoch()) && safe_recovery) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::RECOVER;
-        m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Prepare return to this wallet…"));
+        m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Cancel payment and return funds…"));
     } else {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::REFRESH;
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Check current status"));
@@ -1324,11 +1347,11 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     m_retrySessionButton->setVisible(can_retry);
     m_fallbackSessionButton->setVisible(
         can_fallback && m_paymasterPrimaryAction != PaymasterPrimaryAction::FALLBACK);
-    m_abandonSessionButton->setVisible(can_abandon);
+    m_abandonSessionButton->setVisible(can_abandon && !canCancelPaymasterPreparation());
     m_recoverSessionButton->setVisible(
         can_recover && m_paymasterPrimaryAction != PaymasterPrimaryAction::RECOVER);
     m_cancelQuoteButton->setVisible(can_stop);
-    const bool have_more = can_retry || can_fallback || can_abandon || can_recover || can_stop;
+    const bool have_more = can_retry || can_fallback || can_stop;
     m_paymasterMoreButton->setVisible(have_more);
     if (!have_more) {
         m_paymasterMoreButton->setChecked(false);
@@ -1357,6 +1380,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     const bool action_needs_wallet =
         m_paymasterPrimaryAction != PaymasterPrimaryAction::NEW_TRANSFER;
     const bool live_recovery = m_send.view().recoveryActive && m_send.view().activeRecoveryParams.isArray();
+    m_recoverSessionButton->setEnabled(m_walletModel && !m_send.view().busy && !live_recovery);
     const bool live_preparation = canContinueActivePaymasterSend() && m_send.view().authorizationCommitment.isEmpty();
     if (live_preparation) {
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Preparing payment…"));
@@ -1406,7 +1430,16 @@ void PaymasterSendWidget::onPaymasterPrimaryAction()
 
 void PaymasterSendWidget::clearCompletedPaymasterSession()
 {
+    const bool recovered = m_send.view().confirmationState == QStringLiteral("recovery_confirmed");
+    const QString recipient = m_send.view().address;
+    const CAmount amount = m_send.view().amountCents;
+    const QString privacy = m_send.view().sessionPrivacy;
+    const QString previous_provider = m_send.view().providerId;
+    const UniValue return_inputs = m_send.view().recoveryInputs;
+    if (recovered && (return_inputs.empty() || !IsCanonicalNonNullPaymasterHash(previous_provider))) return;
     if (!m_send.clearAfterClosure()) return;
+    m_replacementInputs = recovered ? return_inputs : UniValue{UniValue::VARR};
+    m_replacedProvider = recovered ? previous_provider : QString{};
     stopPaymasterPolling();
     m_composeInputIntent = ComposeInputIntent::AMOUNT;
     if (m_subtractPaymasterFeeCheck) m_subtractPaymasterFeeCheck->setChecked(false);
@@ -1417,11 +1450,24 @@ void PaymasterSendWidget::clearCompletedPaymasterSession()
     m_paymasterCostValue->setText(DigiDollarSendWidget::tr("No service fee authorized yet"));
     m_paymasterExpiryValue->setText(DigiDollarSendWidget::tr("—"));
     m_form.clearInputFields();
+    const bool retry_draft = recovered && !recipient.isEmpty() && amount > 0;
+    if (retry_draft) {
+        const int privacy_index = m_privacyCombo->findData(privacy);
+        if (privacy_index >= 0) m_privacyCombo->setCurrentIndex(privacy_index);
+        m_paymasterFeeRadio->setChecked(true);
+        m_form.m_addressEdit->setText(recipient);
+        m_form.m_amountEdit->setText(QString::number(amount / 100.0, 'f', 2));
+    }
     // Completion may already have cleared the fields while the durable session
     // still suppressed offer invalidation. Discard that previous offer too.
     invalidatePaymasterOfferPreview();
-    setOfferCheckStatus(OfferCheckState::NEEDS_AMOUNT,
-                       DigiDollarSendWidget::tr("Enter a valid $DD amount, then check offers."));
+    if (retry_draft) {
+        setOfferCheckStatus(OfferCheckState::NOT_CHECKED,
+                            DigiDollarSendWidget::tr("Check offers to choose another Paymaster."));
+    } else {
+        setOfferCheckStatus(OfferCheckState::NEEDS_AMOUNT,
+                            DigiDollarSendWidget::tr("Enter a valid $DD amount, then check offers."));
+    }
     updateFeeDisplay();
     updatePaymasterFocusMode();
     m_form.updateSendButton();
@@ -2345,6 +2391,7 @@ void PaymasterSendWidget::updateOfferEligibility()
     m_paymasterPreviewTotalCents = -1;
     int row{0};
     for (const auto& offer : m_advertisedOffers.getValues()) {
+        if (QString::fromStdString(offer.find_value("provider_id").get_str()) == m_replacedProvider) continue;
         const QString funding_problem = offerFundingProblem(offer.find_value("user_total_cents").getInt<qint64>());
         if (offer.find_value("eligible").isFalse() || !funding_problem.isEmpty()) {
             UniValue excluded = offer;
@@ -2941,7 +2988,9 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
     params.push_back(amount_cents);
     params.push_back(input.comment.toStdString());
     params.push_back(0);
-    if (!input.selected_inputs.empty()) {
+    if (usesRecoveryReturnInputs()) {
+        params.push_back(m_replacementInputs);
+    } else if (!input.selected_inputs.empty()) {
         UniValue selected{UniValue::VARR};
         for (const COutPoint& outpoint : input.selected_inputs) {
             UniValue input{UniValue::VOBJ};
@@ -2960,7 +3009,8 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
     options.pushKV("fee_mode", preparesPaymasterPayment() ? "paymaster" : feeMode().toStdString());
     options.pushKV("request_id", m_send.view().requestId.toStdString());
     options.pushKV("maximum_paymaster_fee_cents", m_feeCapSpin->value());
-    options.pushKV("maximum_provider_attempts", m_maxAttemptsSpin->value());
+    // The pinned alternate provider is the only attempt in this draft.
+    options.pushKV("maximum_provider_attempts", usesRecoveryReturnInputs() ? 1 : m_maxAttemptsSpin->value());
     options.pushKV("privacy", m_privacyCombo->currentData().toString().toStdString());
     options.pushKV("selection", m_selectionCombo->currentData().toString().toStdString());
     // A positive cached balance is only a fee-input candidate. Preserve the
@@ -4135,13 +4185,12 @@ void PaymasterSendWidget::recoverPaymasterSessionToSelf()
             const uint64_t wallet_generation = guard->m_send.view().walletGeneration;
             const auto answer = guard->m_form.showDialog(
                 QMessageBox::Warning,
-                DigiDollarSendWidget::tr("Prepare alternative-provider self-recovery"),
-                DigiDollarSendWidget::tr("The wallet will first select and authenticate a different recovery provider, then "
-                          "show the exact wallet returns, provider, fees, privacy profile and Core authorization "
-                          "commitment before any recovery transaction signature. The original authorized "
-                          "payment may still confirm first; recovery is not final until confirmed.\n\n"
-                          "Wallet unlock at this stage may create input-control proofs only. Core's prepare-only "
-                          "gate cannot create the recovery transaction signature."),
+                DigiDollarSendWidget::tr("Cancel Paymaster payment"),
+                guard->m_send.view().recoverySigned
+                    ? DigiDollarSendWidget::tr("Continue the saved cancellation transaction. Check which transaction confirms before sending this payment again.")
+                    : DigiDollarSendWidget::tr("To cancel this signed payment, the wallet prepares a return using a different eligible Paymaster. "
+                          "You will review the exact return amount and fees before approving it. The original payment can still confirm first. "
+                          "Wait for the cancellation to confirm before choosing a Paymaster for a new payment."),
                 QMessageBox::Yes | QMessageBox::Cancel,
                 QMessageBox::Cancel);
             if (!guard || wallet_generation != guard->m_send.view().walletGeneration || !guard->m_walletModel) return;
@@ -4161,7 +4210,8 @@ void PaymasterSendWidget::recoverPaymasterSessionToSelf()
             }
             guard->setPaymasterBusy(false);
             guard->executeAlternativePaymasterRecovery(
-                /*allow_unlock=*/true);
+                /*allow_unlock=*/true, /*retry_transport=*/
+                guard->m_send.view().artifact == QStringLiteral("alternative_recovery"));
         });
 }
 
@@ -4357,8 +4407,9 @@ void PaymasterSendWidget::clearUnsignedPaymasterSession()
 {
     if (!m_send.view().unsignedClosed) return;
     clearClosedPaymasterSession();
+    invalidatePaymasterOfferPreview();
     setPaymasterNotice(DigiDollarSendWidget::tr(
-        "The unsigned request is closed. No payment was sent and your wallet funds are available again. The provider may keep its offer reservation until expiry. Recipient and amount were kept."), DigiDollarStatus::Kind::INFO);
+        "The unsigned payment was canceled and its reserved funds are available again. Check offers to choose another Paymaster. The recipient and amount were kept."), DigiDollarStatus::Kind::INFO);
     m_paymasterStateValue->setText(
         DigiDollarSendWidget::tr("Unsigned transfer canceled; reserved $DD is available again"));
     m_paymasterCostValue->setText(DigiDollarSendWidget::tr("No service fee was authorized"));
@@ -4382,7 +4433,7 @@ void PaymasterSendWidget::clearClosedPaymasterSession()
     setPaymasterBusy(false);
 }
 
-void PaymasterSendWidget::executeAlternativePaymasterRecovery(bool allow_unlock)
+void PaymasterSendWidget::executeAlternativePaymasterRecovery(bool allow_unlock, bool retry_transport)
 {
     if (!m_walletModel || m_send.view().busy || !m_send.view().recoveryActive ||
         m_send.view().requestId.isEmpty()) {
@@ -4398,9 +4449,8 @@ void PaymasterSendWidget::executeAlternativePaymasterRecovery(bool allow_unlock)
         m_send.view().recoveryAuthorizationCommitment.isEmpty()
             ? DigiDollarSendWidget::tr("Preparing authenticated alternative recovery…")
             : DigiDollarSendWidget::tr("Submitting the exact confirmed recovery authorization…"));
-    m_send.startRecoveryCall();
     executePaymasterRpcAsyncDetailed(
-        "resolvepaymastersession", m_send.view().activeRecoveryParams,
+        "resolvepaymastersession", m_send.startRecoveryCall(retry_transport),
         [guard = QPointer<PaymasterSendWidget>(this)](UniValue result, PaymasterQt::RpcError error) {
             if (!guard) return;
             if (PaymasterQt::StableCode(error) == QLatin1String("PAYMASTER_WALLET_UNLOCK_CANCELLED")) {
@@ -4589,8 +4639,9 @@ void PaymasterSendWidget::handleAlternativePaymasterRecoveryResult(
         const QString code = PaymasterQt::StableCode(error);
         m_paymasterStateValue->setText(DigiDollarSendWidget::tr("Recovery status unavailable: %1")
             .arg(code.isEmpty() ? error.message : code));
-        setPaymasterNotice(DigiDollarSendWidget::tr(
-            "The recovery outcome is still unclear. It may already be signed or submitted. Status checks continue automatically for this transfer; no additional recovery signature or submission is requested. Reserved funds remain protected."));
+        setPaymasterNotice(code == QLatin1String("PAYMASTER_NO_ELIGIBLE_RECOVERY_PROVIDER")
+            ? DigiDollarSendWidget::tr("Cancellation needs a different eligible Paymaster to fund the return. The wallet found none and did not sign a cancellation in this attempt. Your original payment remains open. Check its status and try cancellation again when a different Paymaster is available.")
+            : DigiDollarSendWidget::tr("The recovery outcome is still unclear. It may already be signed or submitted. Status checks continue automatically for this transfer; no additional recovery signature or submission is requested. Reserved funds remain protected."));
         setPaymasterBusy(false);
         schedulePaymasterPoll(/*state_changed=*/false);
         return;
@@ -5088,6 +5139,9 @@ void PaymasterSendWidget::setPaymasterSessionForTesting(
     snapshot.request_id = QStringLiteral("00000000-0000-4000-8000-000000000001");
     snapshot.session_id = QString(64, QLatin1Char('1'));
     snapshot.state = state;
+    if (const auto session_state = DigiDollar::Paymaster::ParseSessionStateName(state.toStdString())) {
+        snapshot.recovery_suggested_at = DigiDollar::Paymaster::ClientRecoverySuggestedAt(*session_state, 0).value_or(-1);
+    }
     snapshot.offer_ready_for_review = state == QStringLiteral("AWAITING_USER_SIGNATURE") && attempt_state == QStringLiteral("QUOTED");
     snapshot.artifact = artifact;
     snapshot.attempt_state = attempt_state;
@@ -5253,6 +5307,8 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
 {
     const bool wallet_changed = m_walletModel != model;
     if (wallet_changed) {
+        m_replacementInputs = UniValue{UniValue::VARR};
+        m_replacedProvider.clear();
         m_send.walletChanged();
         disconnect(m_historyConnection);
         for (const auto& connection : m_sessionObservationConnections) disconnect(connection);
@@ -5424,6 +5480,10 @@ void PaymasterSendWidget::send(const QString& address, CAmount amount_cents)
 
 void PaymasterSendWidget::resetEntry()
 {
+    if (m_send.view().requestId.isEmpty()) {
+        m_replacementInputs = UniValue{UniValue::VARR};
+        m_replacedProvider.clear();
+    }
     m_paymasterClosureReason.clear();
     setPaymasterNotice(QString{});
     m_composeInputIntent = ComposeInputIntent::AMOUNT;
@@ -5442,9 +5502,7 @@ void PaymasterSendWidget::resetEntry()
         m_paymasterSessionFrame->hide();
     } else if (preserve_durable_session) {
         m_paymasterStateValue->setText(DigiDollarSendWidget::tr(
-            "Entry fields cleared. The durable Paymaster transfer remains protected. "
-            "Use ‘Cancel unsigned transfer and release $DD’ if no signature exists, "
-            "or use the recovery actions shown here."));
+            "The saved Paymaster transfer remains protected. Use the cancellation action shown for its current state."));
     }
     updatePaymasterFocusMode();
 }

@@ -2,7 +2,9 @@
 // Distributed under the MIT software license, see COPYING.
 #include <qt/paymastersendcontroller.h>
 #include <qt/paymasterconfirmation.h>
+#include <core_io.h>
 #include <paymaster/types.h>
+#include <util/strencodings.h>
 #include <paymaster/protocol.h>
 #include <paymaster/reservation.h>
 #include <QDateTime>
@@ -50,6 +52,37 @@ RecoveryTiming ReadRecoveryTiming(const UniValue& recovery, qint64 now)
         (expired.isTrue() || elapsed.isTrue() || timing.expires_at <= now);
     timing.valid = true;
     return timing;
+}
+
+UniValue RecoveryReturnInputs(const UniValue& recovery, const QString& confirmed_txid)
+{
+    UniValue inputs{UniValue::VARR};
+    const auto& raw = recovery.find_value("raw_transaction");
+    const auto& returns = recovery.find_value("wallet_returns");
+    if (!raw.isStr() || !returns.isArray() || returns.empty() ||
+        returns.size() > DigiDollar::Paymaster::MAX_PAYMENT_INTENT_INPUTS) return inputs;
+
+    CMutableTransaction decoded;
+    if (!DecodeHexTx(decoded, raw.get_str()) ||
+        QString::fromStdString(CTransaction{decoded}.GetHash().GetHex()) != confirmed_txid) return inputs;
+
+    std::set<std::size_t> seen;
+    for (const auto& output : returns.getValues()) {
+        const auto& encoded = output.find_value("script_pub_key");
+        if (!encoded.isStr() || !IsHex(encoded.get_str())) return UniValue{UniValue::VARR};
+        const auto script = ParseHex(encoded.get_str());
+        const auto match = std::find_if(decoded.vout.begin(), decoded.vout.end(), [&](const CTxOut& txout) {
+            return std::equal(txout.scriptPubKey.begin(), txout.scriptPubKey.end(), script.begin(), script.end());
+        });
+        if (match == decoded.vout.end()) return UniValue{UniValue::VARR};
+        const auto index = static_cast<std::size_t>(match - decoded.vout.begin());
+        if (!seen.insert(index).second) return UniValue{UniValue::VARR};
+        UniValue input{UniValue::VOBJ};
+        input.pushKV("txid", confirmed_txid.toStdString());
+        input.pushKV("vout", static_cast<uint64_t>(index));
+        inputs.push_back(std::move(input));
+    }
+    return inputs;
 }
 
 UniValue DecodeResumeOrder(const UniValue& session)
@@ -403,7 +436,7 @@ bool SendController::beginRecovery(qint64 maximum_fee)
     return true;
 }
 
-void SendController::startRecoveryCall()
+UniValue SendController::startRecoveryCall(bool retry_transport)
 {
     invalidateClosure();
     UniValue lookup{UniValue::VOBJ};
@@ -412,12 +445,22 @@ void SendController::startRecoveryCall()
     options.pushKV("maximum_recovery_service_fee_cents", m_state.recoveryMaximumServiceFeeCents);
     if (m_state.recoveryAuthorizationCommitment.isEmpty()) options.pushKV("prepare_only", true);
     else options.pushKV("recovery_authorization_commitment", m_state.recoveryAuthorizationCommitment.toStdString());
-    UniValue params{UniValue::VARR};
-    params.push_back(std::move(lookup));
-    params.push_back("cancel_to_self");
-    params.push_back(std::move(options));
-    m_state.activeRecoveryParams = std::move(params);
+
+    const auto request = [&lookup](const UniValue& request_options) {
+        UniValue params{UniValue::VARR};
+        params.push_back(lookup);
+        params.push_back("cancel_to_self");
+        params.push_back(request_options);
+        return params;
+    };
+    m_state.activeRecoveryParams = request(options);
     if (!m_state.activeRecoveryStarted.isValid()) m_state.activeRecoveryStarted.start();
+    if (!retry_transport) return m_state.activeRecoveryParams;
+
+    // A user click may clear a failed transport outcome once. Timer-driven
+    // continuations reuse the request without resetting the connection budget.
+    options.pushKV("retry_transport", true);
+    return request(options);
 }
 
 void SendController::stopSendContinuation()
@@ -949,6 +992,9 @@ bool SendController::decodeSnapshot(const UniValue& result,
             }
             snapshot.recovery_expires_at = timing.expires_at;
             snapshot.recovery_signed = stage == RecoveryStage::SIGNED;
+            if (snapshot.confirmation_state == QStringLiteral("recovery_confirmed") && snapshot.recovery_signed) {
+                snapshot.recovery_inputs = RecoveryReturnInputs(recovery, snapshot.recovery_transaction_id);
+            }
         }
 
         // Only Core can prove that a failed unsigned session has no remaining
@@ -1191,6 +1237,8 @@ bool SendController::applySnapshot(const PaymasterSessionSnapshot& snapshot, QSt
     m_state.confirmationState = snapshot.confirmation_state;
     m_state.transactionId = snapshot.transaction_id;
     m_state.recoveryTransactionId = snapshot.recovery_transaction_id;
+    m_state.providerId = snapshot.provider_id;
+    m_state.recoveryInputs = snapshot.recovery_inputs;
     m_state.resultStatus = snapshot.result_status;
     m_state.resultSequence = snapshot.result_sequence;
     m_state.recoveryExpiresAt = snapshot.recovery_expires_at;
@@ -1301,6 +1349,8 @@ void SendController::resetSession()
     m_state.confirmationState.clear();
     m_state.transactionId.clear();
     m_state.recoveryTransactionId.clear();
+    m_state.providerId.clear();
+    m_state.recoveryInputs = UniValue{UniValue::VARR};
     m_state.resultStatus.clear();
     m_state.resultSequence = -1;
     m_state.recoveryExpiresAt = -1;

@@ -684,7 +684,7 @@ void DigiDollarSendWidget::onSendClicked()
         return;
     }
 
-    if (m_coinControl && m_coinControl->HasSelected()) {
+    if (!m_paymaster->usesRecoveryReturnInputs() && m_coinControl && m_coinControl->HasSelected()) {
         const CAmount selected_amount = selectedDigiDollarAmount();
         if (selected_amount < amount_cents) {
             showError(tr("Insufficient Selected DigiDollar Inputs"),
@@ -1632,7 +1632,8 @@ DigiDollarSendWidget::PaymentInput DigiDollarSendWidget::paymentInput() const
     input.comment = m_noteEdit ? m_noteEdit->text().trimmed() : QString{};
     input.amount_valid = ParseDigiDollarCents(input.amount_text, input.amount_cents);
     input.available_balance = m_availableBalance;
-    if (m_coinControl && m_coinControl->HasSelected()) {
+    if (m_coinControl && m_coinControl->HasSelected() &&
+        (!m_paymaster || !m_paymaster->usesRecoveryReturnInputs())) {
         input.selected_inputs = m_coinControl->ListSelected();
     }
     return input;

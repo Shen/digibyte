@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <core_io.h>
 #include <qt/test/paymasterwidgettests.h>
 #include <qt/test/digidollartestutil.h>
 #include <qt/test/util.h>
@@ -4367,7 +4368,7 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix_data()
         << QStringList{QStringLiteral("refresh"), QStringLiteral("resume"),
                        QStringLiteral("abandon_unsigned")}
         << QStringLiteral("Resume preparation")
-        << false << false << false << true << true;
+        << false << false << false << true << false;
     QTest::newRow("created-core-allows-refresh-only")
         << QStringLiteral("CREATED") << QStringLiteral("none") << QString{}
         << QStringLiteral("NONE")
@@ -4417,13 +4418,13 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix_data()
         << QStringList{QStringLiteral("refresh"),
                        QStringLiteral("abandon_unsigned")}
         << QStringLiteral("Check current status")
-        << false << false << false << true << true;
+        << false << false << false << true << false;
     QTest::newRow("failed-signed")
         << QStringLiteral("FAILED") << QStringLiteral("user_psbt")
         << QStringLiteral("SUBMITTED") << QStringLiteral("NONE")
         << QStringList{QStringLiteral("refresh"), QStringLiteral("retry_same"),
                        QStringLiteral("cancel_to_self")}
-        << QStringLiteral("Prepare return to this wallet…")
+        << QStringLiteral("Cancel payment and return funds…")
         << true << false << false << false << true;
     QTest::newRow("failed-signed-core-denies-recovery")
         << QStringLiteral("FAILED") << QStringLiteral("user_psbt")
@@ -4436,7 +4437,7 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix_data()
         << QStringLiteral("SUBMITTED") << QStringLiteral("NONE")
         << QStringList{QStringLiteral("refresh"), QStringLiteral("retry_same"),
                        QStringLiteral("cancel_to_self")}
-        << QStringLiteral("Prepare return to this wallet…")
+        << QStringLiteral("Cancel payment and return funds…")
         << true << false << false << false << true;
     QTest::newRow("contradictory-unsigned-provider-pending")
         << QStringLiteral("PENDING_PROVIDER") << QStringLiteral("none")
@@ -5265,7 +5266,7 @@ void PaymasterWidgetTests::paymasterClientRecoveryExpiryIsFailClosed()
         QVERIFY(QMetaObject::invokeMethod(
             send_widget.findChild<PaymasterSendWidget*>(), "refreshPaymasterSessionState", Qt::DirectConnection));
         QVERIFY(warning.isEmpty());
-        QCOMPARE(primary->text(), QStringLiteral("Prepare return to this wallet…"));
+        QCOMPARE(primary->text(), QStringLiteral("Cancel payment and return funds…"));
         QVERIFY(primary->isEnabled());
     }
     inconsistent_expiry = false; // Persisted cleanup cannot erase signed authority.
@@ -8994,6 +8995,130 @@ void PaymasterWidgetTests::paymasterClientRecoveryErrorKeepsObserving()
     client->pollPaymasterSession();
     QCOMPARE(recovery_calls, mutations);
     QCOMPARE(recovery_notices, 1);
+}
+
+void PaymasterWidgetTests::paymasterClientOfflineProviderCancelsBeforeSwitch()
+{
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-offline-provider");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    DigiDollarSendWidget form(gui.platformStyle.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    const QString recipient = QStringLiteral("RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx");
+    QStringList actions;
+    bool recovery_prepare_only{false}, confirmed{false}, has_return{false}, exact_request{true};
+    CMutableTransaction return_tx;
+    return_tx.vin.emplace_back(COutPoint{uint256S(std::string(64, 'e')), 0});
+    return_tx.vin[0].scriptWitness.stack = {{1}};
+    return_tx.vout.emplace_back(0, CScript{} << OP_FALSE);
+    return_tx.vout.emplace_back(0, CScript{} << OP_TRUE);
+    const auto return_txid = return_tx.GetHash().GetHex();
+    int recovery_reviews{0};
+    form.setDialogHandlerForTesting([&](QMessageBox::Icon, const QString& title, const QString&,
+                                      QMessageBox::StandardButtons, QMessageBox::StandardButton) {
+        if (title == QStringLiteral("Confirm exact Paymaster recovery authorization")) ++recovery_reviews;
+        return QMessageBox::Yes;
+    });
+    client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command == "listdigidollarsendsessions") return EmptyPaymasterSessionList();
+        if (command == "getpaymasteroffers") {
+            UniValue offers{UniValue::VARR};
+            const auto deadline = QDateTime::currentSecsSinceEpoch() + 120;
+            offers.push_back(PaymasterOffer("Original provider", std::string(64, 'b'), "user_paid", 2, 325, true, deadline));
+            offers.push_back(PaymasterOffer("Other provider", std::string(64, 'a'), "user_paid", 2, 325, true, deadline));
+            return offers;
+        }
+        if (command != "resolvepaymastersession") throw std::runtime_error("unexpected Paymaster RPC");
+        exact_request &= params[0].find_value("request_id").get_str() == "00000000-0000-4000-8000-000000000001";
+        const QString action = QString::fromStdString(params[1].get_str());
+        actions.push_back(action);
+        if (action == QLatin1String("refresh")) {
+            if (!confirmed) return PaymasterSessionView("PENDING_PROVIDER", "user_psbt", "USER_SIGNED");
+            auto result = PaymasterConfirmationObservation(/*recovery=*/true, /*confirmed=*/true);
+            if (!has_return) return result;
+            auto session = result.find_value("session");
+            session.pushKV("recovery_txid", return_txid);
+            auto view = session.find_value("payment_view");
+            auto observation = view.find_value("recovery");
+            observation.pushKV("txid", return_txid);
+            view.pushKV("recovery", observation);
+            session.pushKV("payment_view", view);
+            result.pushKV("session", session);
+            auto recovery = result.find_value("recovery");
+            recovery.pushKV("raw_transaction", EncodeHexTx(CTransaction{return_tx}));
+            UniValue returned{UniValue::VOBJ};
+            returned.pushKV("script_pub_key", "51");
+            returned.pushKV("amount_cents", 500);
+            UniValue returns{UniValue::VARR};
+            returns.push_back(returned);
+            recovery.pushKV("wallet_returns", returns);
+            result.pushKV("recovery", recovery);
+            return result;
+        }
+        if (action == QLatin1String("cancel_to_self")) {
+            recovery_prepare_only = params[2].find_value("prepare_only").isTrue() &&
+                params[2].find_value("recovery_authorization_commitment").isNull();
+            throw ProviderApplicationError("PAYMASTER_NO_ELIGIBLE_RECOVERY_PROVIDER");
+        }
+        throw std::runtime_error("unexpected Paymaster action");
+    });
+    form.setWalletModel(gui.walletModel.get());
+    client->setPaymasterSessionForTesting("PENDING_PROVIDER", "user_psbt", true, recipient, 3.25, "USER_SIGNED",
+        "USER_SIGNATURE_SENT", {"refresh", "retry_same", "cancel_to_self"}, true);
+    auto* cancel = form.findChild<QPushButton*>("recoverPaymasterSession");
+    auto* primary = form.findChild<QPushButton*>("paymasterSessionPrimaryAction");
+    auto* address = form.findChild<QLineEdit*>("addressEdit");
+    auto* amount = form.findChild<QLineEdit*>("amountEdit");
+    QVERIFY(cancel && primary && address && amount);
+    QCOMPARE(cancel->parentWidget(), form.findChild<QFrame*>("paymasterSessionFrame"));
+    QCOMPARE(cancel->text(), QStringLiteral("Cancel payment…"));
+    QVERIFY(!cancel->isHidden());
+    cancel->click();
+    QVERIFY(recovery_prepare_only);
+    QCOMPARE(recovery_reviews, 0);
+    QVERIFY(form.findChild<QLabel*>("paymasterTransferNotice")->text().contains("different eligible Paymaster"));
+    QVERIFY(!client->m_send.view().observationAvailable);
+    QVERIFY(address->isReadOnly());
+    QCOMPARE(primary->text(), QStringLiteral("Check current status"));
+
+    client->pollPaymasterSession();
+    QVERIFY(address->isReadOnly());
+    QVERIFY(!client->m_send.view().requestId.isEmpty());
+    QCOMPARE(actions, QStringList({"refresh", "cancel_to_self", "refresh"}));
+
+    confirmed = true;
+    client->pollPaymasterSession();
+    QCOMPARE(primary->text(), QStringLiteral("Check current status"));
+    QVERIFY(address->isReadOnly());
+    has_return = true;
+    primary->click();
+    QCOMPARE(primary->text(), QStringLiteral("Choose another Paymaster"));
+    primary->click();
+    QTRY_VERIFY(client->m_send.view().requestId.isEmpty());
+    QVERIFY(!address->isReadOnly());
+    QVERIFY(!amount->isReadOnly());
+    QCOMPARE(address->text(), recipient);
+    QCOMPARE(amount->text(), QStringLiteral("3.25"));
+    QCOMPARE(actions, QStringList({"refresh", "cancel_to_self", "refresh", "refresh", "refresh", "refresh"}));
+    QVERIFY(exact_request);
+    QVERIFY(client->usesRecoveryReturnInputs());
+    form.setSelectedDigiDollarInputsForTesting({COutPoint{uint256S(std::string(64, 'c')), 0}});
+    form.setAvailableDigiDollarBalanceForTesting(600);
+    QVERIFY(QMetaObject::invokeMethod(client, "refreshPaymasterOffers", Qt::DirectConnection));
+    auto* offer_table = form.findChild<QTableWidget*>("paymasterOffers");
+    QVERIFY(offer_table);
+    QCOMPARE(offer_table->rowCount(), 1);
+    const auto replacement = client->buildPaymasterSendParams(recipient, 325);
+    QCOMPARE(replacement[4].size(), size_t{1});
+    QCOMPARE(replacement[4][0].find_value("txid").get_str(), return_txid);
+    QCOMPARE(replacement[4][0].find_value("vout").getInt<int>(), 1);
+    QCOMPARE(replacement[6].find_value("preferred_provider_id").get_str(), std::string(64, 'a'));
+    QCOMPARE(replacement[6].find_value("maximum_provider_attempts").getInt<int>(), 1);
 }
 
 void PaymasterWidgetTests::paymasterClientAutomaticDgbRequiresExplicitSelection()
@@ -18010,6 +18135,11 @@ void PaymasterWidgetTests::paymasterSendControllerRecoveryReview()
     downgraded.privacy_profile = QStringLiteral("standard");
     QVERIFY(!controller.confirmRecovery(downgraded, wallet, 1000));
     QVERIFY(controller.confirmRecovery(selection, wallet, 1000));
+    const auto retry = controller.startRecoveryCall(/*retry_transport=*/true);
+    QVERIFY(retry[2].find_value("retry_transport").isTrue());
+    QCOMPARE(retry[2].find_value("recovery_authorization_commitment").get_str(), std::string(64, '6'));
+    QVERIFY(controller.view().activeRecoveryParams[2].find_value("retry_transport").isNull());
+    QCOMPARE(controller.view().activeRecoveryParams[2].find_value("recovery_authorization_commitment").get_str(), std::string(64, '6'));
     QCOMPARE(controller.recoveryReply(reply, selection, 1000).effect, Controller::RecoveryEffect::REJECTED);
     recovery.pushKV("authorization_accepted", true);
     recovery.pushKV("phase", "user_signed");
