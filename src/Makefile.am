@@ -624,6 +624,7 @@ libdigibyte_wallet_a_SOURCES = \
   wallet/paymasterprovider.cpp \
   wallet/paymasterprovider_finalization.cpp \
   wallet/paymasterstore.cpp \
+  wallet/paymasterstore_capacity.cpp \
   wallet/paymasterstore_client.cpp \
   wallet/paymasterstore_finalization.cpp \
   wallet/paymasterstore_provider.cpp \

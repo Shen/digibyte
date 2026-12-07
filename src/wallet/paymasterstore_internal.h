@@ -280,6 +280,14 @@ bool StagePendingEquivocationLocked(WalletBatch& batch,
 bool PromotePendingEquivocationLocked(WalletBatch& batch,
                                       const PaymasterId& provider_id,
                                       std::string& error);
+bool PersistEquivocation(WalletBatch& batch,
+                         EquivocationKind kind,
+                         const PaymasterId& provider_id,
+                         const uint256& semantic_key,
+                         const std::vector<unsigned char>& first_artifact,
+                         const std::vector<unsigned char>& second_artifact,
+                         int64_t now,
+                         std::string& error);
 bool DecodeCanonicalCapacityProof(const std::vector<unsigned char>& bytes,
                                   PaymasterCapacityProof& proof);
 uint256 GetPersistedCapacityRequestHash(const PaymasterCapacityProof& proof);
