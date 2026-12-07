@@ -10,19 +10,25 @@ A second client initially selects that provider, explicitly abandons only its
 unsigned attempt, and completes through the standby provider with the exact
 same DD input set. The test also pins the no-fallback boundary after a user
 PSBT exists and proves that only one payment is committed and accounted.
+The test covers a disconnect before the signature leaves the wallet and a
+provider process exit after submission. Only the latter needs a confirmed
+same-input recovery before paying the same recipient again.
 """
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.paymaster import (
     confirm_pool_preparation,
     default_liquidity_policy,
     default_provider_policy,
     paymaster_node_args,
     provider_safety_policy,
+    wait_for_paymaster_idle,
 )
 from test_framework.test_framework import DigiByteTestFramework
 from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
+    p2p_port,
 )
 
 
@@ -44,13 +50,25 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.skip_if_no_wallet()
         self.skip_if_no_sqlite()
 
+    def reconnect_block_relay(self, source, target):
+        # Direct sessions on the same node are short-lived. Wait for this
+        # specific ordinary peer instead of counting unrelated connections.
+        self.connect_nodes(source, target, wait_for_connect=False)
+        endpoint = f"127.0.0.1:{p2p_port(target)}"
+        self.wait_until(lambda: any(
+            peer["addr"] == endpoint and peer["version"] != 0 and
+            peer["bytesrecv_per_msg"].get("pong", 0) > 0
+            for peer in self.nodes[source].getpeerinfo()
+        ))
+
     @staticmethod
     def policy(fee_rate_bps):
         policy = default_provider_policy()
         policy["fee_rate_bps"] = fee_rate_bps
         return policy
 
-    def configure_provider(self, wallet, cli, display_name, fee_rate_bps):
+    def configure_provider(self, wallet, cli, display_name, fee_rate_bps,
+                           operational_slots=1):
         identity = wallet.createpaymasteridentity(display_name)
         persisted = cli.setpaymasterpolicy(self.policy(fee_rate_bps))
         assert_equal(persisted["fee_rate_bps"], fee_rate_bps)
@@ -61,10 +79,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             "autostart": False,
         })
         pool_targets = {
+            # Five carrier outputs in the standby setup cost more than the default cap.
+            "maximum_fee_satoshis": 30_000_000,
             "admission_dgb_slots": 3,
-            "operational_dgb_slots": 1,
+            "operational_dgb_slots": operational_slots,
             "admission_carrier_slots": 3,
-            "operational_carrier_slots": 1,
+            "operational_carrier_slots": operational_slots,
         }
         pool_preview = cli.preparepaymasterpool(pool_targets)
         pool_targets["execute"] = True
@@ -100,18 +120,23 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                 recipient, 1_000, "", 0, None, "cents", options)
 
         initial = send()
-        assert_equal(initial["provider_id"], expected_provider_id)
+        assert_equal(initial["request_id"], request_id)
+        assert_equal(initial["session_state"], "CREATED")
+        assert_equal(initial["provider_attempts"], 0)
+        assert_equal(initial["reserved_user_inputs"], [])
+        assert "provider_id" not in initial, initial
         capacity_seen = False
         quote = {}
 
         def quote_ready():
             nonlocal capacity_seen, quote
             candidate = send()
-            assert_equal(candidate["provider_id"], expected_provider_id)
-            response = provider.processpaymasterrequests()
+            if "provider_id" in candidate:
+                assert_equal(candidate["provider_id"], expected_provider_id)
+            response = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
             if not response["processed"]:
                 return False
-            assert_equal(response["queued"], True)
+            assert response["queued"], response
             assert_equal(response["provider_id"], expected_provider_id)
             if response["message_type"] == "capacity":
                 capacity_seen = True
@@ -136,7 +161,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             prepared = send()
             if prepared.get("authorization_required", False):
                 return True
-            replay = provider.processpaymasterrequests()
+            replay = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
             if replay["processed"]:
                 assert_equal(replay["queued"], True)
             return False
@@ -144,12 +169,173 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.wait_until(authorization_ready)
         options["authorization_commitment"] = prepared[
             "authorization_commitment"]
-        authorized = send()
-        assert_equal(authorized["authorization_accepted"], True)
-        if "psbt" not in authorized:
+        authorized = {}
+
+        def submit_queued():
+            nonlocal authorized
             authorized = send()
-        assert "psbt" in authorized
+            assert_equal(authorized["authorization_accepted"], True)
+            return authorized.get("queued", False) and "psbt" in authorized
+
+        self.wait_until(submit_queued)
         return authorized
+
+    def check_signed_provider_outage(self, original, alternate, client, recipient,
+                                     original_id, alternate_id, mocktime):
+        original_node, alternate_node, observer, client_node = self.nodes
+        recipient_address = recipient.getdigidollaraddress()
+        request_id = "550e8400-e29b-41d4-a716-446655442103"
+        lookup = {"request_id": request_id}
+        client_total = client.getdigidollarbalance()["total"]
+        recipient_total = recipient.getdigidollarbalance()["total"]
+        original_finance = original.getpaymasterfinancestatus({"period": "all"})
+        alternate_finance = alternate.getpaymasterfinancestatus({"period": "all"})
+
+        self.log.info("Stop the selected provider after the client durably signs")
+        options, _, send = self.wait_for_quote(client, original, recipient_address, request_id, original_id)
+        authorized = self.authorize(original, options, send)
+        assert_equal(authorized["session_state"], "PENDING_PROVIDER")
+        assert_equal(authorized["provider_id"], original_id)
+        pending = client.resolvepaymastersession(lookup, "refresh")
+        assert_equal(pending["session"]["pending_phase"], "USER_SIGNATURE_SENT")
+        assert_equal(pending["artifact"], "user_psbt")
+        original_inputs = pending["session"]["reserved_user_inputs"]
+        assert original_inputs, pending
+        signed_budget = client.getpaymasterclientsafetystatus()
+        assert_equal(signed_budget["active_reservations"], 1)
+        assert_equal(signed_budget["reserved_service_fee_cents"], authorized["service_fee_cents"])
+        assert_equal(signed_budget["spent_service_fee_last_day_cents"], 0)
+        assert_equal(original_node.getrawmempool(), [])
+        self.stop_node(0)
+
+        self.log.info("Keep signed inputs and fees reserved across outage and client restart")
+        for action in ("abandon_unsigned", "fallback"):
+            assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
+                                    client.resolvepaymastersession, lookup, action)
+        assert_raises_rpc_error(-4, "PAYMASTER_NO_ELIGIBLE_RECOVERY_PROVIDER",
+                                client.resolvepaymastersession, lookup, "cancel_to_self",
+                                {"prepare_only": True, "maximum_recovery_service_fee_cents": 0})
+        after_refusal = client.resolvepaymastersession(lookup, "refresh")
+        assert_equal(after_refusal["artifact"], "user_psbt")
+        assert_equal(after_refusal["recovery"], None)
+        assert_equal(after_refusal["session"]["reserved_user_inputs"], original_inputs)
+        assert_equal(client.getpaymasterclientsafetystatus(), signed_budget)
+        assert_equal(client.listdigidollarunspent(), [])
+        for outpoint in original_inputs:
+            assert client_node.gettxout(outpoint["txid"], outpoint["vout"]), outpoint
+        assert_equal(recipient.getdigidollarbalance()["total"], recipient_total)
+        assert_equal(alternate_node.getrawmempool(), [])
+
+        self.restart_node(3, extra_args=self.extra_args[3] + [f"-mocktime={mocktime}"])
+        self.reconnect_block_relay(3, 2)
+        client = client_node.get_wallet_rpc("blocking-client")
+        recipient = client_node.get_wallet_rpc("recipient")
+        restarted = client.resolvepaymastersession(lookup, "refresh")
+        assert_equal(restarted["artifact"], "user_psbt")
+        assert_equal(restarted["session"]["reserved_user_inputs"], original_inputs)
+        assert_equal(client.getpaymasterclientsafetystatus(), signed_budget)
+        assert_equal(client.listdigidollarunspent(), [])
+        self.wait_until(lambda: any(offer["provider_id"] == alternate_id
+                                    for offer in client.getpaymasteroffers(client_total)))
+
+        self.log.info("Require a fresh exact authorization for the alternate provider's return")
+        prepare = {"prepare_only": True, "maximum_recovery_service_fee_cents": 100}
+        prepared = {}
+
+        def recovery_prepared():
+            nonlocal prepared
+            response = client.resolvepaymastersession(lookup, "cancel_to_self", prepare)
+            assert_equal(response["session"]["reserved_user_inputs"], original_inputs)
+            recovery = response["recovery"]
+            assert_equal(recovery["recovery_provider_id"], alternate_id)
+            if recovery["phase"] == "response_validated":
+                prepared = recovery
+                return True
+            assert recovery["phase"] in ("capacity_pending", "request_ready"), recovery
+            wait_for_paymaster_idle(self, alternate.processpaymasterrequests)
+            return False
+
+        self.wait_until(recovery_prepared)
+        assert_equal(prepared["authorization_accepted"], False)
+        assert_equal(prepared["user_dd_inputs"], original_inputs)
+        assert_equal(client.getpaymasterclientsafetystatus(), signed_budget)
+        fee = prepared["service_fee_cents"]
+        returned = sum(output["amount_cents"] for output in prepared["wallet_returns"])
+        assert_equal(returned + fee, client_total)
+        commitment = prepared["authorization_commitment"]
+        wrong_commitment = ("1" if commitment[0] == "0" else "0") + commitment[1:]
+        authorize = {"maximum_recovery_service_fee_cents": 100,
+                     "recovery_authorization_commitment": commitment}
+        assert_raises_rpc_error(-8, "PAYMASTER_RECOVERY_AUTHORIZATION_COMMITMENT_MISMATCH",
+                                client.resolvepaymastersession, lookup, "cancel_to_self",
+                                dict(authorize, recovery_authorization_commitment=wrong_commitment))
+        assert_equal(client.getpaymasterclientsafetystatus(), signed_budget)
+
+        recovered = {}
+
+        def recovery_broadcast():
+            nonlocal recovered
+            response = client.resolvepaymastersession(lookup, "cancel_to_self", authorize)
+            recovered = response["recovery"]
+            assert_equal(recovered["authorization_accepted"], True)
+            assert_equal(recovered["authorization_commitment"], commitment)
+            if recovered["phase"] == "final_committed":
+                return True
+            assert_equal(recovered["phase"], "user_signed")
+            submission = wait_for_paymaster_idle(self, alternate.processpaymastersubmits)
+            if submission.get("request_id") == request_id:
+                assert_equal(submission["message_type"], "recovery_submit")
+                assert_equal(submission["recovery"]["deadline_elapsed"], False)
+                assert_equal(submission["recovery"]["authorization_commitment"], commitment)
+            return False
+
+        self.wait_until(recovery_broadcast)
+        recovery_txid = recovered["txid"]
+        assert_equal(client.resolvepaymastersession(lookup, "refresh")["session"]["final"], False)
+        assert_equal(client.listdigidollarunspent(), [])
+        assert_equal(recipient.getdigidollarbalance()["total"], recipient_total)
+
+        self.log.info("Confirm only the recovery and account for each side exactly once")
+        self.wait_until(lambda: recovery_txid in alternate_node.getrawmempool())
+        self.generatetoaddress(alternate_node, 1, alternate.getnewaddress(), sync_fun=self.no_op)
+        self.sync_blocks([alternate_node, observer, client_node])
+        settled = client.resolvepaymastersession(lookup, "refresh")
+        assert_equal(settled["session"]["session_state"], "CANCELED_SAFE")
+        assert_equal(settled["session"]["confirmation_state"], "recovery_confirmed")
+        assert_equal(settled["session"]["payment_confirmed"], False)
+        assert_equal(settled["session"]["recovery_txid"], recovery_txid)
+        assert_equal(client.getdigidollarbalance()["total"], returned)
+        assert_equal(recipient.getdigidollarbalance()["total"], recipient_total)
+        settled_budget = client.getpaymasterclientsafetystatus()
+        # A reorg can still restore the original authorization at this depth.
+        assert_equal(settled_budget["active_reservations"], 1)
+        assert_equal(settled_budget["reserved_service_fee_cents"], signed_budget["reserved_service_fee_cents"])
+        assert_equal(settled_budget["spent_service_fee_last_day_cents"], fee)
+        self.wait_until(lambda: alternate.getpaymasterfinancestatus({"period": "all"})[
+            "service_fee_income_cents"] == alternate_finance["service_fee_income_cents"] + fee)
+        recovered_finance = alternate.getpaymasterfinancestatus({"period": "all", "include_events": True})
+        assert_equal(recovered_finance["successful_transfers"], alternate_finance["successful_transfers"])
+        recovery_events = [event for event in recovered_finance["events"]
+                           if event["transaction_id"] == recovery_txid]
+        assert_equal(len(recovery_events), 1)
+        assert_equal(recovery_events[0]["kind"], "recovery")
+        assert_equal(recovery_events[0]["state"], "confirmed")
+        assert_equal(recovery_events[0]["dd_income_cents"], fee)
+        for outpoint in original_inputs:
+            assert_equal(client_node.gettxout(outpoint["txid"], outpoint["vout"]), None)
+
+        self.start_node(0, extra_args=self.extra_args[0] + [f"-mocktime={mocktime}"])
+        self.reconnect_block_relay(1, 0)
+        self.sync_blocks()
+        original = original_node.get_wallet_rpc("cheap-provider")
+        restarted_finance = original.getpaymasterfinancestatus({"period": "all"})
+        assert_equal(restarted_finance["service_fee_income_cents"], original_finance["service_fee_income_cents"])
+        assert_equal(restarted_finance["successful_transfers"], original_finance["successful_transfers"])
+        assert_equal(client.resolvepaymastersession(lookup, "refresh")["session"]["recovery_txid"], recovery_txid)
+        assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
+                                client.resolvepaymastersession, lookup, "retry_same")
+        assert_equal(client.getpaymasterclientsafetystatus(), settled_budget)
+        assert_equal(recipient.getdigidollarbalance()["total"], recipient_total)
 
     def run_test(self):
         cheap_node, standby_node, _, client_node = self.nodes
@@ -209,7 +395,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         cheap_identity = self.configure_provider(
             cheap, cheap_cli, "Capacity-limited cheap provider", 50)
         standby_identity = self.configure_provider(
-            standby, standby_cli, "Standby provider", 200)
+            standby, standby_cli, "Standby provider", 200, operational_slots=2)
         self.sync_mempools()
         self.generatetoaddress(cheap_node, 1, cheap.getnewaddress())
         self.sync_blocks()
@@ -227,7 +413,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         recipient_address = recipient.getdigidollaraddress()
         self.log.info("First client reserves the cheap provider's only slot")
         blocking_request = "550e8400-e29b-41d4-a716-446655442101"
-        _, blocking_quote, _ = self.wait_for_quote(
+        blocking_options, blocking_quote, blocking_send = self.wait_for_quote(
             blocking, cheap, recipient_address, blocking_request,
             cheap_identity["provider_id"])
         blocking_inputs = blocking.resolvepaymastersession(
@@ -264,19 +450,18 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             candidate = fallback_send()
             if candidate["reserved_user_inputs"]:
                 return True
-            response = cheap.processpaymasterrequests()
+            response = wait_for_paymaster_idle(self, cheap.processpaymasterrequests)
             if response["processed"]:
                 assert_equal(response["message_type"], "capacity")
                 assert_equal(response["queued"], True)
             return False
 
         self.wait_until(fallback_inputs_reserved)
-        assert_equal(
-            first_attempt["provider_id"], cheap_identity["provider_id"])
         lookup = {"request_id": fallback_request}
         before_fallback = fallback_client.resolvepaymastersession(
             lookup, "refresh")
         original_inputs = before_fallback["session"]["reserved_user_inputs"]
+        assert_equal(before_fallback["attempt"]["provider_id"], cheap_identity["provider_id"])
         assert original_inputs
         assert_equal(before_fallback["session"]["provider_attempts"], 1)
 
@@ -300,18 +485,15 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             for peer in client_node.getpeerinfo()
         ))
 
-        second_attempt = fallback_send()
-        assert_equal(
-            second_attempt["provider_id"], standby_identity["provider_id"])
         capacity_seen = False
         standby_quote = {}
 
         def standby_quote_ready():
             nonlocal capacity_seen, standby_quote
             candidate = fallback_send()
-            assert_equal(
-                candidate["provider_id"], standby_identity["provider_id"])
-            response = standby.processpaymasterrequests()
+            if "provider_id" in candidate:
+                assert_equal(candidate["provider_id"], standby_identity["provider_id"])
+            response = wait_for_paymaster_idle(self, standby.processpaymasterrequests)
             if not response["processed"]:
                 return False
             assert_equal(response["queued"], True)
@@ -357,7 +539,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
         def submit_ready():
             nonlocal commit
-            commit = standby.processpaymastersubmits()
+            commit = wait_for_paymaster_idle(self, standby.processpaymastersubmits)
             if commit["processed"]:
                 return True
             fallback_send()
@@ -390,14 +572,43 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(fallback_client.getdigidollarbalance()["total"], 480)
         assert_equal(fallback_client.getbalance(), 0)
 
-        self.log.info("Release the unsigned contender without financial effects")
-        canceled = cheap.cancelpaymasterquote(blocking_quote["attempt_id"])
-        assert_equal(canceled["attempt_state"], "REJECTED")
-        abandoned_session = blocking.resolvepaymastersession(
-            {"request_id": blocking_request}, "abandon_unsigned")
+        self.log.info("Cancel a payment whose signature could not leave the wallet")
+        blocking_terms = blocking_send()
+        assert_equal(blocking_terms["authorization_required"], True)
+        cheap_node.setnetworkactive(False)
+        original_endpoint = f"127.0.0.1:{p2p_port(0)}"
+        self.wait_until(lambda: not cheap_node.getpeerinfo() and all(
+            peer["addr"] != original_endpoint
+            for node in (standby_node, client_node) for peer in node.getpeerinfo()
+        ))
+        blocking_options["authorization_commitment"] = blocking_terms["authorization_commitment"]
+        try:
+            assert "psbt" not in blocking_send()
+        except JSONRPCException as exc:
+            assert exc.error["message"].startswith((
+                "PAYMASTER_PROXY_OR_ENDPOINT_UNREACHABLE",
+                "PAYMASTER_DIRECT_CONNECTION_FAILED",
+                "PAYMASTER_DIRECT_WAIT_EXPIRED",
+                "PAYMASTER_DIRECT_CANCELED",
+            )), exc
+        local_lookup = {"request_id": blocking_request}
+        pending = blocking.resolvepaymastersession(local_lookup, "refresh")
+        assert_equal(pending["session"]["pending_phase"], "CLIENT_SIGNATURE_LOCAL")
+        assert_equal(pending["artifact"], "user_psbt")
+        assert_equal(pending["session"]["reserved_user_inputs"], blocking_inputs)
+        assert_equal(blocking.getpaymasterclientsafetystatus()["active_reservations"], 1)
+        assert "abandon_unsigned" in pending["allowed_actions"], pending
+        assert "cancel_to_self" not in pending["allowed_actions"], pending
+        assert "psbt" not in pending
+        assert "psbt" not in pending["session"]
+        assert "psbt" not in blocking.getdigidollarsendsession(local_lookup)
+        assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
+                                blocking.resolvepaymastersession, local_lookup, "cancel_to_self")
+        abandoned_session = blocking.resolvepaymastersession(local_lookup, "abandon_unsigned")
         assert_equal(abandoned_session["session"]["session_state"], "FAILED")
         assert_equal(abandoned_session["session"]["final"], True)
         assert_equal(abandoned_session["artifact"], "none")
+        assert_equal(abandoned_session["unsigned_closed"], True)
         assert_equal(abandoned_session["allowed_actions"], ["refresh"])
         assert_equal(
             abandoned_session["session"]["reserved_user_inputs"],
@@ -406,6 +617,21 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             blocking.getpaymasterclientsafetystatus()["active_reservations"],
             0)
         assert_equal(blocking.getdigidollarbalance()["total"], 1_500)
+        assert_equal(blocking.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], 0)
+        assert_equal(len(self.reserved_operational_entries(cheap)), 2)
+        cheap_node.setnetworkactive(True)
+        self.reconnect_block_relay(1, 0)
+        canceled = cheap.cancelpaymasterquote(blocking_quote["attempt_id"])
+        assert_equal(canceled["attempt_state"], "REJECTED")
+        assert_equal(len(self.reserved_operational_entries(cheap)), 2)
+        assert_equal(cheap.getpaymastersafetystatus()["user_paid"]["reserved_network_fee_satoshis"], 0)
+
+        self.log.info("Release provider capital only after the signed capacity promise expires")
+        mocktime = canceled["expires_at"] + self.policy(50)["quote_ttl"] + 1
+        for node in self.nodes:
+            node.setmocktime(mocktime)
+        canceled = cheap.cancelpaymasterquote(blocking_quote["attempt_id"])
+        assert_equal(canceled["attempt_state"], "REJECTED")
         assert_equal(self.reserved_operational_entries(cheap), [])
 
         cheap_finance = cheap.getpaymasterfinancestatus({"period": "all"})
@@ -428,6 +654,14 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(len(transfer_events), 1)
         assert_equal(transfer_events[0]["transaction_id"], txid)
         assert_equal(transfer_events[0]["state"], "confirmed")
+
+        # A previous Direct connection can leave an expired capacity request in
+        # the provider inbox. Finish that work before issuing the next request.
+        self.wait_until(lambda: not wait_for_paymaster_idle(
+            self, cheap.processpaymasterrequests)["processed"])
+        self.check_signed_provider_outage(cheap, standby, blocking, recipient,
+                                          cheap_identity["provider_id"], standby_identity["provider_id"],
+                                          mocktime)
 
 
 if __name__ == "__main__":

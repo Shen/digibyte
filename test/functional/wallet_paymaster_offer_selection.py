@@ -341,7 +341,8 @@ class PaymasterOfferSelectionTest(DigiByteTestFramework):
         def send():
             result = client.senddigidollar(
                 recipient_address, 1_000, "", 0, None, "cents", options)
-            assert_equal(result["provider_id"], cheap_identity["provider_id"])
+            if "provider_id" in result:
+                assert_equal(result["provider_id"], cheap_identity["provider_id"])
             return result
 
         client.setpaymasterclientsafetypolicy({
@@ -350,7 +351,8 @@ class PaymasterOfferSelectionTest(DigiByteTestFramework):
         })
         initial = send()
         assert_equal(initial["request_id"], request_id)
-        assert_equal(initial["status"], "pending")
+        assert_equal(initial["session_state"], "CREATED")
+        assert_equal(initial["provider_attempts"], 0)
         assert_equal(
             client.getpaymasterclientsafetystatus()["reserved_service_fee_cents"],
             0)
@@ -426,9 +428,7 @@ class PaymasterOfferSelectionTest(DigiByteTestFramework):
             "maximum_service_fee_per_transaction_cents": 100,
             "maximum_service_fee_per_day_cents": 10_000,
         })
-        if "psbt" not in authorized:
-            authorized = send()
-        assert "psbt" in authorized
+        self.wait_until(lambda: "psbt" in send())
 
         expensive_submit = wait_for_paymaster_idle(self, expensive.processpaymastersubmits)
         assert_equal(expensive_submit["processed"], False)
@@ -566,7 +566,8 @@ class PaymasterOfferSelectionTest(DigiByteTestFramework):
         def send_chosen():
             prepared = client.senddigidollar(recipient_address, chosen_amount, "", 0,
                                              None, "cents", chosen_options)
-            assert_equal(prepared["provider_id"], expensive_identity["provider_id"])
+            if "provider_id" in prepared:
+                assert_equal(prepared["provider_id"], expensive_identity["provider_id"])
             return prepared
 
         send_chosen()
@@ -585,6 +586,7 @@ class PaymasterOfferSelectionTest(DigiByteTestFramework):
             if not response["processed"] or response["message_type"] != "quote":
                 return False
             assert_equal(response["request_id"], chosen_options["request_id"])
+            assert_equal(response["provider_id"], expensive_identity["provider_id"])
             chosen_quote = response
             return True
 
