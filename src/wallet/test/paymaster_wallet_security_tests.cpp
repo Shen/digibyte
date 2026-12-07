@@ -10716,12 +10716,20 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
         const auto endpoint = LookupNumeric("8.8.8.8", 12025);
         const auto payment_key = paymaster_app::PaymentChannelKey(client, session, original_attempt.provider_id);
         const auto recovery_key = paymaster_app::RecoveryChannelKey(client, recovery);
-        BOOST_REQUIRE(connman.RequestPaymasterConnection(payment_key, endpoint, false).state == DirectState::QUEUED);
-        const auto existing_transport = connman.RequestPaymasterConnection(recovery_key, endpoint, false).state;
-        BOOST_REQUIRE_MESSAGE(existing_transport == DirectState::QUEUED || existing_transport == DirectState::EXPIRED ||
-                              existing_transport == DirectState::FAILED,
-                              "unexpected recovery transport state " << int(existing_transport));
-        BOOST_CHECK(!connman.ClaimPaymasterTestConnection(DirectNow() + DIRECT_WAIT_MS + 1));
+        const auto check_expired = [&](const DirectKey& key) {
+            const auto state = connman.RequestPaymasterConnection(key, endpoint, false).state;
+            BOOST_REQUIRE_MESSAGE(state == DirectState::EXPIRED,
+                (key.recovery ? "recovery" : "payment") << " ticket: " << DirectStateName(state));
+        };
+        // The recovery may still have a ticket for its original endpoint. Seed
+        // and expire each queue entry before checking that reconciliation keeps
+        // both tombstones until the required confirmation depth.
+        for (const auto& key : {payment_key, recovery_key}) {
+            connman.ReleasePaymasterConnection(key);
+            BOOST_REQUIRE(connman.RequestPaymasterConnection(key, endpoint, false).state == DirectState::QUEUED);
+            BOOST_REQUIRE(!connman.ClaimPaymasterTestConnection(std::numeric_limits<int64_t>::max()));
+            check_expired(key);
+        }
         const auto reserved_input = session.user_inputs.front();
         const auto recovery_fee_key = response.recovery_commit_key;
         bool completed{false};
@@ -10739,8 +10747,8 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
         BOOST_REQUIRE_MESSAGE(store.CompleteClientConfirmedFinal(session.request_id, GetTime(), completed, error), error);
         BOOST_CHECK(!completed); // 239 confirmations still retain every artifact.
         BOOST_REQUIRE_MESSAGE(ReconcilePaymasterSessionsAtTip(client, GetTime(), error), error);
-        BOOST_CHECK(connman.RequestPaymasterConnection(payment_key, endpoint, false).state == DirectState::EXPIRED);
-        BOOST_CHECK(connman.RequestPaymasterConnection(recovery_key, endpoint, false).state == DirectState::EXPIRED);
+        check_expired(payment_key);
+        check_expired(recovery_key);
         auto& chainstate = m_node.chainman->ActiveChainstate();
         auto* tip_before_reorg = WITH_LOCK(cs_main, return chainstate.m_chain.Tip());
         BlockValidationState disconnected;
