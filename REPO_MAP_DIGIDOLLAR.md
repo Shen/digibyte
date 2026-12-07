@@ -623,7 +623,7 @@ API: [RPC groups](doc/digidollar-paymaster.md) and [client contract](doc/digidol
 | `Manager::LeaseResults`, `LeaseRecoveryResults` | Client result leases protect received artifacts until durable acceptance and explicit acknowledgement. |
 | `src/paymaster/help.h` | Informational node/GUI RPC and terminal-assistant help, separate from argument registration. |
 | `src/paymaster/processing.h` | Canonical provider processing disposition and legacy RPC flag mapping. |
-| `src/paymaster/setup.*`, `cli.*` | `SetupWorkflow` owns shared CLI/Qt step, funding and retry progression; adapters execute typed effects. Shared capital, liquidity, funding and fee-conflict decisions remain read-only until explicit execution. |
+| `src/paymaster/setup.*`, `setupview.cpp`, `cli.*` | `SetupWorkflow` owns shared CLI/Qt step, funding and retry progression; adapters execute typed effects. `setupview.cpp` describes funding, budgets and observed operator progress. `cli.*` owns the interactive terminal prompts, input parsing and setup defaults. |
 | `src/rpc/paymaster.cpp` | Preview/apply node configuration and bounded IP/Tor endpoint diagnostics. Diagnostic leases stop at V2/capability negotiation and cannot authorize payment traffic; `rpc_paymaster_endpoint.py` covers TCP and SOCKS5 routes. |
 
 Ordinary DD consensus/history checks remain authoritative. See

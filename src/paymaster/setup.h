@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iosfwd>
 #include <optional>
 #include <string>
 #include <univalue.h>
@@ -41,8 +40,6 @@ bool CheckSetupTargets(int64_t admission_dgb, int64_t operational_dgb,
 std::optional<SetupCapital> CalculateSetupCapital(int64_t maximum_network_fee_satoshis,
     int64_t admission_dgb, int64_t operational_dgb,
     int64_t admission_carriers, int64_t operational_carriers);
-/** Review capacity presets without changing saved settings or approval flags. */
-UniValue SetupSelectLiquidity(std::istream& input, std::ostream& output, const UniValue& current, bool user_paid);
 UniValue SetupNodePrerequisites(const UniValue& snapshot);
 int64_t SetupFundingFee(const UniValue& snapshot);
 /** All JSON amounts are integer satoshis / DD cents. Core validates policy. */
@@ -80,26 +77,9 @@ struct SetupChoices {
 };
 /** Validate complete proposed settings with the Core policy validators, without writes. */
 void CheckSetupChoices(const SetupChoices& choices);
-/** Proposed CLI defaults only: callers must obtain explicit approval to apply. */
-SetupChoices SetupCliDefaults(const UniValue& snapshot);
 /** Restoration/checkpoint protection takes precedence over ordinary setup. */
 std::string SetupRecoveryIssue(const UniValue& provider);
-struct SetupMenuItem {
-    std::string value, title, explanation;
-};
-struct SetupField {
-    std::string key, title, explanation, unit;
-    int decimals;
-    int64_t minimum, maximum, increment{1};
-};
-const std::vector<SetupField>& SetupFields();
 std::string SetupFormatNumber(int64_t value, int decimals);
-std::string SetupPrompt(std::istream& input, std::ostream& output, const std::string& label, const std::string& current = {});
-/** An empty current value requires an explicit selection; Enter cannot select a model. */
-std::string SetupSelect(std::istream& input, std::ostream& output, const std::string& label, const std::vector<SetupMenuItem>& items, const std::string& current);
-bool SetupConfirm(std::istream& input, std::ostream& output, const std::string& label);
-int64_t SetupReadNumber(std::istream& input, std::ostream& output, const SetupField& field, int64_t current);
-
 struct SetupStep {
     std::string method;
     UniValue params{UniValue::VARR};

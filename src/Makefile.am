@@ -849,6 +849,7 @@ libdigibyte_common_a_SOURCES = \
   paymaster/txbuilder.cpp \
   paymaster/client.cpp \
   paymaster/setup.cpp \
+  paymaster/setupview.cpp \
   paymaster/types.cpp \
   paymaster/reservation.cpp \
   paymaster/directory.cpp \

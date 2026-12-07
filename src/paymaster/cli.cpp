@@ -1,6 +1,8 @@
 // Copyright (c) 2026 The DigiByte Core developers
 // Distributed under the MIT software license, see COPYING.
 #include <paymaster/cli.h>
+#include <paymaster/directory.h>
+#include <paymaster/provider.h>
 #include <paymaster/setup.h>
 #include <paymaster/types.h>
 
@@ -9,6 +11,7 @@
 #include <compat/stdin.h>
 #include <support/cleanse.h>
 #include <tinyformat.h>
+#include <util/strencodings.h>
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +24,157 @@
 #include <vector>
 
 namespace DigiDollar::Paymaster {
+UniValue SetupSelectLiquidity(std::istream& input, std::ostream& output, const UniValue& current, bool user_paid)
+{
+    const auto selection = SetupSelect(input, output, "Payment reserve target", {
+        {"keep", "Keep current targets and refill fee limits", "Retain saved or proposed values; individual settings can be reviewed next."},
+        {"small", "Small - reserves for 1 payment", "Propose one complete payment reserve and finite refill fee limits."},
+        {"standard", "Standard - reserves for 3 payments", "Propose three complete payment reserves and finite refill fee limits."},
+        {"large", "Large - reserves for 6 payments", "Propose six complete payment reserves and finite refill fee limits."}}, "keep");
+    if (selection == "keep") return current;
+    auto result = SetupLiquidityPreset(user_paid, selection == "small" ? 1 : selection == "standard" ? 3 : 6);
+    // Selecting capacity is neither a new automation choice nor a fee approval.
+    for (const auto* key : {"automatic_replenishment", "paid_maintenance_approved"}) result.pushKV(key, current.find_value(key));
+    output << "This changes the proposal only. Existing usable reserves count toward the target. "
+              "Lowering it does not release excess reserves. Individual slots are always funded in full.\n";
+    return result;
+}
+SetupChoices SetupCliDefaults(const UniValue& snapshot)
+{
+    CheckSetupContext(snapshot, snapshot);
+    const auto& provider = snapshot.find_value("provider");
+    const bool existing = provider.find_value("settings_present").isTrue();
+    SetupChoices result;
+    result.enabled = existing ? provider.find_value("enabled").get_bool() : true;
+    result.operation_mode = existing ? provider.find_value("operation_mode").get_str() : "automatic";
+    result.autostart = existing ? provider.find_value("autostart").get_bool() : true;
+    if (provider.find_value("display_name").isStr()) result.display_name = provider.find_value("display_name").get_str();
+    const auto retain = [](UniValue& proposed, const UniValue& saved) {
+        if (!saved.isObject()) return;
+        for (const auto& key : proposed.getKeys()) {
+            if (saved.find_value(key).isNull()) throw std::runtime_error("PAYMASTER_SETUP_STATUS_INCOMPLETE");
+            proposed.pushKV(key, saved.find_value(key));
+        }
+    };
+    result.policy = SetupDefaultPolicy();
+    retain(result.policy, provider.find_value("policy"));
+    bool paid{false}, sponsored{false};
+    for (const auto& model : result.policy.find_value("funding_models").getValues()) {
+        paid |= model.get_str() == "user_paid";
+        sponsored |= model.get_str() == "sponsored";
+    }
+    result.safety = SetupDefaultSafety(result.policy.find_value("maximum_network_fee_dgb_satoshis").getInt<int64_t>(), paid, sponsored, result.policy.find_value("sponsorship_scope").get_str() == "restricted");
+    retain(result.safety, snapshot.find_value("safety").find_value("policy"));
+    result.liquidity = SetupDefaultLiquidity(paid);
+    const auto& liquidity = provider.find_value("liquidity");
+    if (liquidity.find_value("policy_configured").isTrue()) {
+        retain(result.liquidity, liquidity.find_value("policy"));
+    } else if (!existing) {
+        // Recommendations are only proposals until the complete review is
+        // approved. Do not silently enable refill on an existing provider.
+        result.liquidity.pushKV("automatic_replenishment", true);
+        result.liquidity.pushKV("paid_maintenance_approved", true);
+    }
+    const auto& preparation = provider.find_value("preparation");
+    result.pool.pushKV("maximum_fee_satoshis", existing || (preparation.isArray() && !preparation.empty()) ? SetupFundingFee(snapshot) : 50000000);
+    for (const auto& names : {std::pair{"admission_dgb_slots", "target_admission_dgb"}, {"operational_dgb_slots", "target_operational_dgb"}, {"admission_carrier_slots", "target_admission_carriers"}, {"operational_carrier_slots", "target_operational_carriers"}})
+        result.pool.pushKV(names.first, result.liquidity.find_value(names.second));
+    return result;
+}
+
+const std::vector<SetupField>& SetupFields()
+{
+    static const std::vector<SetupField> fields{
+        {"fee_rate_bps", "Customer service fee", "Your DD income as a share of the payment. 0.50 means 0.50%, rounded up to whole DD cents per payment. Choose in steps of 0.10%. It does not guarantee that DD income covers DGB costs.", "%", 2, 0, MAX_RATE_BPS, 10},
+        {"maximum_user_paid_service_fee_cents", "Maximum user-paid service fee", "Maximum DD service fee charged on one user-paid transfer. Enter 0 for no fee cap.", "DD", 2, 0, MAX_DD_OUTPUT_CENTS},
+        {"min_amount_cents", "Smallest accepted payment", "Payments below this DD amount are declined. The protocol minimum is 1.00 DD.", "DD", 2, 100, MAX_DD_OUTPUT_CENTS},
+        {"max_amount_cents", "Largest accepted payment", "Payments above this DD amount are declined. Must be at least the smallest payment.", "DD", 2, 100, MAX_DD_OUTPUT_CENTS},
+        {"quote_ttl", "Offer lifetime", "Time for a customer to review and accept an offer. 60 seconds gives the maximum supported review time.", "seconds", 0, 1, 60},
+        {"maximum_network_fee_dgb_satoshis", "Advertised network-fee ceiling", "Upper DGB fee advertised for one customer payment. This is a ceiling, not a fixed charge. Actual spending must also fit the limits below.", "DGB", 8, 1, MAX_MONEY},
+        {"maximum_network_fee_per_transaction_satoshis", "Maximum fee per payment", "For an offered model, cover the executable transaction fee within the advertised ceiling. A limit above the ceiling is invalid. Zero disables an unused model.", "DGB", 8, 0, MAX_MONEY},
+        {"maximum_reserved_network_fee_satoshis", "Maximum reserved payment budget", "Budget held for accepted offers at the same time; it is not a confirmed expense. Must cover at least one payment fee ceiling.", "DGB", 8, 0, MAX_MONEY},
+        {"maximum_network_fee_per_hour_satoshis", "Payment fees per rolling hour", "Total DGB fee allowance in any rolling 60 minutes. At the limit, new payments wait or are declined; the limit never increases itself.", "DGB", 8, 0, MAX_MONEY},
+        {"maximum_network_fee_per_day_satoshis", "Payment fees per rolling day", "Total DGB fee allowance in any rolling 24 hours, not a midnight reset. Must be at least the hourly limit.", "DGB", 8, 0, MAX_MONEY},
+        {"maximum_completed_per_hour", "Successful payments per rolling hour", "Additional count limit, independent of fee spending. Must be positive for an enabled payment model.", "payments", 0, 0, UINT32_MAX},
+        {"maximum_completed_per_day", "Successful payments per rolling day", "Additional rolling 24-hour count limit. Must be at least the hourly count.", "payments", 0, 0, UINT32_MAX},
+        {"maximum_active_quotes_total", "Simultaneous customer offers", "Limits accepted offers that can hold payment capacity. Keep the default unless you need more concurrent customers.", "offers", 0, 1, 8192},
+        {"maximum_active_quotes_per_netgroup", "Offers per customer network group", "Limits one network group's share of offers. Must not exceed the total offer limit.", "offers", 0, 1, 8192},
+        {"maximum_active_quotes_per_recipient", "Offers per recipient", "Limits simultaneous offers paying the same recipient. Must not exceed the total offer limit.", "offers", 0, 1, 8192},
+        {"maximum_quote_requests_per_netgroup_per_minute", "Offer requests per network group per minute", "Rate limit against repeated requests. Raising it can increase provider workload.", "requests", 0, 1, 8192},
+        {"target_admission_dgb", "DGB capacity-check reserves", "Separate outputs used to prove capacity before accepting payments. Keep 3 for a small provider; these funds remain wallet-owned.", "reserves", 0, REQUIRED_ADMISSION_SLOTS, MAX_PROVIDER_POOL_TARGET_SLOTS},
+        {"target_operational_dgb", "DGB payment reserves", "Prepared DGB outputs for actual payments. Start with 1; more can support additional concurrent payments but tie up more capital.", "reserves", 0, 1, MAX_PROVIDER_POOL_TARGET_SLOTS},
+        {"target_admission_carriers", "DD capacity-check reserves", "Needed for customer-paid service fees. Use at least 3 with customer-paid offers; sponsored-only providers can use 0.", "reserves", 0, 0, MAX_PROVIDER_POOL_TARGET_SLOTS},
+        {"target_operational_carriers", "DD payment reserves", "DD reserves to receive service fees. With customer-paid offers, match the DGB payment count for complete payment capacity. Sponsored-only providers can use 0.", "reserves", 0, 0, MAX_PROVIDER_POOL_TARGET_SLOTS},
+        {"maximum_maintenance_fee_per_transaction_satoshis", "Maximum fee per refill transaction", "DGB ceiling for rebuilding reserves when confirmed change cannot be reused. This is separate from customer-payment fees.", "DGB", 8, 0, MAX_MONEY},
+        {"maximum_maintenance_fee_per_hour_satoshis", "Refill fees per rolling hour", "Maximum DGB for automatic reserve maintenance over 60 minutes. Must cover the per-transaction ceiling when paid refill is enabled.", "DGB", 8, 0, MAX_MONEY},
+        {"maximum_maintenance_fee_per_day_satoshis", "Refill fees per rolling day", "Maximum DGB for automatic maintenance over 24 hours. This allowance is additional to the customer-payment budget.", "DGB", 8, 0, MAX_MONEY},
+        {"maximum_fee_satoshis", "Maximum fee per setup transaction", "One-time ceiling for creating initial or missing reserves. 0.50 DGB is the new-provider proposal, not a fee estimate. Core stops if it is insufficient; an increase needs your review.", "DGB", 8, 1, MAX_MONEY / 2},
+        {"unlock_seconds", "Wallet unlock duration", "Timed access stops new signing when it expires. Continuous access is recommended for uninterrupted operation until manual lock or node restart.", "seconds", 0, 60, 86400},
+    };
+    return fields;
+}
+
+std::string SetupPrompt(std::istream& input, std::ostream& output, const std::string& label, const std::string& current)
+{
+    output << label << (current.empty() ? "" : " [" + current + "]") << ": " << std::flush;
+    std::string line;
+    if (!std::getline(input, line)) throw std::runtime_error("Setup closed. Earlier approved steps remain saved; no pending question was approved.");
+    line = TrimString(line);
+    return line.empty() ? current : line;
+}
+std::string SetupSelect(std::istream& input, std::ostream& output, const std::string& label, const std::vector<SetupMenuItem>& items, const std::string& current)
+{
+    if (items.empty() || (!current.empty() && std::none_of(items.begin(), items.end(), [&](const auto& item) { return item.value == current; }))) throw std::runtime_error("Invalid setup menu default");
+    for (;;) {
+        output << '\n' << label << '\n';
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& item = items[i];
+            output << "  " << i + 1 << ") " << item.title << (item.value == current ? " [selected]" : "") << "\n     " << item.explanation << '\n';
+        }
+        const auto answer = ToLower(SetupPrompt(input, output, current.empty()
+            ? "Choose a number or name; an explicit choice is required (? repeats help)"
+            : "Choose a number or name; Enter keeps the selection (? repeats help)", current));
+        for (size_t i = 0; i < items.size(); ++i)
+            if (answer == items[i].value || answer == std::to_string(i + 1)) return items[i].value;
+        if (answer != "?") output << "Please choose one of the listed options. Your earlier choices are retained.\n";
+    }
+}
+bool SetupConfirm(std::istream& input, std::ostream& output, const std::string& label)
+{
+    for (;;) {
+        const auto answer = ToLower(SetupPrompt(input, output, label + " (type yes to approve; Enter declines)", "no"));
+        if (answer == "yes") return true;
+        if (answer == "no") return false;
+        output << "Type yes to approve or no to decline. Nothing has been approved by this answer.\n";
+    }
+}
+int64_t SetupReadNumber(std::istream& input, std::ostream& output, const SetupField& field, int64_t current)
+{
+    for (;;) {
+        output << field.explanation << '\n';
+        auto answer = SetupPrompt(input, output, field.title + " (" + field.unit + ")", SetupFormatNumber(current, field.decimals));
+        if (answer == "?") continue;
+        // Accept either decimal separator, but never guess thousands grouping.
+        if (answer.find('.') == std::string::npos && std::count(answer.begin(), answer.end(), ',') == 1) std::replace(answer.begin(), answer.end(), ',', '.');
+        // Parse the full int64 range exactly. ParseFixedPoint is limited to
+        // 10^18-1 subunits, below DigiByte's MAX_MONEY of 2.1 * 10^18.
+        const auto point = answer.find('.');
+        const auto whole = answer.substr(0, point);
+        auto fraction = point == std::string::npos ? std::string{} : answer.substr(point + 1);
+        while (!fraction.empty() && fraction.back() == '0') fraction.pop_back();
+        const bool plain = !whole.empty() && whole.find_first_not_of("0123456789") == std::string::npos &&
+            fraction.find_first_not_of("0123456789") == std::string::npos && fraction.size() <= size_t(field.decimals);
+        uint64_t parsed{0};
+        if (plain) {
+            fraction.append(size_t(field.decimals) - fraction.size(), '0');
+            if (ParseUInt64(whole + fraction, &parsed) && parsed <= uint64_t(field.maximum) && parsed >= uint64_t(field.minimum) && parsed % field.increment == 0)
+                return int64_t(parsed);
+        }
+        output << "Enter " << SetupFormatNumber(field.minimum, field.decimals) << " to " << SetupFormatNumber(field.maximum, field.decimals)
+               << ' ' << field.unit << " in steps of " << SetupFormatNumber(field.increment, field.decimals) << ". Use no thousands separators. Please try again.\n";
+    }
+}
+
 SetupWalletOpenResult OpenSetupWallet(std::istream& input, std::ostream& output,
     const std::string& wallet, const CliRpc& rpc)
 {
