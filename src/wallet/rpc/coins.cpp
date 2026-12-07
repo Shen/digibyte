@@ -4,6 +4,7 @@
 #include <core_io.h>
 #include <hash.h>
 #include <key_io.h>
+#include <paymaster/provider.h>
 #include <rpc/util.h>
 #include <script/script.h>
 #include <util/moneystr.h>
@@ -14,8 +15,11 @@
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 #include <wallet/digidollarwallet.h>
+#include <wallet/walletdb.h>
 
 #include <univalue.h>
+
+#include <algorithm>
 
 
 namespace wallet {
@@ -407,7 +411,8 @@ RPCHelpMan listlockunspent()
 {
     return RPCHelpMan{"listlockunspent",
                 "\nReturns list of temporarily unspendable outputs.\n"
-                "See the lockunspent call to lock and unlock transactions for spending.\n",
+                "Includes provider pool inputs reserved or committed to a Paymaster operation.\n"
+                "Use lockunspent to change manual locks.\n",
                 {},
                 RPCResult{
                     RPCResult::Type::ARR, "", "",
@@ -440,6 +445,24 @@ RPCHelpMan listlockunspent()
 
     std::vector<COutPoint> vOutpts;
     pwallet->ListLockedCoins(vOutpts);
+
+    using DigiDollar::Paymaster::PoolEntryState;
+    std::vector<DigiDollar::Paymaster::ProviderPoolEntry> pool;
+    const auto pool_status = WalletBatch{pwallet->GetDatabase()}.ReadPaymasterProviderPoolWithStatus(pool);
+    if (pool_status == DatabaseReadStatus::FOUND) {
+        // Provider reservations live in the pool records rather than the wallet lock sets.
+        for (const auto& entry : pool) {
+            if (entry.state != PoolEntryState::RESERVED && entry.state != PoolEntryState::COMMITTED) continue;
+            const auto* tx = pwallet->GetWalletTx(entry.outpoint.hash);
+            if (tx && entry.outpoint.n < tx->tx->vout.size() && !pwallet->IsSpent(entry.outpoint)) {
+                vOutpts.push_back(entry.outpoint);
+            }
+        }
+        std::sort(vOutpts.begin(), vOutpts.end());
+        vOutpts.erase(std::unique(vOutpts.begin(), vOutpts.end()), vOutpts.end());
+    } else if (pool_status != DatabaseReadStatus::NOT_FOUND) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Paymaster provider pool locks unavailable");
+    }
 
     UniValue ret(UniValue::VARR);
 

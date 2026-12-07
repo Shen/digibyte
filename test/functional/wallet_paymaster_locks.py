@@ -27,6 +27,13 @@ class PaymasterLocksTest(DigiByteTestFramework):
         harness.fund_and_configure(carrier_cents=1000, operation_mode="manual")
         harness.fund_client_dd(500)
         provider = harness.provider
+
+        def start_provider_for_quote():
+            provider.startpaymaster()
+            self.wait_until(lambda: any(
+                offer["provider_id"] == harness.identity["provider_id"]
+                for offer in harness.client.getpaymasteroffers(100)))
+
         pool = provider.getpaymasterpoolinfo()["pool"]
         slots = [dict(txid=entry["txid"], vout=entry["vout"])
                  for entry in pool if entry["purpose"] == "operational"]
@@ -56,7 +63,7 @@ class PaymasterLocksTest(DigiByteTestFramework):
         assert carrier not in provider.listlockunspent()
         assert_equal(provider.getpaymasterpoolinfo()["complete_operational_slots"], 1)
 
-        provider.startpaymaster()
+        start_provider_for_quote()
         request_id = "550e8400-e29b-41d4-a716-446655447099"
         options, _, send = harness.wait_for_quote(request_id, provider.getdigidollaraddress(), 100)
         authorized = harness.authorize_quote(options, send)
@@ -89,7 +96,7 @@ class PaymasterLocksTest(DigiByteTestFramework):
         targets.update(execute=True, plan_id=preview["plan_id"])
         prepared = provider.preparepaymasterpool(targets)
         confirm_pool_preparation(self, self.nodes[0], provider, targets, prepared)
-        provider.startpaymaster()
+        start_provider_for_quote()
         request_id = "550e8400-e29b-41d4-a716-446655447098"
         options, _, send = harness.wait_for_quote(request_id, provider.getdigidollaraddress(), 100)
         authorized = harness.authorize_quote(options, send)
@@ -103,7 +110,7 @@ class PaymasterLocksTest(DigiByteTestFramework):
                                 provider.submitpaymasterdigidollar, authorized["psbt"])
         self.nodes[0].unloadwallet(harness.provider_wallet_name)
         self.nodes[0].loadwallet(harness.provider_wallet_name)
-        assert carrier in provider.listlockunspent()
+        assert_equal(provider.listlockunspent().count(carrier), 1)
         # The reloaded provider is stopped: the direct RPC must not create a
         # new provider signature until an explicit start.
         assert_raises_rpc_error(-4, "PAYMASTER_PROVIDER_NOT_RUNNING",
@@ -118,10 +125,14 @@ class PaymasterLocksTest(DigiByteTestFramework):
         # Removing the explicit manual veto never releases Paymaster's own
         # reservation. The exact authorized transaction can then continue.
         assert provider.lockunspent(True, [carrier])
-        assert carrier in provider.listlockunspent()
         reserved = [entry for entry in provider.getpaymasterpoolinfo()["pool"]
                     if dict(txid=entry["txid"], vout=entry["vout"]) == carrier]
+        assert_equal(len(reserved), 1)
         assert_equal(reserved[0]["state"], "reserved")
+        assert not any(
+            entry["spendable"] and dict(txid=entry["txid"], vout=entry["vout"]) == carrier
+            for entry in provider.listdigidollarunspent())
+        assert carrier in provider.listlockunspent(), "Reserved carrier disappeared from the lock list"
 
 
 if __name__ == "__main__":

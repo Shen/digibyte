@@ -511,6 +511,9 @@ An explicit manual lock set during the reservation survives cleanup, including
 wallet reload when persistent. `lockunspent` changes only manual ownership:
 it can add a veto over an existing DD/Paymaster lock, and explicit DD-token
 manual unlock removes neither DD protection nor a Paymaster reservation.
+`listlockunspent` also reports unspent provider inputs in reserved or committed
+pool entries. Idle provider liquidity remains visible in the pool RPC. An
+unreadable pool causes a lock-list error rather than a partial result.
 `CheckPaymasterNewSignatureInputs` uses validated `InputRole`: `USER_DD` and
 `PROVIDER_CARRIER` veto manual locks while allowing internal DD protection;
 `USER_DGB` and `PROVIDER_DGB` veto both manual and internal DD locks. Provider
