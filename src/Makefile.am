@@ -177,6 +177,7 @@ DIGIBYTE_CORE_H = \
   paymaster/transport.h \
   paymaster/psbt.h \
   paymaster/recovery.h \
+  paymaster/processing.h \
   paymaster/provider.h \
   paymaster/finance.h \
   paymaster/error.h \

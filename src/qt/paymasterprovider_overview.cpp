@@ -1,5 +1,6 @@
 // Copyright (c) 2026 The DigiByte Core developers
 // Distributed under the MIT software license, see COPYING.
+#include <paymaster/processing.h>
 #include <qt/paymasterprovider_internal.h>
 
 #include <netbase.h>
@@ -2973,16 +2974,10 @@ void ProviderOverview::showReservations(const UniValue& result)
 }
 
 namespace {
-enum class ActivityDisposition {
-    UNKNOWN,
-    NO_MESSAGE,
-    PROCESSED,
-    DEFERRED,
-    LOCAL_REJECTION,
-};
+using DigiDollar::Paymaster::ProviderProcessingDisposition;
 
 struct ActivityResultView {
-    ActivityDisposition disposition{ActivityDisposition::UNKNOWN};
+    std::optional<ProviderProcessingDisposition> disposition;
     std::optional<bool> queued;
     QString message_type;
     QString result_status;
@@ -3025,24 +3020,14 @@ ActivityResultView DecodeActivityResult(const UniValue& result)
         !read_text("txid", view.txid)) {
         return {};
     }
-    const bool locally_rejected = rejected.value_or(false);
-    const bool waiting = deferred.value_or(false);
-    // Only positive, reported facts conflict. Absent optional flags and an
-    // unreported delivery state must not become known false values.
-    if ((locally_rejected && waiting) ||
-        (!*processed && (locally_rejected || waiting || view.queued.value_or(false))) ||
-        (view.queued.value_or(false) && (locally_rejected || waiting))) {
-        return {};
+    const auto& reported = result.find_value("disposition");
+    std::optional<std::string_view> name;
+    if (result.exists("disposition")) {
+        if (!reported.isStr()) return {};
+        name = reported.get_str();
     }
-    if (!*processed) {
-        view.disposition = ActivityDisposition::NO_MESSAGE;
-    } else if (waiting) {
-        view.disposition = ActivityDisposition::DEFERRED;
-    } else if (locally_rejected) {
-        view.disposition = ActivityDisposition::LOCAL_REJECTION;
-    } else {
-        view.disposition = ActivityDisposition::PROCESSED;
-    }
+    view.disposition = DigiDollar::Paymaster::ReadProviderProcessingDisposition(
+        name, *processed, rejected.value_or(false), deferred.value_or(false), view.queued.value_or(false));
     return view;
 }
 } // namespace
@@ -3050,10 +3035,10 @@ ActivityResultView DecodeActivityResult(const UniValue& result)
 QString ProviderOverview::formatActivityResult(const UniValue& result, bool submitted_payment) const
 {
     const ActivityResultView view = DecodeActivityResult(result);
-    if (view.disposition == ActivityDisposition::UNKNOWN) {
+    if (!view.disposition) {
         return tr("Core returned an unexpected processing result. See the technical result.");
     }
-    if (view.disposition == ActivityDisposition::NO_MESSAGE) {
+    if (view.disposition == ProviderProcessingDisposition::NO_MESSAGE) {
         return submitted_payment
             ? tr("No submitted payment was processed by this operation.")
             : tr("No capacity, quote, or recovery request was processed by this operation.");
@@ -3076,12 +3061,12 @@ QString ProviderOverview::formatActivityResult(const UniValue& result, bool subm
     }
 
     QStringList lines;
-    if (view.disposition == ActivityDisposition::DEFERRED) {
+    if (view.disposition == ProviderProcessingDisposition::DEFERRED) {
         lines.push_back(tr("The %1 was deferred. It remains waiting within its original expiry.").arg(type_description));
         if (!view.deferral_reason.isEmpty()) {
             lines.push_back(tr("Deferral reason: %1").arg(view.deferral_reason));
         }
-    } else if (view.disposition == ActivityDisposition::LOCAL_REJECTION) {
+    } else if (view.disposition == ProviderProcessingDisposition::REJECTED) {
         lines.push_back(tr("The %1 was discarded locally.").arg(type_description));
         if (!view.rejection_reason.isEmpty()) {
             lines.push_back(tr("Rejection reason: %1").arg(view.rejection_reason));
@@ -3108,7 +3093,7 @@ QString ProviderOverview::formatActivityResult(const UniValue& result, bool subm
     if (!view.txid.isEmpty()) {
         lines.push_back(tr("Transaction: %1").arg(view.txid));
     }
-    if (!submitted_payment && view.disposition == ActivityDisposition::PROCESSED &&
+    if (!submitted_payment && view.disposition == ProviderProcessingDisposition::PROCESSED &&
         view.message_type == QLatin1String("quote")) {
         lines.push_back(tr(
             "If more clients are waiting, process another request. A quote may now hold a reservation."));

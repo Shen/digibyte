@@ -2213,7 +2213,9 @@ void PaymasterWidgetTests::paymasterManualActivityUsesExpectedRpcAndReadableStat
     const auto add_native = [&](const char* name, const ProviderProcessingResult& result,
                                 bool submitted_payment, const QString& summary,
                                 QStringList details = {}, QStringList absent = {}) {
-        cases.push_back({name, ToJSON(result), submitted_payment, summary,
+        auto encoded = ToJSON(result);
+        QVERIFY2(encoded.find_value("disposition").isStr(), name);
+        cases.push_back({name, std::move(encoded), submitted_payment, summary,
                          std::move(details), std::move(absent)});
     };
     const QString queued = QString::fromLatin1("The signed provider response was queued for delivery to the client.");
@@ -2256,6 +2258,12 @@ void PaymasterWidgetTests::paymasterManualActivityUsesExpectedRpcAndReadableStat
         result.queued = false;
         add_native("quote_not_queued", result, false, QString::fromLatin1("Processed one quote request."),
             {not_queued, reservation_hint}, {queued, delivery_unknown});
+        UniValue legacy{UniValue::VOBJ};
+        legacy.pushKV("processed", true);
+        legacy.pushKV("queued", false);
+        legacy.pushKV("message_type", "quote");
+        cases.push_back({"legacy_processed", legacy, false, QString::fromLatin1("Processed one quote request."),
+            {not_queued, reservation_hint}, {queued, delivery_unknown}});
         UniValue known_false = ToJSON(result);
         known_false.pushKV("rejected", false);
         known_false.pushKV("deferred", false);
@@ -2338,6 +2346,9 @@ void PaymasterWidgetTests::paymasterManualActivityUsesExpectedRpcAndReadableStat
 
     const std::pair<const char*, const char*> malformed[] = {
         {"non_object", "[]"},
+        {"unknown_disposition", R"({"disposition":"future","processed":true})"},
+        {"wrong_disposition_type", R"({"disposition":false,"processed":true})"},
+        {"contradictory_disposition", R"({"disposition":"processed","processed":true,"rejected":true})"},
         {"processed_null", R"({"processed":null,"queued":false})"},
         {"processed_string", R"({"processed":"false","queued":false})"},
         {"processed_number", R"({"processed":0,"queued":false})"},

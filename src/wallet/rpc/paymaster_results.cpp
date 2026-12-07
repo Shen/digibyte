@@ -862,6 +862,7 @@ UniValue ToJSON(const ProviderProcessingResult& value)
     payment.attempt_state = value.attempt_state;
     payment.result_status = value.result_status;
     UniValue result = ToJSON(payment);
+    result.pushKV("disposition", std::string{DescribeProviderProcessing(value.disposition).name});
     if (value.IsRejected()) result.pushKV("rejected", true);
     if (value.IsDeferred()) result.pushKV("deferred", true);
     if (value.message_type) result.pushKV("message_type", *value.message_type);

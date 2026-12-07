@@ -980,9 +980,9 @@ dialogs. Wallet switching and unlock lifetimes remain enforced by that bridge.
 
 Provider processing has one native disposition: no message, processed, rejected
 or deferred. Delivery remains an optional separate observation. The RPC adapter
-maps the disposition to the existing `processed`, `rejected` and `deferred`
-fields. Native `HasMessage()` includes rejected and deferred messages; only the
-explicit disposition describes their processing outcome. These observations
+reports `disposition` and its compatible `processed`, `rejected` and `deferred`
+fields. The provider view uses the same mapping for legacy replies and rejects
+contradictory fields. Native `HasMessage()` includes rejected and deferred messages. These observations
 never acknowledge payment. A signed negative payment result is distinct from
 local message rejection.
 

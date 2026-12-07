@@ -4,6 +4,7 @@
 #define DIGIBYTE_WALLET_PAYMASTERRESULTS_H
 
 #include <paymaster/manager.h>
+#include <paymaster/processing.h>
 #include <paymaster/transport.h>
 #include <wallet/paymasterprovider.h>
 #include <wallet/paymasterstore.h>
@@ -139,21 +140,16 @@ struct PaymentResult {
     std::optional<std::vector<unsigned char>> final_transaction;
 };
 
-enum class ProviderProcessingDisposition {
-    NO_MESSAGE,
-    PROCESSED,
-    REJECTED,
-    DEFERRED,
-};
+using DigiDollar::Paymaster::ProviderProcessingDisposition;
 
 /** One processing outcome; delivery and signed payment status are separate observations. */
 struct ProviderProcessingResult {
     ProviderProcessingDisposition disposition{ProviderProcessingDisposition::NO_MESSAGE};
     /** A message was observed, including REJECTED/DEFERRED; consult disposition
      * for processing outcome. This never acknowledges a payment or delivery. */
-    bool HasMessage() const { return disposition != ProviderProcessingDisposition::NO_MESSAGE; }
-    bool IsRejected() const { return disposition == ProviderProcessingDisposition::REJECTED; }
-    bool IsDeferred() const { return disposition == ProviderProcessingDisposition::DEFERRED; }
+    bool HasMessage() const { return DescribeProviderProcessing(disposition).processed; }
+    bool IsRejected() const { return DescribeProviderProcessing(disposition).rejected; }
+    bool IsDeferred() const { return DescribeProviderProcessing(disposition).deferred; }
     std::optional<bool> queued;
     std::optional<bool> broadcast;
     std::optional<std::string> broadcast_error;

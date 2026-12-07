@@ -113,8 +113,9 @@ RPCHelpMan processpaymastersubmits()
             HELP_REQUIRING_PASSPHRASE,
         {},
         RPCResult{RPCResult::Type::OBJ, "", "Provider submit processing result", {
+                                                                                     {RPCResult::Type::STR, "disposition", "Core processing outcome: no_message, processed, rejected or deferred"},
                                                                                      {RPCResult::Type::BOOL, "processed", "Whether a submit was available"},
-                                                                                     {RPCResult::Type::BOOL, "queued", "Whether PMRESULT was queued"},
+                                                                                     {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether PMRESULT was queued"},
                                                                                      {RPCResult::Type::BOOL, "rejected", /*optional=*/true, "Whether only this permanently invalid peer submission was discarded"},
                                                                                      {RPCResult::Type::STR, "rejection_reason", /*optional=*/true, "Reason for discarding only this submission"},
                                                                                      {RPCResult::Type::STR, "message_type", /*optional=*/true, "submit or recovery_submit"},
@@ -199,8 +200,9 @@ RPCHelpMan processpaymasterrequests()
         "an unlocked wallet; exact durable retries do not.\n",
         {},
         RPCResult{RPCResult::Type::OBJ, "", "Provider quote processing result", {
+                                                                                    {RPCResult::Type::STR, "disposition", "Core processing outcome: no_message, processed, rejected or deferred"},
                                                                                     {RPCResult::Type::BOOL, "processed", "Whether a request was available"},
-                                                                                    {RPCResult::Type::BOOL, "queued", "Whether the signed response was queued"},
+                                                                                    {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether the signed response was queued"},
                                                                                     {RPCResult::Type::BOOL, "deferred", /*optional=*/true, "Whether this request is waiting within its original expiry for admission limits to recover"},
                                                                                     {RPCResult::Type::STR, "deferral_reason", /*optional=*/true, "Request admission limit; other eligible requests and submissions may continue"},
                                                                                     {RPCResult::Type::BOOL, "rejected", /*optional=*/true, "Whether only this permanently invalid inbound request was discarded locally"},
