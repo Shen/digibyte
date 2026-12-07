@@ -93,6 +93,7 @@ ClientResultReceipt ReceiveAlternativePaymasterResult(WalletContext& context, CW
     if (RetainAuthenticatedClientResult(*context.paymaster, messages.front(), session,
             recovery, now, error) == ClientResultRetention::FAILED)
         throw ApplicationError(ErrorKind::WALLET, error);
+    const ClientResultReceiver receiver{*context.paymaster, messages.front()};
     auto* node = wallet.chain().context();
     if (!node || !node->chainman) throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_NODE_CONTEXT_UNAVAILABLE");
     const AlternativeRecoveryResultMessage* message{nullptr};
@@ -112,23 +113,14 @@ ClientResultReceipt ReceiveAlternativePaymasterResult(WalletContext& context, CW
         if (!message || !ValidateAlternativeRecoveryResult(*message, recovery.recovery_response, recovery.recovery_provider_identity_key, Params().GenesisBlock().GetHash(), 1, now, error) ||
             !message->result.final_transaction ||
             !message->result.raw_transaction_hash) {
-            const std::string rejection{error.empty() ? "PAYMASTER_INVALID_RECOVERY_RESULT" : error};
-            if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
-            }
-            throw ApplicationError(
-                ErrorKind::INVALID_INPUT,
-                rejection);
+            receiver.Reject(error.empty() ? "PAYMASTER_INVALID_RECOVERY_RESULT" : error);
         }
         observed_final = MakeTransactionRef(
             *message->result.final_transaction);
-        PaymasterFinalizationFailure preflight_failure{PaymasterFinalizationFailure::LOCAL_UNAVAILABLE};
-        if (!PreflightFinalPaymasterTransaction(
-                wallet, observed_final, observed_presence, error,
-                ExactFinalTxIndexMode::WAIT_FOR_SYNC, &observed_proof, &preflight_failure)) {
-            throw ApplicationError(IsLocalPaymasterFinalizationFailure(preflight_failure)
-                ? ErrorKind::WALLET : ErrorKind::REJECTED, error);
-        }
+        // A definitive refusal leaves the signed recovery as it is: the
+        // original may have won its inputs, which completion settles from
+        // chain evidence. Only the message that can never pass is consumed.
+        receiver.PreflightFinal(wallet, observed_final, observed_presence, &observed_proof, {});
     }
     const auto* final_proof = observed_proof ? &*observed_proof : nullptr;
     PartiallySignedTransaction user_psbt;
@@ -181,9 +173,7 @@ ClientResultReceipt ReceiveAlternativePaymasterResult(WalletContext& context, CW
                 recovery, final_recovery, error)) {
             throw ApplicationError(ErrorKind::WALLET, error);
         }
-        if (!context.paymaster->AcknowledgeDirectMessagesIfPresent({messages.front().message_id})) {
-            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DIRECT_INBOX_ACK_CONFLICT");
-        }
+        receiver.Retire();
 
         return {ClientReceiptDisposition::ACCEPTED, final_ref->GetHash(), {}};
     }

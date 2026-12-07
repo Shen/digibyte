@@ -2662,6 +2662,11 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
             *context.paymaster, messages.front(), session, attempt, operation_now, error) == ClientResultRetention::FAILED) {
         throw ApplicationError(ErrorKind::WALLET, error);
     }
+    std::optional<ClientResultReceiver> receiver;
+    if (!messages.empty()) receiver.emplace(*context.paymaster, messages.front());
+    const ClientResultReceiver::DurableMarker mark_recoverable{[&](std::string& marker_error) {
+        return MarkFinalValidationFailureRecoverable(store, session, attempt, GetTime(), marker_error);
+    }};
     if (!DrainClientAttemptEquivocations(
             *context.paymaster, store, session, attempt, error,
             EquivocationBlockPolicy::OBSERVE_ONLY)) {
@@ -2688,10 +2693,7 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
     const bool observed_payment = ReconcileConfirmedClientPayment(*wallet, session, attempt);
     // Exact local confirmation has durably completed this payment. Retire its
     // leased response without treating the peer's claim as authority.
-    if (observed_payment && !messages.empty() &&
-        !context.paymaster->AcknowledgeDirectMessagesIfPresent({messages.front().message_id})) {
-        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DIRECT_INBOX_ACK_CONFLICT");
-    }
+    if (observed_payment && receiver) receiver->Retire();
     const PaymasterResultMessage* message{nullptr};
     if (!observed_payment && !messages.empty()) {
         message = std::get_if<PaymasterResultMessage>(&messages.front().payload);
@@ -2700,11 +2702,7 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
         if (!ValidatePaymasterResult(message->result, Params().GenesisBlock().GetHash(),
                                      attempt.provider_id, attempt.commit_key,
                                      attempt.provider_identity_key, 1, error)) {
-            const std::string rejection{error};
-            if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
-            }
-            throw ApplicationError(ErrorKind::INVALID_INPUT, rejection);
+            receiver->Reject(error);
         }
     }
     uint64_t minimum_sequence{1};
@@ -2733,11 +2731,7 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
         if (minimum_sequence > 1 && !ValidatePaymasterResult(message->result, Params().GenesisBlock().GetHash(),
                                      attempt.provider_id, attempt.commit_key,
                                      attempt.provider_identity_key, minimum_sequence, error)) {
-            const std::string rejection{error};
-            if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
-            }
-            throw ApplicationError(ErrorKind::INVALID_INPUT, rejection);
+            receiver->Reject(error);
         }
         if (message->result.final_transaction) {
             CollaborativePSBTTemplate trusted;
@@ -2747,43 +2741,11 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
             if (!ValidateFinalCollaborativeTransaction(
                     *message->result.final_transaction, *message->result.txid,
                     *message->result.raw_transaction_hash, trusted, error)) {
-                const std::string validation_error{error};
-                std::string persistence_error;
-                if (!MarkFinalValidationFailureRecoverable(
-                        store, session, attempt, GetTime(), persistence_error)) {
-                    throw ApplicationError(ErrorKind::WALLET, persistence_error);
-                }
-                if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), persistence_error)) {
-                    throw ApplicationError(ErrorKind::WALLET, persistence_error);
-                }
-                throw ApplicationError(ErrorKind::INVALID_INPUT, validation_error);
+                receiver->Reject(error, mark_recoverable);
             }
-            PaymasterFinalizationFailure preflight_failure{PaymasterFinalizationFailure::LOCAL_UNAVAILABLE};
-            if (!PreflightFinalPaymasterTransaction(
-                    *wallet, MakeTransactionRef(*message->result.final_transaction),
-                    final_presence, error, ExactFinalTxIndexMode::WAIT_FOR_SYNC,
-                    nullptr, &preflight_failure)) {
-                const std::string preflight_error{error};
-                const bool transient = IsLocalPaymasterFinalizationFailure(preflight_failure);
-                if (!transient) {
-                    std::string persistence_error;
-                    if (!MarkFinalValidationFailureRecoverable(
-                            store, session, attempt, GetTime(), persistence_error)) {
-                        throw ApplicationError(ErrorKind::WALLET, persistence_error);
-                    }
-                    // The durable recoverable marker now owns this outcome. Like
-                    // a template failure, consume the message: retaining it made
-                    // every later refresh, retry and resume rethrow this error and
-                    // hid the permitted recovery actions. Exact provider replay
-                    // can still return the same final on request.
-                    if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), persistence_error)) {
-                        throw ApplicationError(ErrorKind::WALLET, persistence_error);
-                    }
-                }
-                throw ApplicationError(
-                    transient ? ErrorKind::WALLET : ErrorKind::REJECTED,
-                    preflight_error);
-            }
+            // The durable recoverable marker owns a definitive refusal.
+            receiver->PreflightFinal(*wallet, MakeTransactionRef(*message->result.final_transaction),
+                                     final_presence, nullptr, mark_recoverable);
         }
         if (!DrainClientAttemptEquivocations(
                 *context.paymaster, store, session, attempt, error,
@@ -2793,18 +2755,12 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
         const auto disposition = store.StoreClientResultWithDisposition(message->result, Params().GenesisBlock().GetHash(),
             attempt.attempt_id, GetTime(), error);
         if (disposition == PaymasterStore::ClientResultDisposition::REMOTE_CONFLICT) {
-            const std::string rejection = error;
-            if (!AcknowledgeRejectedDirectMessage(*context.paymaster, messages.front(), error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
-            }
-            throw ApplicationError(ErrorKind::INVALID_INPUT, rejection);
+            receiver->Reject(error);
         }
         if (disposition != PaymasterStore::ClientResultDisposition::STORED) {
             throw ApplicationError(ErrorKind::WALLET, error);
         }
-        if (!context.paymaster->AcknowledgeDirectMessagesIfPresent({messages.front().message_id})) {
-            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DIRECT_INBOX_ACK_CONFLICT");
-        }
+        receiver->Retire();
         accepted_result = message->result;
         const bool final = message->result.final_transaction.has_value();
         if (final) {

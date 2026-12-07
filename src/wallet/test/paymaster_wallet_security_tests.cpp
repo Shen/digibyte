@@ -10613,7 +10613,14 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
                 paymaster_app::ClientSessionLookup{session.request_id}, "refresh", {});
         };
         // While the session stays open the failed result is still reported.
-        BOOST_CHECK_THROW(refresh(), ApplicationError);
+        // The node refuses the recovery final for good, so the shared receive
+        // core consumes it instead of failing every later refresh on it.
+        BOOST_REQUIRE_EQUAL(manager.DirectMessageCount(), 1U);
+        BOOST_CHECK_EXCEPTION(refresh(), ApplicationError, [](const ApplicationError& failure) {
+            BOOST_TEST_MESSAGE("recovery result refusal: " << failure.what());
+            return failure.kind == ErrorKind::REJECTED;
+        });
+        BOOST_CHECK_EQUAL(manager.DirectMessageCount(), 0U);
         for (int depth = 1; depth < DEFAULT_REORG_SAFETY_DEPTH; ++depth)
             setup.CreateAndProcessBlock({}, CScript() << OP_TRUE);
         update_client_tip();

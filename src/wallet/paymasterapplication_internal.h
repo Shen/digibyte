@@ -15,6 +15,7 @@
 #include <streams.h>
 #include <version.h>
 #include <logging.h>
+#include <functional>
 #include <optional>
 #include <string_view>
 class CConnman;
@@ -389,6 +390,36 @@ bool MarkFinalValidationFailureRecoverable(
     const DigiDollar::Paymaster::ProviderAttempt& attempt,
     int64_t now,
     std::string& error);
+/** One receive core for both client result families, payment results and
+ * alternative recovery results. It decides what happens to the first leased
+ * direct message of a family; a message it leaves alone stays queued.
+ * - Reject() runs the family's durable marker, if any, acknowledges the
+ *   refused message and reports the refusal as invalid input.
+ * - PreflightFinal() checks a received final against local node state. A
+ *   local failure keeps the message queued for a retry. A definitive refusal
+ *   runs the marker and consumes the message, so a final that can never pass
+ *   no longer fails every later refresh, retry and resume. Exact provider
+ *   replay can still return the same final on request.
+ * - Retire() acknowledges a message whose outcome is now durable. */
+class ClientResultReceiver
+{
+public:
+    using DurableMarker = std::function<bool(std::string& error)>;
+    ClientResultReceiver(DigiDollar::Paymaster::Manager& manager,
+                         const DigiDollar::Paymaster::DirectMessage& message)
+        : m_manager{manager}, m_message{message} {}
+    [[noreturn]] void Reject(std::string rejection, const DurableMarker& mark = {}) const;
+    void PreflightFinal(CWallet& wallet, const CTransactionRef& final_transaction,
+                        FinalTransactionPresence& presence,
+                        std::optional<DigiDollar::Paymaster::ExactFinalTransactionProof>* final_proof,
+                        const DurableMarker& mark_rejected) const;
+    void Retire() const;
+
+private:
+    void AcknowledgeRefusal(const DurableMarker& mark) const;
+    DigiDollar::Paymaster::Manager& m_manager;
+    const DigiDollar::Paymaster::DirectMessage& m_message;
+};
 std::vector<COutPoint> ProviderInputs(
     const CMutableTransaction& transaction,
     const std::vector<DigiDollar::Paymaster::ReservationRole>& roles);

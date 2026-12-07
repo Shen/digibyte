@@ -484,6 +484,43 @@ bool AcknowledgeRejectedDirectMessage(
     return true;
 }
 
+void ClientResultReceiver::AcknowledgeRefusal(const DurableMarker& mark) const
+{
+    std::string error;
+    if (mark && !mark(error)) throw ApplicationError(ErrorKind::WALLET, error);
+    if (!AcknowledgeRejectedDirectMessage(m_manager, m_message, error)) {
+        throw ApplicationError(ErrorKind::WALLET, error);
+    }
+}
+
+void ClientResultReceiver::Reject(std::string rejection, const DurableMarker& mark) const
+{
+    AcknowledgeRefusal(mark);
+    throw ApplicationError(ErrorKind::INVALID_INPUT, rejection);
+}
+
+void ClientResultReceiver::PreflightFinal(CWallet& wallet, const CTransactionRef& final_transaction,
+    FinalTransactionPresence& presence, std::optional<ExactFinalTransactionProof>* final_proof,
+    const DurableMarker& mark_rejected) const
+{
+    std::string error;
+    PaymasterFinalizationFailure failure{PaymasterFinalizationFailure::LOCAL_UNAVAILABLE};
+    if (PreflightFinalPaymasterTransaction(wallet, final_transaction, presence, error,
+            ExactFinalTxIndexMode::WAIT_FOR_SYNC, final_proof, &failure)) {
+        return;
+    }
+    if (IsLocalPaymasterFinalizationFailure(failure)) throw ApplicationError(ErrorKind::WALLET, error);
+    AcknowledgeRefusal(mark_rejected);
+    throw ApplicationError(ErrorKind::REJECTED, error);
+}
+
+void ClientResultReceiver::Retire() const
+{
+    if (!m_manager.AcknowledgeDirectMessagesIfPresent({m_message.message_id})) {
+        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DIRECT_INBOX_ACK_CONFLICT");
+    }
+}
+
 namespace {
 struct ClientResultBinding {
     std::string request_id;

@@ -319,10 +319,12 @@ Private Direct connections carry the existing destination-redaction policy
 through TCP connection errors as well as SOCKS5 errors. Ordinary connection
 logging retains its destination and unchanged socket behavior.
 
-Normal and alternative-recovery client results use scoped inbox leases. Local
-read, preflight or database failures retain the received artifact; acknowledgement
-follows durable acceptance. Proven invalid remote envelopes are discarded without
-releasing spending authority. A later broadcast failure uses the saved final bytes.
+Normal and alternative-recovery client results use scoped inbox leases and one
+receive core (`ClientResultReceiver`). Local read, preflight or database failures
+retain the received artifact; acknowledgement follows durable acceptance. Proven
+invalid remote envelopes, and finals the node refuses for good, are discarded
+without releasing spending authority. A refused payment final is first marked
+recoverable; a refused recovery final leaves the signed recovery unchanged. A later broadcast failure uses the saved final bytes.
 Unsigned recovery quotes also use scoped leases: local request damage, index,
 template or persistence failures retain the reply; acknowledgement follows its
 durable acceptance. Their ordinary quote/inbox expiry still applies. The extended
