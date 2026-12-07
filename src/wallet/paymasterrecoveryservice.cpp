@@ -1221,7 +1221,7 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
         }
         ClientRecoveryResult result = CaptureClientSession(
             store, session, action);
-        result.psbt = attempt.user_signed_psbt;
+        result.psbt = store.GetExposedClientSignature(session.request_id, attempt);
         if (action == "retry_same") {
             result.queued = queue_state.queued;
             result.connection_pending = queue_state.connection_pending;

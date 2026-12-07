@@ -28,6 +28,8 @@ ProviderProcessingResult ProcessPaymasterRequests(WalletContext& context, CWalle
 PaymentResult ProcessPaymasterResult(WalletContext& context, CWallet& wallet, const std::string& request_id);
 PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& wallet, PartiallySignedTransaction candidate,
                               const std::optional<uint256>& authorization_commitment);
+PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& wallet, PartiallySignedTransaction candidate,
+                              const std::optional<uint256>& authorization_commitment, bool export_signature);
 PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& wallet, const std::vector<unsigned char>& encoded_psbt,
                               const std::optional<uint256>& authorization_commitment);
 } // namespace paymaster_app

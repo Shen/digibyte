@@ -486,14 +486,16 @@ bool LoadClientSessionView(PaymasterStore& store,
     // A restored backup can predate a signature the user gave afterwards, so
     // local records cannot prove that a session still open at the restore
     // stayed unsigned. A session already closed in the backup could not be
-    // signed later. The flag blocks no action: spending the inputs still
-    // defeats any such signature.
+    // signed later. Same-input recovery still defeats any such signature.
     int64_t restored_at{0};
     if (!store.GetClientRestoredAt(restored_at, error)) return false;
-    if (!session.provider_side && restored_at > 0 && session.created_at < restored_at &&
+    if (!session.provider_side && restored_at > 0 && session.created_at <= restored_at &&
         !(IsTerminal(session.state) && session.updated_at < restored_at)) {
         view.authorization_may_exist = true;
     }
+    const bool local_cancelable = !summary_only && view.artifact == "user_psbt" &&
+        session.pending_phase == PendingPhase::CLIENT_SIGNATURE_LOCAL &&
+        store.CanAbandonLocalClientSignature(session.request_id);
     view.allowed_actions.push_back("refresh");
     if (!summary_only && !IsTerminal(session.state) && !view.recovery) {
         if (view.artifact == "none" && early_session) {
@@ -511,13 +513,9 @@ bool LoadClientSessionView(PaymasterStore& store,
              session.state == SessionState::AUTHORIZED)) {
             view.allowed_actions.push_back("fallback");
         }
-        if (view.artifact == "none" &&
-            (session.state == SessionState::CREATED ||
-             session.state == SessionState::INPUTS_RESERVED ||
-             session.state == SessionState::AWAITING_WALLET_UNLOCK ||
-             session.state == SessionState::AWAITING_USER_SIGNATURE ||
-             session.state == SessionState::AUTHORIZED) &&
-            std::all_of(attempts.begin(), attempts.end(), IsUnsignedAttempt)) {
+        if (local_cancelable ||
+            (view.artifact == "none" && early_session &&
+             std::all_of(attempts.begin(), attempts.end(), IsUnsignedAttempt))) {
             view.allowed_actions.push_back("abandon_unsigned");
         }
         if (view.attempt && view.artifact == "user_psbt" &&
@@ -539,7 +537,7 @@ bool LoadClientSessionView(PaymasterStore& store,
         ((view.attempt->state >= AttemptState::USER_SIGNED &&
           view.attempt->state <= AttemptState::MEMPOOL) ||
          view.attempt->state == AttemptState::AMBIGUOUS);
-    if (!summary_only && (resumable_recovery || recoverable_original)) {
+    if (!summary_only && !local_cancelable && (resumable_recovery || recoverable_original)) {
         view.allowed_actions.push_back("cancel_to_self");
     }
 

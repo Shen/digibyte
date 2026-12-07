@@ -45,6 +45,7 @@ enum class PendingPhase : uint8_t {
     PROVIDER_SIGNED_KNOWN,
     PENDING_NETWORK,
     CANCEL_MEMPOOL,
+    CLIENT_SIGNATURE_LOCAL, //!< The wallet has not released the USER signature.
 };
 
 enum class AttemptState : uint8_t {
@@ -138,7 +139,7 @@ struct PaymentSession {
                   Using<EnumByteFormatter<static_cast<uint8_t>(FeeMode::AUTO)>>(obj.fee_mode_requested),
                   Using<EnumByteFormatter<static_cast<uint8_t>(FeeMode::AUTO)>>(obj.fee_mode_used),
                   Using<EnumByteFormatter<static_cast<uint8_t>(SessionState::CONFLICTED)>>(obj.state),
-                  Using<EnumByteFormatter<static_cast<uint8_t>(PendingPhase::CANCEL_MEMPOOL)>>(obj.pending_phase),
+                  Using<EnumByteFormatter<static_cast<uint8_t>(PendingPhase::CLIENT_SIGNATURE_LOCAL)>>(obj.pending_phase),
                   obj.user_inputs, obj.attempt_ids, obj.created_at, obj.updated_at,
                   obj.final_txid, obj.provider_side, obj.recovery_txid,
                   obj.requested_amount,
@@ -604,6 +605,7 @@ enum class StateRule : uint8_t {
     CLIENT_UNSIGNED_CLOSURE,   //!< CanCloseUnsigned(CLIENT, ...); a session closes as FAILED
     PROVIDER_UNSIGNED_CLOSURE, //!< CanCloseUnsigned(PROVIDER, ...); a session closes as FAILED
     RETURN_TO_RESERVATION,     //!< CanReturnUnsignedToReservation; sessions only
+    CLIENT_LOCAL_SIGNATURE_CLOSURE, //!< Store proved the signature remained local.
 };
 /** Whether `rule` allows from -> to. An unchanged known state is always
  * allowed, because it changes nothing. A rule that does not apply to the

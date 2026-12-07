@@ -524,7 +524,8 @@ bool PaymasterStore::TransitionSession(const std::string& request_id, SessionSta
         error = "PAYMASTER_INVALID_SESSION_TRANSITION";
         return false;
     }
-    if ((state == SessionState::PENDING_PROVIDER) != (phase != PendingPhase::NONE)) {
+    if (phase == PendingPhase::CLIENT_SIGNATURE_LOCAL ||
+        (state == SessionState::PENDING_PROVIDER) != (phase != PendingPhase::NONE)) {
         error = "PAYMASTER_INVALID_PENDING_PHASE";
         return false;
     }
@@ -1572,6 +1573,97 @@ bool PaymasterStore::AbandonClientAttemptForFallback(const std::string& request_
     return true;
 }
 
+namespace {
+
+bool ReadBoundClientSignature(WalletBatch& batch, const std::string& request_id,
+                              const ProviderAttempt& attempt, PaymentSession& session)
+{
+    ProviderAttempt current;
+    return !attempt.user_signed_psbt.empty() &&
+           batch.ReadPaymasterSession(request_id, session) &&
+           !session.provider_side && session.session_id == attempt.session_id &&
+           !session.attempt_ids.empty() && session.attempt_ids.back() == attempt.attempt_id &&
+           batch.ReadPaymasterAttempt(attempt.attempt_id, current) &&
+           current.session_id == session.session_id && current.commit_key == attempt.commit_key &&
+           current.user_signed_psbt == attempt.user_signed_psbt;
+}
+
+bool ProveLocalClientSignature(WalletBatch& batch, const PaymentSession& session,
+                               int64_t restored_at, uint256& attempt_id, std::string& error)
+{
+    ProviderAttempt attempt;
+    if (session.provider_side || session.state != SessionState::PENDING_PROVIDER ||
+        session.pending_phase != PendingPhase::CLIENT_SIGNATURE_LOCAL ||
+        (restored_at > 0 && session.created_at <= restored_at) ||
+        session.attempt_ids.empty() || session.user_inputs.empty() ||
+        !batch.ReadPaymasterAttempt(session.attempt_ids.back(), attempt) ||
+        attempt.session_id != session.session_id || attempt.state != AttemptState::USER_SIGNED ||
+        attempt.user_signed_psbt.empty() || attempt.commit_key.IsNull() ||
+        attempt.client_manifest.user_dd_inputs != session.user_inputs) {
+        error = "PAYMASTER_LOCAL_CLIENT_SIGNATURE_NOT_PROVEN";
+        return false;
+    }
+    attempt_id = attempt.attempt_id;
+    return RequireNoClientAuthorizationEvidence(batch, session, error, attempt_id);
+}
+
+} // namespace
+
+bool PaymasterStore::MarkClientSignatureExposed(const std::string& request_id,
+    const ProviderAttempt& attempt, std::string& error)
+{
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    if (!ReadBoundClientSignature(batch, request_id, attempt, session) || IsTerminal(session.state)) {
+        error = "PAYMASTER_ORIGINAL_SUBMIT_STATE_CHANGED";
+        return false;
+    }
+    if (session.pending_phase != PendingPhase::CLIENT_SIGNATURE_LOCAL) return true;
+    if (session.state != SessionState::PENDING_PROVIDER || attempt.state != AttemptState::USER_SIGNED) {
+        error = "PAYMASTER_INVALID_LOCAL_CLIENT_SIGNATURE";
+        return false;
+    }
+    AlternativeRecoveryRecord recovery;
+    const auto recovery_status = GetAlternativeRecoveryWithStatus(request_id, recovery);
+    if (recovery_status != DatabaseReadStatus::NOT_FOUND) {
+        error = recovery_status == DatabaseReadStatus::FOUND ? "PAYMASTER_ORIGINAL_SUBMIT_RECOVERY_ACTIVE"
+                                                            : "PAYMASTER_RECOVERY_DATABASE_READ";
+        return false;
+    }
+    // A successful write is required even if delivery will later fail.
+    session.pending_phase = PendingPhase::USER_SIGNATURE_SENT;
+    if (!batch.WritePaymasterSession(session)) {
+        error = "PAYMASTER_CLIENT_SIGNATURE_EXPOSURE_WRITE";
+        return false;
+    }
+    return true;
+}
+
+std::optional<std::vector<unsigned char>> PaymasterStore::GetExposedClientSignature(
+    const std::string& request_id, const ProviderAttempt& attempt) const
+{
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    if (!ReadBoundClientSignature(batch, request_id, attempt, session) ||
+        session.pending_phase == PendingPhase::CLIENT_SIGNATURE_LOCAL) return std::nullopt;
+    return attempt.user_signed_psbt;
+}
+
+bool PaymasterStore::CanAbandonLocalClientSignature(const std::string& request_id) const
+{
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    uint256 local_signature_attempt;
+    int64_t restored_at{0};
+    std::string error;
+    return batch.ReadPaymasterSession(request_id, session) &&
+           GetClientRestoredAt(restored_at, error) &&
+           ProveLocalClientSignature(batch, session, restored_at, local_signature_attempt, error);
+}
+
 bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
                                                   int64_t now,
                                                   std::string& error)
@@ -1611,17 +1703,21 @@ bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
         // Historical input bindings do not own a later manual coin lock.
         return true;
     }
-    if ((session.state != SessionState::CREATED &&
-         session.state != SessionState::INPUTS_RESERVED &&
-         session.state != SessionState::AWAITING_WALLET_UNLOCK &&
-         session.state != SessionState::AWAITING_USER_SIGNATURE &&
-         session.state != SessionState::AUTHORIZED) ||
-        session.pending_phase != PendingPhase::NONE ||
-        !session.final_txid.IsNull() || !session.recovery_txid.IsNull()) {
-        error = "PAYMASTER_UNSIGNED_ABANDON_AUTHORIZATION_MAY_EXIST";
-        return false;
+
+    uint256 local_signature_attempt;
+    const bool closing_local_signature = session.pending_phase == PendingPhase::CLIENT_SIGNATURE_LOCAL;
+    if (closing_local_signature) {
+        int64_t restored_at{0};
+        if (!GetClientRestoredAt(restored_at, error) ||
+            !ProveLocalClientSignature(batch, session, restored_at, local_signature_attempt, error)) return false;
+    } else {
+        if (!CanCloseUnsigned(ClosureSide::CLIENT, session.state) || session.pending_phase != PendingPhase::NONE ||
+            !session.final_txid.IsNull() || !session.recovery_txid.IsNull()) {
+            error = "PAYMASTER_UNSIGNED_ABANDON_AUTHORIZATION_MAY_EXIST";
+            return false;
+        }
+        if (!RequireNoClientAuthorizationEvidence(batch, session, error)) return false;
     }
-    if (!RequireNoClientAuthorizationEvidence(batch, session, error)) return false;
 
     std::vector<ProviderAttempt> attempts;
     attempts.reserve(session.attempt_ids.size());
@@ -1630,17 +1726,6 @@ bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
         if (!batch.ReadPaymasterAttempt(attempt_id, attempt) ||
             attempt.session_id != session.session_id) {
             error = "PAYMASTER_ATTEMPT_SESSION_CONFLICT";
-            return false;
-        }
-        if ((attempt.state != AttemptState::CANDIDATE &&
-             attempt.state != AttemptState::QUOTED &&
-             attempt.state != AttemptState::REJECTED &&
-             attempt.state != AttemptState::QUOTE_EXPIRED) ||
-            !attempt.user_signed_psbt.empty() ||
-            !attempt.final_transaction.empty() ||
-            !attempt.final_txid.IsNull() || attempt.provider_signed_at > 0 ||
-            !attempt.provider_signed_result.empty()) {
-            error = "PAYMASTER_UNSIGNED_ABANDON_AUTHORIZATION_MAY_EXIST";
             return false;
         }
         attempts.push_back(std::move(attempt));
@@ -1652,7 +1737,7 @@ bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
             reservation.session_id != session.session_id ||
             reservation.request_id != request_id ||
             reservation.role != ReservationRole::USER_DD ||
-            reservation.authorization_may_exist) {
+            reservation.authorization_may_exist != closing_local_signature) {
             error = "PAYMASTER_RESERVATION_NOT_CANCELABLE";
             return false;
         }
@@ -1726,16 +1811,22 @@ bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
         return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
     }
     for (ProviderAttempt& attempt : attempts) {
+        const bool local_signature = attempt.attempt_id == local_signature_attempt;
+        const StateRule closure_rule = local_signature ? StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE
+                                                      : StateRule::CLIENT_UNSIGNED_CLOSURE;
         if (attempt.state != AttemptState::QUOTE_EXPIRED &&
-            !ApplyState(attempt, AttemptState::REJECTED, StateRule::CLIENT_UNSIGNED_CLOSURE)) {
+            !ApplyState(attempt, AttemptState::REJECTED, closure_rule)) {
             return Abort(batch, error, "PAYMASTER_INVALID_ATTEMPT_TRANSITION");
         }
+        if (local_signature) attempt.user_signed_psbt.clear();
         attempt.updated_at = std::max(attempt.updated_at, now);
         if (!batch.WritePaymasterAttempt(attempt)) {
             return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
         }
     }
-    if (!ApplyState(session, SessionState::FAILED, StateRule::CLIENT_UNSIGNED_CLOSURE)) {
+    const StateRule closure_rule = closing_local_signature
+        ? StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE : StateRule::CLIENT_UNSIGNED_CLOSURE;
+    if (!ApplyState(session, SessionState::FAILED, closure_rule)) {
         return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
     }
     session.pending_phase = PendingPhase::NONE;

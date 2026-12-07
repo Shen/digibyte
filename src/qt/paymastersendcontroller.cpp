@@ -796,6 +796,7 @@ bool SendController::decodeSnapshot(const UniValue& result,
     if (!snapshot.pending_phase.isEmpty() &&
         snapshot.pending_phase != QStringLiteral("NONE") &&
         snapshot.pending_phase != QStringLiteral("USER_SIGNATURE_SENT") &&
+        snapshot.pending_phase != QStringLiteral("CLIENT_SIGNATURE_LOCAL") &&
         snapshot.pending_phase != QStringLiteral("PROVIDER_SIGNED_KNOWN") &&
         snapshot.pending_phase != QStringLiteral("PENDING_NETWORK") &&
         snapshot.pending_phase != QStringLiteral("CANCEL_MEMPOOL")) {

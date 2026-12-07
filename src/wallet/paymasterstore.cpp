@@ -534,8 +534,8 @@ bool HasAcceptedClientManifest(const ProviderAttempt& attempt, int64_t observati
                attempt.capacity_snapshot.expires_at;
 }
 
-bool CheckIndexedClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session,
-                                               std::string& error)
+static bool CheckClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session,
+                                               std::string& error, const uint256& local_signature_attempt)
 {
     error.clear();
     const auto unsafe = [&] {
@@ -566,9 +566,11 @@ bool CheckIndexedClientAuthorizationEvidence(WalletBatch& batch, const PaymentSe
             error = "PAYMASTER_ATTEMPT_SESSION_CONFLICT";
             return false;
         }
-        if ((attempt.state != AttemptState::CANDIDATE && attempt.state != AttemptState::QUOTED &&
-             attempt.state != AttemptState::REJECTED && attempt.state != AttemptState::QUOTE_EXPIRED) ||
-            !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() ||
+        const bool local_signature = attempt_id == local_signature_attempt && !local_signature_attempt.IsNull();
+        if ((!local_signature &&
+             ((attempt.state != AttemptState::CANDIDATE && attempt.state != AttemptState::QUOTED &&
+               attempt.state != AttemptState::REJECTED && attempt.state != AttemptState::QUOTE_EXPIRED) ||
+              !attempt.user_signed_psbt.empty())) || !attempt.final_transaction.empty() ||
             !attempt.final_txid.IsNull() || attempt.provider_signed_at != 0 ||
             !attempt.provider_signed_result.empty()) return unsafe();
         if (attempt.commit_key.IsNull()) continue;
@@ -588,6 +590,8 @@ bool CheckIndexedClientAuthorizationEvidence(WalletBatch& batch, const PaymentSe
             error = "PAYMASTER_PERSISTED_RESULT_CORRUPT";
             return false;
         }
+        // A result for the local signature must be reconciled before closure.
+        if (local_signature) return unsafe();
         // An authentic negative answer received before any USER signature is
         // compatible with cancellation. It never substitutes for the other
         // independently absent authority and unsigned-input checks.
@@ -598,9 +602,15 @@ bool CheckIndexedClientAuthorizationEvidence(WalletBatch& batch, const PaymentSe
     return true;
 }
 
-bool RequireNoClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session, std::string& error)
+bool CheckIndexedClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session, std::string& error)
 {
-    if (!CheckIndexedClientAuthorizationEvidence(batch, session, error)) return false;
+    return CheckClientAuthorizationEvidence(batch, session, error, /*local_signature_attempt=*/{});
+}
+
+bool RequireNoClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session,
+                                          std::string& error, const uint256& local_signature_attempt)
+{
+    if (!CheckClientAuthorizationEvidence(batch, session, error, local_signature_attempt)) return false;
     // A damaged/missing locator cannot hide an authoritative recovery record.
     // This scan is confined to unsigned release and authorization validation.
     std::vector<AlternativeRecoveryRecord> recoveries;

@@ -4398,6 +4398,19 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix_data()
                        QStringLiteral("cancel_to_self")}
         << QStringLiteral("Check current status")
         << true << false << true << false << true;
+    QTest::newRow("provider-offline-signature-still-local")
+        << QStringLiteral("PENDING_PROVIDER") << QStringLiteral("user_psbt")
+        << QStringLiteral("USER_SIGNED") << QStringLiteral("CLIENT_SIGNATURE_LOCAL")
+        << QStringList{QStringLiteral("refresh"), QStringLiteral("retry_same"),
+                       QStringLiteral("abandon_unsigned")}
+        << QStringLiteral("Cancel payment…")
+        << true << false << false << false << true;
+    QTest::newRow("restored-local-signature-no-safe-cancel")
+        << QStringLiteral("PENDING_PROVIDER") << QStringLiteral("user_psbt")
+        << QStringLiteral("USER_SIGNED") << QStringLiteral("CLIENT_SIGNATURE_LOCAL")
+        << QStringList{QStringLiteral("refresh"), QStringLiteral("cancel_to_self")}
+        << QStringLiteral("Check current status")
+        << false << false << true << false << false;
     QTest::newRow("provider-pending-signed")
         << QStringLiteral("PENDING_PROVIDER") << QStringLiteral("user_psbt")
         << QStringLiteral("SUBMITTED") << QStringLiteral("NONE")

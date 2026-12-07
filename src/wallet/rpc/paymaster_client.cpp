@@ -358,7 +358,7 @@ RPCHelpMan resolvepaymastersession()
         "PAYMASTER_SESSION_READ_FAILED and PAYMASTER_UNSUPPORTED_PERSISTED_VERSION leave status unknown.\n"
         "retry_same never creates a quote, attempt, reservation, or signature. "
         "fallback is allowed only before a user PSBT exists. abandon_unsigned "
-        "atomically releases a session for which no transaction authorization can exist. "
+        "atomically releases a session when Core proves that no payment signature could have left the wallet. "
         "cancel_to_self durably creates or resumes one exact same-input recovery transaction.\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
@@ -402,7 +402,7 @@ RPCHelpMan resolvepaymastersession()
                                                                                        {RPCResult::Type::ARR, "allowed_actions", "Core-derived actions returned for every resolve action; Qt may only remove entries", {{RPCResult::Type::STR, "", "Action name"}}},
                                                                                        {RPCResult::Type::NUM_TIME, "observed_at", "Time the current action capabilities were evaluated"},
                                                                                        PaymasterAlternativeRecoveryResult(/*nullable=*/true),
-                                                                                      {RPCResult::Type::STR, "psbt", /*optional=*/true, "Exact persisted user-signed PSBT"},
+                                                                                      {RPCResult::Type::STR, "psbt", /*optional=*/true, "Exact persisted user-signed PSBT after possible external exposure"},
                                                                                       {RPCResult::Type::STR_HEX, "raw_transaction", /*optional=*/true, "Exact durably committed transaction"},
                                                                                       {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Committed transaction id"},
                                                                                       {RPCResult::Type::STR_HEX, "recovery_txid", /*optional=*/true, "Idempotent self-recovery transaction id"},
@@ -505,7 +505,8 @@ RPCHelpMan walletprocesspaymasterpsbt()
                 supplied_authorization_commitment =
                     ParseHashV(request.params[1], "authorization_commitment");
             }
-            return ToJSON(AuthorizePaymasterPSBT(context, *wallet, std::move(candidate), supplied_authorization_commitment));
+            return ToJSON(AuthorizePaymasterPSBT(context, *wallet, std::move(candidate), supplied_authorization_commitment,
+                                               /*export_signature=*/true));
         }),
     };
 }

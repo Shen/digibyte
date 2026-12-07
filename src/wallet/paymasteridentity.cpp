@@ -23,6 +23,7 @@
 #include <wallet/walletdb.h>
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace wallet {
@@ -115,21 +116,27 @@ struct ClientRestoreMarker {
     SERIALIZE_METHODS(ClientRestoreMarker, obj) { READWRITE(obj.version, obj.restored_at); }
 };
 
-bool MayHavePaymasterClientSession(WalletDatabase& database)
+int64_t ClientRestoreHorizon(WalletDatabase& database, bool& has_client_session)
 {
     WalletBatch batch{database};
+    int64_t horizon{0};
     std::string after;
     do {
         std::vector<DigiDollar::Paymaster::PaymentSession> sessions;
         std::string next;
-        // An unreadable page cannot prove that no client session exists.
-        if (!batch.ListPaymasterSessionsPage(after, 100, 100 * 8192, sessions, next)) return true;
+        if (!batch.ListPaymasterSessionsPage(after, 100, 100 * 8192, sessions, next)) {
+            // An unreadable page gives no upper bound for session creation times.
+            has_client_session = true;
+            return std::numeric_limits<int64_t>::max();
+        }
         for (const auto& session : sessions) {
-            if (!session.provider_side) return true;
+            if (session.provider_side) continue;
+            has_client_session = true;
+            horizon = std::max(horizon, session.created_at);
         }
         after = std::move(next);
     } while (!after.empty());
-    return false;
+    return horizon;
 }
 } // namespace
 
@@ -146,9 +153,10 @@ bool MarkPaymasterClientRestored(WalletDatabase& database, int64_t now, bool& ma
     // Always mark: a backup without client sessions can still predate a
     // session the original wallet created later, so a missing request no
     // longer proves that it never existed.
-    const bool had_client_session{MayHavePaymasterClientSession(database)};
-    // Keep the latest restore: a later restore may use an older backup.
-    const ClientRestoreMarker marker{ClientRestoreMarker::CURRENT_VERSION, std::max(previous, now)};
+    bool had_client_session{false};
+    const int64_t horizon = ClientRestoreHorizon(database, had_client_session);
+    // Preserve the last restore and cover backup records created before a clock rollback.
+    const ClientRestoreMarker marker{ClientRestoreMarker::CURRENT_VERSION, std::max({previous, now, horizon})};
     auto batch = database.MakeBatch();
     if (!batch->TxnBegin()) {
         error = "PAYMASTER_CLIENT_RESTORE_DATABASE_WRITE";

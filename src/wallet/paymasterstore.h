@@ -403,6 +403,16 @@ public:
     bool UpdateAttempt(const std::string& request_id,
                        const DigiDollar::Paymaster::ProviderAttempt& update,
                        std::string& error);
+    /** Persist a newly created client signature and its private disposition in one transaction. */
+    bool StoreLocalClientSignature(const std::string& request_id,
+        const DigiDollar::Paymaster::ProviderAttempt& attempt, std::string& error);
+    /** Record possible external exposure before giving the exact signature to transport or RPC. */
+    bool MarkClientSignatureExposed(const std::string& request_id,
+        const DigiDollar::Paymaster::ProviderAttempt& attempt, std::string& error);
+    /** Project only an already exposed artifact from a current, coherent wallet snapshot. */
+    std::optional<std::vector<unsigned char>> GetExposedClientSignature(
+        const std::string& request_id, const DigiDollar::Paymaster::ProviderAttempt& attempt) const;
+    bool CanAbandonLocalClientSignature(const std::string& request_id) const;
     /** Persist the user's explicit approval of the exact client manifest.
      * Only a client-side QUOTED attempt can acquire this immutable binding.
      * Exact retries are read-only and conflicting commitments fail closed. */
@@ -874,6 +884,8 @@ public:
         const PaymasterInputConflictProof& proof, int64_t now, std::string& error);
 
 private:
+    bool UpdateAttempt(const std::string& request_id,
+        const DigiDollar::Paymaster::ProviderAttempt& update, bool local_client_signing, std::string& error);
     //! Shared listing: a scan kind selects one bounded disposable page.
     bool ListProviderSignedAttemptsWithoutCommitPage(
         std::vector<DigiDollar::Paymaster::ProviderAttempt>& attempts,

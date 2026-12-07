@@ -950,7 +950,7 @@ void PaymasterSendWidget::setupFeeSection()
         DigiDollarSendWidget::tr("Cancel unsigned payment…"), m_paymasterSessionFrame);
     m_abandonSessionButton->setObjectName("abandonUnsignedPaymasterSession");
     m_abandonSessionButton->setToolTip(DigiDollarSendWidget::tr(
-        "Available only while Core can prove that no transaction signature or final transaction exists"));
+        "Release the reserved funds when Core confirms that no payment signature left this wallet."));
     m_cancelQuoteButton = new QPushButton(DigiDollarSendWidget::tr("Stop automatic checks"), m_paymasterSecondaryActions);
     m_cancelQuoteButton->setObjectName("stopPaymasterAutomaticChecks");
     m_cancelQuoteButton->setToolTip(DigiDollarSendWidget::tr("Stop polling without releasing any durable reservation"));
@@ -1139,6 +1139,10 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
             : DigiDollarSendWidget::tr("Completing the exact recovery you authorized. No additional authorization or offer search is needed.");
     }
     if (m_send.view().sessionState == QStringLiteral("PENDING_PROVIDER")) {
+        if (m_send.view().allowedActions.contains(QStringLiteral("abandon_unsigned")) &&
+            m_send.view().pendingPhase == QStringLiteral("CLIENT_SIGNATURE_LOCAL")) {
+            return DigiDollarSendWidget::tr("The payment signature is still in this wallet. Cancel payment releases the reserved funds immediately and without a fee.");
+        }
         if (m_send.view().artifact == QStringLiteral("alternative_recovery")) {
             return m_send.view().recoverySigned
                 ? DigiDollarSendWidget::tr("The cancellation transaction has been signed. Check which transaction confirms before sending this payment again.")
@@ -1155,7 +1159,7 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
         return DigiDollarSendWidget::tr("The transaction was submitted and is waiting for blockchain confirmation.");
     }
     if (m_send.view().unsignedClosed) {
-        return DigiDollarSendWidget::tr("This unsigned request is closed. No payment was sent and no funds remain reserved for it. You can start a new transfer.");
+        return DigiDollarSendWidget::tr("This request is closed. No payment was sent and its reservation was released. You can start a new transfer.");
     }
     if (m_send.view().sessionState == QStringLiteral("FAILED")) {
         if (m_send.view().artifact == QStringLiteral("none")) {
@@ -1288,6 +1292,11 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
                                recovery_not_expired &&
                                (core_allows(QStringLiteral("cancel_to_self")) ||
                                 core_allows(QStringLiteral("recover")));
+    const bool can_abandon_local = m_send.view().sessionPersisted &&
+        m_send.view().sessionState == QStringLiteral("PENDING_PROVIDER") &&
+        m_send.view().artifact == QStringLiteral("user_psbt") &&
+        m_send.view().pendingPhase == QStringLiteral("CLIENT_SIGNATURE_LOCAL") &&
+        !completed && core_allows(QStringLiteral("abandon_unsigned"));
     const bool recovered = m_send.view().confirmationState == QStringLiteral("recovery_confirmed");
     const bool replacement_available = !m_send.view().recoveryInputs.empty() &&
         IsCanonicalNonNullPaymasterHash(m_send.view().providerId);
@@ -1296,6 +1305,9 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
         m_paymasterPrimaryButton->setText(recovered
             ? DigiDollarSendWidget::tr("Choose another Paymaster")
             : DigiDollarSendWidget::tr("Start a new transfer"));
+    } else if (can_abandon_local) {
+        m_paymasterPrimaryAction = PaymasterPrimaryAction::ABANDON;
+        m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Cancel payment…"));
     } else if (!m_paymasterClosureReason.isEmpty()) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::REFRESH;
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Check current status"));
@@ -1370,6 +1382,9 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     case PaymasterPrimaryAction::FALLBACK:
         primary_allowed = can_fallback;
         break;
+    case PaymasterPrimaryAction::ABANDON:
+        primary_allowed = can_abandon_local;
+        break;
     case PaymasterPrimaryAction::RECOVER:
         primary_allowed = can_recover;
         break;
@@ -1413,6 +1428,9 @@ void PaymasterSendWidget::onPaymasterPrimaryAction()
         break;
     case PaymasterPrimaryAction::FALLBACK:
         fallbackPaymasterSession();
+        break;
+    case PaymasterPrimaryAction::ABANDON:
+        cancelUnsignedPaymasterSession(/*confirm=*/true);
         break;
     case PaymasterPrimaryAction::RECOVER:
         recoverPaymasterSessionToSelf();
@@ -4257,20 +4275,13 @@ void PaymasterSendWidget::cancelUnsignedPaymasterSession(bool confirm)
         QStringLiteral("abandon_unsigned"),
         [guard = QPointer<PaymasterSendWidget>(this), confirm] {
             if (!guard) return;
-            if (guard->m_send.view().artifact != QStringLiteral("none")) {
-                guard->reportPaymasterOperationNotStarted(
-                    DigiDollarSendWidget::tr("the refreshed session is no longer unsigned"));
-                return;
-            }
             guard->setPaymasterBusy(true);
             const uint64_t wallet_generation = guard->m_send.view().walletGeneration;
             const auto answer = confirm ? guard->m_form.showDialog(
                                               QMessageBox::Question,
-                                              DigiDollarSendWidget::tr("Cancel unsigned Paymaster transfer"),
-                                              DigiDollarSendWidget::tr("Core will release the reserved $DD only if it can prove that no "
-                                                                       "transaction signature or final transaction exists. If any spending "
-                                                                       "authorization may exist, cancellation is refused and the protected "
-                                                                       "recovery choices remain available.\n\nContinue?"),
+                                              DigiDollarSendWidget::tr("Cancel Paymaster transfer"),
+                                              DigiDollarSendWidget::tr("Core will recheck that no payment authorization left this wallet. "
+                                                                       "If safe, it will release the reserved $DD without a fee.\n\nContinue?"),
                                               QMessageBox::Yes | QMessageBox::Cancel,
                                               QMessageBox::Cancel) :
                                           QMessageBox::Yes;
@@ -4290,7 +4301,7 @@ void PaymasterSendWidget::cancelUnsignedPaymasterSession(bool confirm)
             params.push_back(UniValue{UniValue::VOBJ});
             guard->setPaymasterBusy(true);
             guard->m_paymasterStateValue->setText(DigiDollarSendWidget::tr(
-                "Verifying that the unsigned transfer can be canceled safely…"));
+                "Verifying that the transfer can be canceled safely…"));
             guard->executePaymasterRpcAsync(
                 "resolvepaymastersession", std::move(params),
                 [guard](UniValue result, QString error) {
@@ -4409,10 +4420,10 @@ void PaymasterSendWidget::clearUnsignedPaymasterSession()
     clearClosedPaymasterSession();
     invalidatePaymasterOfferPreview();
     setPaymasterNotice(DigiDollarSendWidget::tr(
-        "The unsigned payment was canceled and its reserved funds are available again. Check offers to choose another Paymaster. The recipient and amount were kept."), DigiDollarStatus::Kind::INFO);
+        "The payment was canceled and its reserved funds are available again. Check offers to choose another Paymaster. The recipient and amount were kept."), DigiDollarStatus::Kind::INFO);
     m_paymasterStateValue->setText(
-        DigiDollarSendWidget::tr("Unsigned transfer canceled; reserved $DD is available again"));
-    m_paymasterCostValue->setText(DigiDollarSendWidget::tr("No service fee was authorized"));
+        DigiDollarSendWidget::tr("Transfer canceled. Reserved $DD is available again."));
+    m_paymasterCostValue->setText(DigiDollarSendWidget::tr("No service fee was charged"));
 }
 
 void PaymasterSendWidget::clearClosedPaymasterSession()

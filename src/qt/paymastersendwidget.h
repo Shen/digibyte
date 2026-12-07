@@ -327,6 +327,7 @@ private:
         RESUME,
         REVIEW_OFFER,
         FALLBACK,
+        ABANDON,
         RECOVER,
         NEW_TRANSFER,
     };

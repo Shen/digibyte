@@ -243,6 +243,8 @@ bool StateRuleAllows(StateRule rule, SessionState from, SessionState to)
         return to == SessionState::FAILED && CanCloseUnsigned(ClosureSide::PROVIDER, from);
     case StateRule::RETURN_TO_RESERVATION:
         return to == SessionState::INPUTS_RESERVED && CanReturnUnsignedToReservation(from);
+    case StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE:
+        return from == SessionState::PENDING_PROVIDER && to == SessionState::FAILED;
     }
     return false;
 }
@@ -258,12 +260,16 @@ bool StateRuleAllows(StateRule rule, AttemptState from, AttemptState to)
     case StateRule::CLIENT_UNSIGNED_CLOSURE: return CanCloseUnsigned(ClosureSide::CLIENT, from, to);
     case StateRule::PROVIDER_UNSIGNED_CLOSURE: return CanCloseUnsigned(ClosureSide::PROVIDER, from, to);
     case StateRule::RETURN_TO_RESERVATION: return false;
+    case StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE:
+        return from == AttemptState::USER_SIGNED && to == AttemptState::REJECTED;
     }
     return false;
 }
 
 bool ApplyState(PaymentSession& session, SessionState to, StateRule rule)
 {
+    if (rule == StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE &&
+        (session.provider_side || session.pending_phase != PendingPhase::CLIENT_SIGNATURE_LOCAL)) return false;
     if (!StateRuleAllows(rule, session.state, to)) return false;
     session.state = to;
     return true;
@@ -349,6 +355,7 @@ std::string_view PendingPhaseName(PendingPhase phase)
     case PendingPhase::PROVIDER_SIGNED_KNOWN: return "PROVIDER_SIGNED_KNOWN";
     case PendingPhase::PENDING_NETWORK: return "PENDING_NETWORK";
     case PendingPhase::CANCEL_MEMPOOL: return "CANCEL_MEMPOOL";
+    case PendingPhase::CLIENT_SIGNATURE_LOCAL: return "CLIENT_SIGNATURE_LOCAL";
     }
     return "UNKNOWN";
 }

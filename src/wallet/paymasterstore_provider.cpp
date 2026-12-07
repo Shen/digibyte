@@ -671,6 +671,18 @@ bool PaymasterStore::CommitProviderQuote(
 
 bool PaymasterStore::UpdateAttempt(const std::string& request_id, const ProviderAttempt& update, std::string& error)
 {
+    return UpdateAttempt(request_id, update, /*local_client_signing=*/false, error);
+}
+
+bool PaymasterStore::StoreLocalClientSignature(const std::string& request_id,
+    const ProviderAttempt& attempt, std::string& error)
+{
+    return UpdateAttempt(request_id, attempt, /*local_client_signing=*/true, error);
+}
+
+bool PaymasterStore::UpdateAttempt(const std::string& request_id, const ProviderAttempt& update,
+                                  bool local_client_signing, std::string& error)
+{
     error.clear();
     LOCK(m_wallet.cs_wallet);
     WalletBatch batch{m_wallet.GetDatabase()};
@@ -983,6 +995,14 @@ bool PaymasterStore::UpdateAttempt(const std::string& request_id, const Provider
     const bool newly_user_signed = !session.provider_side &&
                                    !AttemptHasReached(current.state, AttemptState::USER_SIGNED) &&
                                    AttemptHasReached(update.state, AttemptState::USER_SIGNED);
+    if (local_client_signing &&
+        (!newly_user_signed || current.state != AttemptState::QUOTED ||
+         !current.user_signed_psbt.empty() || update.state != AttemptState::USER_SIGNED ||
+         session.state != SessionState::AUTHORIZED || session.pending_phase != PendingPhase::NONE ||
+         session.attempt_ids.empty() || session.attempt_ids.back() != update.attempt_id)) {
+        error = "PAYMASTER_INVALID_LOCAL_CLIENT_SIGNATURE";
+        return false;
+    }
     if (newly_user_signed) {
         if (current.accepted_client_manifest_id.IsNull() ||
             current.accepted_client_manifest_id !=
@@ -1078,7 +1098,13 @@ bool PaymasterStore::UpdateAttempt(const std::string& request_id, const Provider
         if (!ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW)) {
             return Abort(batch, error, "PAYMASTER_INVALID_SESSION_TRANSITION");
         }
-        session.pending_phase = AttemptHasReached(update.state, AttemptState::PROVIDER_SIGNED) ? PendingPhase::PROVIDER_SIGNED_KNOWN : PendingPhase::USER_SIGNATURE_SENT;
+        if (local_client_signing) {
+            session.pending_phase = PendingPhase::CLIENT_SIGNATURE_LOCAL;
+        } else if (AttemptHasReached(update.state, AttemptState::PROVIDER_SIGNED)) {
+            session.pending_phase = PendingPhase::PROVIDER_SIGNED_KNOWN;
+        } else if (session.pending_phase != PendingPhase::CLIENT_SIGNATURE_LOCAL) {
+            session.pending_phase = PendingPhase::USER_SIGNATURE_SENT;
+        }
         if (!session.provider_side) {
             for (const auto& outpoint : session.user_inputs) {
                 InputReservation reservation;

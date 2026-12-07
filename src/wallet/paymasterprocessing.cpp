@@ -2840,8 +2840,15 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& wallet, co
     return AuthorizePaymasterPSBT(context, wallet, std::move(candidate), authorization_commitment);
 }
 
-PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, PartiallySignedTransaction candidate,
+PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& wallet, PartiallySignedTransaction candidate,
                               const std::optional<uint256>& supplied_authorization_commitment)
+{
+    return AuthorizePaymasterPSBT(context, wallet, std::move(candidate), supplied_authorization_commitment,
+                                /*export_signature=*/false);
+}
+
+PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, PartiallySignedTransaction candidate,
+                              const std::optional<uint256>& supplied_authorization_commitment, bool export_signature)
 {
     CWallet* const wallet = &target;
     std::string error;
@@ -3113,7 +3120,7 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
             }
             attempt.user_signed_psbt = signed_psbt;
             attempt.updated_at = std::max(attempt.updated_at, operation_now);
-            if (!store.UpdateAttempt(session.request_id, attempt, error)) {
+            if (!store.StoreLocalClientSignature(session.request_id, attempt, error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
         }
@@ -3131,6 +3138,9 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
         throw ApplicationError(
             error == "PAYMASTER_DIRECT_QUEUE_FULL" ? ErrorKind::NODE_CAPACITY : ErrorKind::WALLET,
             error);
+    }
+    if (export_signature && !store.MarkClientSignatureExposed(authoritative.request_id, attempt, error)) {
+        throw ApplicationError(ErrorKind::WALLET, error);
     }
     PaymentResult effects;
     effects.session_id = authoritative.session_id;

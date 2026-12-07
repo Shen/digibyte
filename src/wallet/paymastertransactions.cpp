@@ -172,8 +172,11 @@ static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, co
                 result.template_commitment = attempt.template_commitment;
                 result.authorization_commitment = manifest.manifest_id;
                 result.expires_at = signed_payment ? attempt.retry_until : deadline;
-                result.psbt = signed_payment && artifact == ClientPaymentArtifact::CURRENT
-                    ? attempt.user_signed_psbt : attempt.unsigned_psbt;
+                if (signed_payment && artifact == ClientPaymentArtifact::CURRENT) {
+                    result.psbt = store->GetExposedClientSignature(session.request_id, attempt);
+                } else {
+                    result.psbt = attempt.unsigned_psbt;
+                }
             }
         }
     }
@@ -1552,6 +1555,7 @@ bool QueuePersistedPaymasterSubmit(
 
     const std::vector<unsigned char> submit_bytes = SerializeSubmit(submit);
     const uint256 message_id = Hash(submit_bytes);
+    if (!store.MarkClientSignatureExposed(current.request_id, current_attempt, error)) return false;
     state.queued = context.paymaster->QueueOutboundDirectMessage(
                        peer_id, message_id, submit_bytes.size(), DirectPayload{submit}, now);
     if (!state.queued) {

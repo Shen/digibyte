@@ -4121,6 +4121,67 @@ BOOST_AUTO_TEST_CASE(client_attempt_artifacts_and_authorization_are_append_only_
             LOCK(m_wallet.cs_wallet);
             BOOST_CHECK(m_wallet.IsLockedCoin(user_input));
         });
+    // Fork the accepted quote to check both outcomes from the same private signature.
+    {
+        wallet::CWallet signing_wallet{m_node.chain.get(), "client-private-signature",
+            DuplicateMockDatabase(m_wallet.GetDatabase())};
+        BOOST_REQUIRE(signing_wallet.LoadWallet() == DBErrors::LOAD_OK);
+        PaymasterStore signing_store{signing_wallet};
+        BOOST_REQUIRE_MESSAGE(signing_store.StoreLocalClientSignature(request_id, user_signed, error), error);
+
+        wallet::CWallet reopened{m_node.chain.get(), "client-private-signature-reopen",
+            DuplicateMockDatabase(signing_wallet.GetDatabase())};
+        BOOST_REQUIRE(reopened.LoadWallet() == DBErrors::LOAD_OK);
+        PaymasterStore reopened_store{reopened};
+        PaymentSession local;
+        BOOST_REQUIRE(reopened_store.GetSessionByRequestId(request_id, local));
+        BOOST_CHECK(local.pending_phase == PendingPhase::CLIENT_SIGNATURE_LOCAL);
+        BOOST_CHECK(reopened_store.CanAbandonLocalClientSignature(request_id));
+        BOOST_CHECK(!reopened_store.GetExposedClientSignature(request_id, user_signed));
+        BOOST_CHECK(!paymaster_app::CaptureClientPaymentOutcome(reopened, request_id).psbt);
+        BOOST_CHECK(IsPaymasterInputReserved(reopened, user_input));
+
+        auto& reopened_db = GetMockableDatabase(reopened);
+        reopened_db.FailCommit();
+        BOOST_CHECK(!reopened_store.MarkClientSignatureExposed(request_id, user_signed, error));
+        reopened_db.ClearFailureInjection();
+        BOOST_CHECK(reopened_store.CanAbandonLocalClientSignature(request_id));
+        BOOST_CHECK(!reopened_store.GetExposedClientSignature(request_id, user_signed));
+
+        wallet::CWallet backup{m_node.chain.get(), "client-private-signature-backup",
+            DuplicateMockDatabase(reopened.GetDatabase())};
+        bool restore_marked{false};
+        BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(backup.GetDatabase(), local.created_at - 1,
+                                                         restore_marked, error), error);
+        PaymasterStore backup_store{backup};
+        BOOST_CHECK(!backup_store.CanAbandonLocalClientSignature(request_id));
+        BOOST_CHECK(!backup_store.AbandonUnsignedClientSession(request_id, 108, error));
+        BOOST_CHECK(IsPaymasterInputReserved(backup, user_input));
+
+        BOOST_REQUIRE_MESSAGE(signing_store.MarkClientSignatureExposed(request_id, user_signed, error), error);
+        BOOST_CHECK(signing_store.GetExposedClientSignature(request_id, user_signed) == user_signed.user_signed_psbt);
+        BOOST_CHECK(!signing_store.CanAbandonLocalClientSignature(request_id));
+        BOOST_CHECK(!signing_store.AbandonUnsignedClientSession(request_id, 108, error));
+        BOOST_CHECK(IsPaymasterInputReserved(signing_wallet, user_input));
+
+        reopened_db.FailCommit();
+        BOOST_CHECK(!reopened_store.AbandonUnsignedClientSession(request_id, 108, error));
+        reopened_db.ClearFailureInjection();
+        BOOST_CHECK(IsPaymasterInputReserved(reopened, user_input));
+        BOOST_REQUIRE_MESSAGE(reopened_store.AbandonUnsignedClientSession(request_id, 108, error), error);
+        BOOST_REQUIRE_MESSAGE(reopened_store.AbandonUnsignedClientSession(request_id, 109, error), error);
+        BOOST_CHECK(!reopened_store.MarkClientSignatureExposed(request_id, user_signed, error));
+        BOOST_CHECK(!reopened_store.GetExposedClientSignature(request_id, user_signed));
+        BOOST_CHECK(!IsPaymasterInputReserved(reopened, user_input));
+        BOOST_REQUIRE(reopened_store.GetSessionByRequestId(request_id, local));
+        const auto closed = paymaster_app::CaptureClientSession(reopened_store, local, "refresh");
+        BOOST_CHECK(closed.view.unsigned_closed);
+        ClientFeeLedger released;
+        BOOST_REQUIRE(GetPaymasterClientFeeLedger(reopened, released));
+        BOOST_REQUIRE_EQUAL(released.reservations.size(), 1U);
+        BOOST_CHECK(released.reservations.front().state == BudgetReservationState::RELEASED);
+    }
+
     // Attempt, reservation, wallet flag, and session are committed together.
     // A fifth write would be the forbidden post-commit SetWalletFlag path.
     database.FailWriteAt(4);
