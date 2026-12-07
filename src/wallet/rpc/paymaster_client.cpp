@@ -68,38 +68,15 @@ namespace wallet {
 using namespace DigiDollar::Paymaster;
 using namespace paymaster_rpc::internal;
 
-namespace {
-
-// Share the durable session schema between status and recovery RPCs.
-RPCResult ClientSessionResult(std::string key, bool include_observed_at)
+// Share the session and retained attempt schema between inspection, receipt and recovery.
+RPCResult PaymasterClientSessionResult(std::string key, bool include_observed_at,
+                                      std::vector<RPCResult> extra_fields)
 {
     std::vector<RPCResult> fields{
         {RPCResult::Type::STR, "request_id", "Canonical request UUID"},
         {RPCResult::Type::STR_HEX, "session_id", "Persistent session identifier"},
         {RPCResult::Type::STR_HEX, "canonical_request_hash", "Hash of the canonical authorized request"},
-        {RPCResult::Type::BOOL, "resume_order_available", "Whether the complete original public order was validated; this grants no payment authorization"},
-        {RPCResult::Type::OBJ, "resume_order", /*optional=*/true, "Exact original send arguments for explicit resumption; never inferred from current defaults", {
-            {RPCResult::Type::STR, "request_id", "Original request UUID"},
-            {RPCResult::Type::STR_HEX, "session_id", "Original session"},
-            {RPCResult::Type::STR_HEX, "canonical_request_hash", "Existing immutable order hash"},
-            {RPCResult::Type::STR, "to_address", "Original recipient"},
-            {RPCResult::Type::NUM, "requested_amount_cents", "Original entered amount"},
-            {RPCResult::Type::NUM, "maximum_paymaster_fee_cents", "Original fee ceiling"},
-            {RPCResult::Type::NUM, "maximum_provider_attempts", "Original attempt limit"},
-            {RPCResult::Type::STR, "fee_mode", "Original paymaster or auto mode"},
-            {RPCResult::Type::STR, "privacy", "Original privacy profile"},
-            {RPCResult::Type::STR, "selection", "Original selection policy"},
-            {RPCResult::Type::BOOL, "subtract_paymaster_fee_from_amount", "Original amount semantics"},
-            {RPCResult::Type::BOOL, "send_all_spendable_dd", "Original sweep selection"},
-            {RPCResult::Type::BOOL, "selection_constraint_known", "Whether original provider-selection constraints were retained"},
-            {RPCResult::Type::STR_HEX, "preferred_provider_id", true, "Fixed original provider, when selected"},
-            {RPCResult::Type::STR_HEX, "preferred_offer_id", true, "Fixed original offer, when selected"},
-            {RPCResult::Type::ARR, "selected_inputs", "Original ordered DD inputs; omit explicit send inputs when resuming a sweep", {{RPCResult::Type::OBJ, "", "Original input", {
-                {RPCResult::Type::STR_HEX, "txid", "Creating transaction"},
-                {RPCResult::Type::NUM, "vout", "Output index"},
-            }}}},
-        }},
-        {RPCResult::Type::STR, "resume_order_error", /*optional=*/true, "Why replay metadata is unavailable; payment observations and signed recovery remain usable"},
+        PaymasterResumeOrderAvailableResult(), PaymasterResumeOrderResult(), PaymasterResumeOrderErrorResult(),
         {RPCResult::Type::NUM, "requested_amount_cents", /*optional=*/true, "Original wallet-local amount; exact total outflow in subtract mode"},
         {RPCResult::Type::BOOL, "subtract_paymaster_fee_from_amount", /*optional=*/true, "Whether the service fee is deducted from requested_amount_cents"},
         {RPCResult::Type::BOOL, "send_all_spendable_dd", /*optional=*/true, "Whether the session is bound to all ordinary spendable DD"},
@@ -133,14 +110,25 @@ RPCResult ClientSessionResult(std::string key, bool include_observed_at)
             }},
         }},
         {RPCResult::Type::NUM, "provider_attempts", "Number of persistent provider attempts"},
+        {RPCResult::Type::STR_HEX, "attempt_id", /*optional=*/true, "Latest durable provider attempt"},
+        {RPCResult::Type::STR, "attempt_state", /*optional=*/true, "Authoritative provider attempt state"},
+        {RPCResult::Type::STR_HEX, "capacity_snapshot_id", /*optional=*/true, "Validated provider capacity snapshot"},
+        {RPCResult::Type::STR_HEX, "quote_id", /*optional=*/true, "Bound provider quote"},
+        {RPCResult::Type::NUM_TIME, "expires_at", /*optional=*/true, "Current intent, quote or retry deadline"},
+        {RPCResult::Type::STR_HEX, "unsigned_txid", /*optional=*/true, "Witness-free transaction identifier"},
+        {RPCResult::Type::STR_HEX, "template_commitment", /*optional=*/true, "Exact collaborative transaction template"},
+        {RPCResult::Type::STR_HEX, "authorization_commitment", /*optional=*/true, "Exact client authorization commitment"},
+        {RPCResult::Type::BOOL, "authorization_required", /*optional=*/true, "Whether explicit approval is required"},
+        {RPCResult::Type::BOOL, "authorization_accepted", /*optional=*/true, "Whether the exact authorization was durably accepted"},
+        {RPCResult::Type::NUM_TIME, "authorization_accepted_at", /*optional=*/true, "Durable acceptance time"},
+        {RPCResult::Type::STR, "psbt", /*optional=*/true, "Retained collaborative PSBT"},
     };
     if (include_observed_at) {
         fields.emplace_back(RPCResult::Type::NUM_TIME, "observed_at", "Time the current action capabilities were evaluated");
     }
+    for (auto& field : extra_fields) fields.push_back(std::move(field));
     return RPCResult{RPCResult::Type::OBJ, std::move(key), "The authoritative persistent session", std::move(fields)};
 }
-
-} // namespace
 
 RPCHelpMan getpaymasterclientinfo()
 {
@@ -243,7 +231,7 @@ RPCHelpMan getdigidollarsendsession()
                                                                                                                  {"session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Persistent 256-bit session identifier"},
                                                                                                              }},
         },
-        ClientSessionResult("", /*include_observed_at=*/true),
+        PaymasterClientSessionResult("", /*include_observed_at=*/true, {}),
         RPCExamples{HelpExampleCli("getdigidollarsendsession", "'{\"request_id\":\"550e8400-e29b-41d4-a716-446655440000\"}'")},
         PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
             std::shared_ptr<CWallet> wallet = GetWalletForJSONRPCRequest(request);
@@ -391,7 +379,7 @@ RPCHelpMan resolvepaymastersession()
         },
         RPCResult{RPCResult::Type::OBJ, "", "Authoritative local recovery state", {
                                                                                       {RPCResult::Type::STR, "action", "Performed local action"},
-                                                                                      ClientSessionResult("session", /*include_observed_at=*/false),
+                                                                                      PaymasterClientSessionResult("session", /*include_observed_at=*/false, {}),
                                                                                        {RPCResult::Type::OBJ, "attempt", /*optional=*/false, "Selected persistent attempt, or null when none exists", {
                                                                                                                                                                               {RPCResult::Type::STR_HEX, "attempt_id", "Persistent attempt identifier"},
                                                                                                                                                                               {RPCResult::Type::STR_HEX, "provider_id", "Provider identifier"},

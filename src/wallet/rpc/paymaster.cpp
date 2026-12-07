@@ -102,6 +102,41 @@ RPCResult PaymasterStatusResult()
             "success, canceled, failed, conflicted, pending, or unknown; success requires a locally confirmed recipient payment"};
 }
 
+RPCResult PaymasterResumeOrderAvailableResult(bool optional)
+{
+    return {RPCResult::Type::BOOL, "resume_order_available", optional, "Whether the complete original public order was validated; this grants no payment authorization"};
+}
+
+RPCResult PaymasterResumeOrderResult()
+{
+    return {RPCResult::Type::OBJ, "resume_order", /*optional=*/true, "Exact original send arguments for explicit resumption; never inferred from current defaults", {
+        {RPCResult::Type::STR, "request_id", "Original request UUID"},
+        {RPCResult::Type::STR_HEX, "session_id", "Original session"},
+        {RPCResult::Type::STR_HEX, "canonical_request_hash", "Existing immutable order hash"},
+        {RPCResult::Type::STR, "to_address", "Original recipient"},
+        {RPCResult::Type::NUM, "requested_amount_cents", "Original entered amount"},
+        {RPCResult::Type::NUM, "maximum_paymaster_fee_cents", "Original fee ceiling"},
+        {RPCResult::Type::NUM, "maximum_provider_attempts", "Original attempt limit"},
+        {RPCResult::Type::STR, "fee_mode", "Original paymaster or auto mode"},
+        {RPCResult::Type::STR, "privacy", "Original privacy profile"},
+        {RPCResult::Type::STR, "selection", "Original selection policy"},
+        {RPCResult::Type::BOOL, "subtract_paymaster_fee_from_amount", "Original amount semantics"},
+        {RPCResult::Type::BOOL, "send_all_spendable_dd", "Original sweep selection"},
+        {RPCResult::Type::BOOL, "selection_constraint_known", "Whether original provider-selection constraints were retained"},
+        {RPCResult::Type::STR_HEX, "preferred_provider_id", true, "Fixed original provider, when selected"},
+        {RPCResult::Type::STR_HEX, "preferred_offer_id", true, "Fixed original offer, when selected"},
+        {RPCResult::Type::ARR, "selected_inputs", "Original ordered DD inputs; omit explicit send inputs when resuming a sweep", {{RPCResult::Type::OBJ, "", "Original input", {
+            {RPCResult::Type::STR_HEX, "txid", "Creating transaction"},
+            {RPCResult::Type::NUM, "vout", "Output index"},
+        }}}},
+    }};
+}
+
+RPCResult PaymasterResumeOrderErrorResult()
+{
+    return {RPCResult::Type::STR, "resume_order_error", /*optional=*/true, "Why replay metadata is unavailable; payment observations and signed recovery remain usable"};
+}
+
 RPCResult PaymasterOutcomeResult(bool optional)
 {
     return {RPCResult::Type::STR, "outcome", optional,

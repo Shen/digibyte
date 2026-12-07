@@ -39,8 +39,13 @@ RPCResult PaymasterPaymentViewResult();
 RPCResult PaymasterObservationAvailableResult();
 RPCResult PaymasterStatusResult();
 RPCResult PaymasterConfirmationStateResult();
+RPCResult PaymasterResumeOrderAvailableResult(bool optional = false);
+RPCResult PaymasterResumeOrderResult();
+RPCResult PaymasterResumeOrderErrorResult();
 RPCResult PaymasterOutcomeResult(bool optional = false);
 RPCResult PaymasterRecoverySuggestedAtResult();
+RPCResult PaymasterClientSessionResult(std::string key, bool include_observed_at,
+                                      std::vector<RPCResult> extra_fields);
 RPCResult PaymasterTransportResult();
 RPCHelpMan getpaymasterclientinfo();
 RPCHelpMan getdigidollarsendsession();

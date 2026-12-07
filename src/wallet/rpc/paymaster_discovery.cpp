@@ -307,6 +307,8 @@ RPCHelpMan requestpaymasterquote()
                                                                                             {RPCResult::Type::STR, "session_state", "Authoritative wallet session state"},
                                                                                             {RPCResult::Type::STR, "pending_phase", /*optional=*/true, "Outstanding asynchronous phase"},
                                                                                             {RPCResult::Type::BOOL, "final", "Whether the session is terminal"},
+                                                                                            PaymasterResumeOrderAvailableResult(/*optional=*/true),
+                                                                                            PaymasterResumeOrderResult(), PaymasterResumeOrderErrorResult(),
                                                                                             PaymasterObservationAvailableResult(), PaymasterStatusResult(),
                                                                                             {RPCResult::Type::BOOL, "payment_confirmed", "Validated recipient payment has positive local confirmation depth"},
                                                                                             PaymasterPaymentViewResult(),
