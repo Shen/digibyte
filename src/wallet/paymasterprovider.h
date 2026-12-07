@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -349,6 +350,11 @@ bool SetPaymasterProviderPoolEntries(
 bool GetPaymasterProviderPoolEntries(
     const CWallet& wallet,
     std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& entries);
+
+/** Collect maintenance sources and manually unavailable pool outputs with cs_wallet held. */
+bool ReadUnavailableProviderPoolInputs(const CWallet& wallet,
+    const std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& entries,
+    std::set<COutPoint>& unavailable_inputs, std::string& error);
 
 /** Readiness uses the shared pool rules and respects ordinary/manual wallet locks. */
 DigiDollar::Paymaster::ProviderPoolReadiness GetPaymasterProviderPoolReadiness(

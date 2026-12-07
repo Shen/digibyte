@@ -1319,6 +1319,18 @@ static bool ProviderPoolInputIsLocked(const CWallet& wallet, const ProviderPoolE
                                                : wallet.IsOrdinaryLockedCoin(entry.outpoint);
 }
 
+bool ReadUnavailableProviderPoolInputs(const CWallet& wallet, const std::vector<ProviderPoolEntry>& entries,
+                                       std::set<COutPoint>& unavailable_inputs, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!ReadProtectedMaintenanceInputs(wallet, unavailable_inputs, error)) return false;
+    for (const ProviderPoolEntry& entry : entries) {
+        if (ProviderPoolInputIsLocked(wallet, entry))
+            unavailable_inputs.insert(entry.outpoint);
+    }
+    return true;
+}
+
 ProviderPoolReadiness GetPaymasterProviderPoolReadiness(
     const CWallet& wallet, const std::vector<ProviderPoolEntry>& entries,
     const ProviderPolicy& policy, int32_t tip_height,
@@ -1327,117 +1339,13 @@ ProviderPoolReadiness GetPaymasterProviderPoolReadiness(
     LOCK(wallet.cs_wallet);
     std::set<COutPoint> unavailable_inputs;
     std::string error;
-    if (!ReadProtectedMaintenanceInputs(wallet, unavailable_inputs, error)) {
+    if (!ReadUnavailableProviderPoolInputs(wallet, entries, unavailable_inputs, error)) {
         ProviderPoolReadiness result;
         result.errors.push_back(error);
         return result;
     }
-    for (const ProviderPoolEntry& entry : entries) {
-        if (ProviderPoolInputIsLocked(wallet, entry))
-            unavailable_inputs.insert(entry.outpoint);
-    }
     return EvaluateProviderPoolReadiness(entries, policy, tip_height,
                                          minimum_confirmations, unavailable_inputs);
-}
-
-bool PaymasterStore::ReserveOperationalSlotForLegacyFixture(CWallet& wallet,
-                                     const uint256& reservation_id,
-                                     bool require_carrier,
-                                     int32_t tip_height,
-                                     int32_t minimum_confirmations,
-                                     int64_t now,
-                                     std::vector<ProviderPoolEntry>& reserved,
-                                     std::string& error)
-{
-    error.clear();
-    reserved.clear();
-    if (reservation_id.IsNull() || tip_height < 0 || minimum_confirmations <= 0 || now <= 0) {
-        error = "PAYMASTER_INVALID_POOL_RESERVATION";
-        return false;
-    }
-    LOCK(wallet.cs_wallet);
-    WalletBatch batch{wallet.GetDatabase()};
-    ProviderPolicy policy;
-    std::vector<ProviderPoolEntry> entries;
-    if (!batch.ReadPaymasterPolicy(policy)) {
-        error = "PAYMASTER_POLICY_NOT_FOUND";
-        return false;
-    }
-    if (!batch.ReadPaymasterProviderPool(entries)) {
-        error = "PAYMASTER_POOLS_NOT_PREPARED";
-        return false;
-    }
-
-    for (const ProviderPoolEntry& entry : entries) {
-        if (entry.reservation_id == reservation_id) reserved.push_back(entry);
-    }
-    if (!reserved.empty()) {
-        const size_t expected_count = require_carrier ? 2 : 1;
-        const bool exact = reserved.size() == expected_count &&
-                           std::all_of(reserved.begin(), reserved.end(), [](const ProviderPoolEntry& entry) {
-                               return entry.purpose == PoolPurpose::OPERATIONAL &&
-                                      entry.state == PoolEntryState::RESERVED;
-                           }) &&
-                           std::count_if(reserved.begin(), reserved.end(), [](const ProviderPoolEntry& entry) {
-                               return entry.asset == PoolAsset::DGB;
-                           }) == 1 &&
-                           std::count_if(reserved.begin(), reserved.end(), [](const ProviderPoolEntry& entry) {
-                               return entry.asset == PoolAsset::DD_CARRIER;
-                           }) == (require_carrier ? 1 : 0);
-        if (exact) return true;
-        reserved.clear();
-        error = "PAYMASTER_POOL_RESERVATION_CONFLICT";
-        return false;
-    }
-
-    std::set<COutPoint> maintenance_sources;
-    if (!ReadProtectedMaintenanceInputs(wallet, maintenance_sources, error)) return false;
-    const auto confirmed_available = [&](const ProviderPoolEntry& entry) {
-        return entry.purpose == PoolPurpose::OPERATIONAL &&
-               maintenance_sources.count(entry.outpoint) == 0 &&
-               !ProviderPoolInputIsLocked(wallet, entry) &&
-               entry.state == PoolEntryState::AVAILABLE && entry.confirmation_height > 0 &&
-               tip_height - entry.confirmation_height + 1 >= minimum_confirmations;
-    };
-    std::vector<size_t> candidates(entries.size());
-    for (size_t i = 0; i < entries.size(); ++i)
-        candidates[i] = i;
-    std::sort(candidates.begin(), candidates.end(), [&](size_t a, size_t b) {
-        return entries[a].outpoint < entries[b].outpoint;
-    });
-    std::optional<size_t> dgb_index;
-    std::optional<size_t> carrier_index;
-    for (const size_t index : candidates) {
-        const ProviderPoolEntry& entry = entries[index];
-        if (!confirmed_available(entry)) continue;
-        if (!dgb_index && entry.asset == PoolAsset::DGB &&
-            IsProviderOperationalDGBValue(entry.dgb_value, policy.maximum_network_fee)) {
-            dgb_index = index;
-        } else if (require_carrier && !carrier_index && entry.asset == PoolAsset::DD_CARRIER &&
-                   IsProviderCarrierUsable(entry.carrier_value, &policy)) {
-            carrier_index = index;
-        }
-    }
-    if (!dgb_index || (require_carrier && !carrier_index)) {
-        error = "PAYMASTER_OPERATIONAL_SLOT_MISSING";
-        return false;
-    }
-    entries[*dgb_index].state = PoolEntryState::RESERVED;
-    entries[*dgb_index].reservation_id = reservation_id;
-    entries[*dgb_index].updated_at = now;
-    reserved.push_back(entries[*dgb_index]);
-    if (carrier_index) {
-        entries[*carrier_index].state = PoolEntryState::RESERVED;
-        entries[*carrier_index].reservation_id = reservation_id;
-        entries[*carrier_index].updated_at = now;
-        reserved.push_back(entries[*carrier_index]);
-    }
-    if (!batch.WritePaymasterProviderPool(entries)) {
-        reserved.clear();
-        error = "PAYMASTER_DATABASE_WRITE";
-        return false;
-    }
-    return true;
 }
 
 bool BuildPaymasterCapacityProof(CWallet& wallet,

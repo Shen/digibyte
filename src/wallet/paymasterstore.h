@@ -868,27 +868,6 @@ private:
         std::vector<DigiDollar::Paymaster::ProviderAttempt>& attempts,
         std::optional<PaymasterScan> scan, bool& wrapped) const;
     friend class test::PaymasterLegacyFixtureAccess;
-    // Retained only for constructing and validating historical fixture states.
-    // Productive callers use the atomic payment/capacity and reconciliation
-    // operations above; these legacy paths are not application APIs.
-    bool ReserveInputs(const std::string& request_id,
-                       const std::vector<std::pair<COutPoint, DigiDollar::Paymaster::ReservationRole>>& inputs,
-                       DigiDollar::Paymaster::FeeMode used_mode,
-                       int64_t now,
-                       std::string& error);
-    bool AddAttempt(const std::string& request_id,
-                    DigiDollar::Paymaster::ProviderAttempt attempt,
-                    std::string& error);
-    bool RecordClientFinalObservation(const std::string& request_id,
-                                      const uint256& attempt_id,
-                                      bool confirmed,
-                                      int64_t now,
-                                      std::string& error);
-    static bool ReserveOperationalSlotForLegacyFixture(
-        CWallet& wallet, const uint256& reservation_id, bool require_carrier,
-        int32_t tip_height, int32_t minimum_confirmations, int64_t now,
-        std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& reserved,
-        std::string& error);
     bool ReconcileCurrentFinalTransaction(const CTransaction& transaction,
                                           bool allow_final_prune,
                                           int64_t now, std::string& error);

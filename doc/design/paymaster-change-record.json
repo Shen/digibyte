@@ -367,6 +367,12 @@
       "reused_api": "util::int128_t, util::uint128_t (unchanged).",
       "ordinary_callers": "None; test only.",
       "regressions": "test_digibyte --run_test=int128_tests on MSVC and on a GCC/Clang build."
+    },
+    "src/Makefile.test_util.include": {
+      "purpose": "Compile the four historical Paymaster fixture operations into test utilities for native and Qt tests.",
+      "reused_api": "Existing libtest_util source list, MSVC Makefile generator and ENABLE_WALLET configuration.",
+      "ordinary_callers": "Wallet and wallet-disabled native/Qt test builds use the existing utility library. Product wallet targets do not link the fixtures.",
+      "regressions": "Build native and Qt test targets, including wallet-disabled tests. Run paymaster_wallet_store_tests, paymaster_wallet_identity_tests and PaymasterWidgetTests."
     }
   },
   "scope_authorization": {

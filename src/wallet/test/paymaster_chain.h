@@ -31,31 +31,18 @@ class PaymasterLegacyFixtureAccess
 public:
     static bool ReserveInputs(PaymasterStore& store, const std::string& request_id,
         const std::vector<std::pair<COutPoint, DigiDollar::Paymaster::ReservationRole>>& inputs,
-        DigiDollar::Paymaster::FeeMode used_mode, int64_t now, std::string& error)
-    {
-        return store.ReserveInputs(request_id, inputs, used_mode, now, error);
-    }
+        DigiDollar::Paymaster::FeeMode used_mode, int64_t now, std::string& error);
 
     static bool AddAttempt(PaymasterStore& store, const std::string& request_id,
-        DigiDollar::Paymaster::ProviderAttempt attempt, std::string& error)
-    {
-        return store.AddAttempt(request_id, std::move(attempt), error);
-    }
+        DigiDollar::Paymaster::ProviderAttempt attempt, std::string& error);
 
     static bool RecordClientFinalObservation(PaymasterStore& store, const std::string& request_id,
-        const uint256& attempt_id, bool confirmed, int64_t now, std::string& error)
-    {
-        return store.RecordClientFinalObservation(request_id, attempt_id, confirmed, now, error);
-    }
+        const uint256& attempt_id, bool confirmed, int64_t now, std::string& error);
 
     static bool ReserveOperationalSlot(CWallet& wallet, const uint256& reservation_id,
         bool require_carrier, int32_t tip_height, int32_t minimum_confirmations,
         int64_t now, std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& reserved,
-        std::string& error)
-    {
-        return PaymasterStore::ReserveOperationalSlotForLegacyFixture(wallet, reservation_id,
-            require_carrier, tip_height, minimum_confirmations, now, reserved, error);
-    }
+        std::string& error);
 };
 } // namespace test
 
