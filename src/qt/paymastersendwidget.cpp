@@ -3449,6 +3449,10 @@ bool PaymasterSendWidget::updatePaymasterSessionView(
         updatePaymasterFocusMode();
         return false;
     }
+    if (m_paymasterNoticeClearOnObservation && snapshot.authoritative &&
+        !snapshot.confirmation_state.isEmpty() && snapshot.confirmation_state != QStringLiteral("unknown")) {
+        setPaymasterNotice({});
+    }
     if (snapshot.allowed_actions.contains(QStringLiteral("resume")) &&
         !m_send.view().sendTemplate.isArray() && !m_send.view().restoredSendParams.isArray()) {
         setPaymasterNotice(DigiDollarSendWidget::tr(
@@ -3966,7 +3970,8 @@ void PaymasterSendWidget::observePaymasterSession(
                 guard->m_closeSessionAfterObservation = false;
                 if (required_action == QStringLiteral("refresh")) {
                     guard->setPaymasterNotice(DigiDollarSendWidget::tr(
-                        "Status is temporarily unavailable. Checks continue automatically; the existing payment and its reserved funds remain protected."));
+                        "Status is temporarily unavailable. Checks continue automatically; the existing payment and its reserved funds remain protected."),
+                        DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
                     guard->setPaymasterBusy(false);
                     guard->schedulePaymasterPoll(/*state_changed=*/false);
                     return;
@@ -4331,8 +4336,10 @@ void PaymasterSendWidget::cancelUnsignedPaymasterSession(bool confirm)
         });
 }
 
-void PaymasterSendWidget::setPaymasterNotice(const QString& text, DigiDollarStatus::Kind kind)
+void PaymasterSendWidget::setPaymasterNotice(const QString& text, DigiDollarStatus::Kind kind,
+                                            bool clear_on_observation)
 {
+    m_paymasterNoticeClearOnObservation = clear_on_observation && !text.isEmpty();
     DigiDollarStatus::SetBanner(m_paymasterNotice, kind);
     const bool warning = kind == DigiDollarStatus::Kind::ACTION || kind == DigiDollarStatus::Kind::ERR;
     m_paymasterNotice->setText(warning && !text.isEmpty() ? QStringLiteral("! ") + text : text);
@@ -4648,11 +4655,17 @@ void PaymasterSendWidget::handleAlternativePaymasterRecoveryResult(
         m_send.observationFailed();
         stopPaymasterPolling();
         const QString code = PaymasterQt::StableCode(error);
+        static const QRegularExpression recovery_code{QStringLiteral("^PAYMASTER_[A-Z0-9_]{1,96}$")};
+        if (recovery_code.match(code).hasMatch()) {
+            LogPrintf("Paymaster client recovery failed: %s\n", code.toStdString());
+        }
         m_paymasterStateValue->setText(DigiDollarSendWidget::tr("Recovery status unavailable: %1")
             .arg(code.isEmpty() ? error.message : code));
-        setPaymasterNotice(code == QLatin1String("PAYMASTER_NO_ELIGIBLE_RECOVERY_PROVIDER")
+        const bool no_recovery_provider = code == QLatin1String("PAYMASTER_NO_ELIGIBLE_RECOVERY_PROVIDER");
+        setPaymasterNotice(no_recovery_provider
             ? DigiDollarSendWidget::tr("Cancellation needs a different eligible Paymaster to fund the return. The wallet found none and did not sign a cancellation in this attempt. Your original payment remains open. Check its status and try cancellation again when a different Paymaster is available.")
-            : DigiDollarSendWidget::tr("The recovery outcome is still unclear. It may already be signed or submitted. Status checks continue automatically for this transfer; no additional recovery signature or submission is requested. Reserved funds remain protected."));
+            : DigiDollarSendWidget::tr("The recovery outcome is still unclear. It may already be signed or submitted. Status checks continue automatically for this transfer; no additional recovery signature or submission is requested. Reserved funds remain protected."),
+            DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/!no_recovery_provider);
         setPaymasterBusy(false);
         schedulePaymasterPoll(/*state_changed=*/false);
         return;

@@ -202,7 +202,8 @@ private:
     /** Clear presentation only after Core confirms absence or unsigned closure. */
     void clearClosedPaymasterSession();
     void closeUnusablePaymasterOffer(const QString& reason, bool allow_cancel = true);
-    void setPaymasterNotice(const QString& text, DigiDollarStatus::Kind kind = DigiDollarStatus::Kind::ACTION);
+    void setPaymasterNotice(const QString& text, DigiDollarStatus::Kind kind = DigiDollarStatus::Kind::ACTION,
+                            bool clear_on_observation = false);
     void executeAlternativePaymasterRecovery(bool allow_unlock, bool retry_transport = false);
     PaymasterRecoveryConfirmationSelection paymasterRecoveryConfirmationSelection(
         const UniValue& recovery) const;
@@ -237,6 +238,7 @@ private:
     bool m_privacy{false};
     // Fee section
     QLabel* m_paymasterNotice{nullptr};
+    bool m_paymasterNoticeClearOnObservation{false};
     QString m_paymasterClosureReason;
     QFrame* m_feeFrame{nullptr};
     QGridLayout* m_feeLayout{nullptr};

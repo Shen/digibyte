@@ -8891,13 +8891,14 @@ void PaymasterWidgetTests::paymasterClientLiveRecoveryProgresses()
 void PaymasterWidgetTests::paymasterClientRecoveryErrorKeepsObserving_data()
 {
     QTest::addColumn<QString>("failure_stage");
-    for (const char* stage : {"user_signed", "final_committed", "broadcast", "unknown_disposition"})
+    for (const char* stage : {"before_signature", "user_signed", "final_committed", "broadcast", "unknown_disposition"})
         QTest::newRow(stage) << QString::fromLatin1(stage);
 }
 
 void PaymasterWidgetTests::paymasterClientRecoveryErrorKeepsObserving()
 {
     QFETCH(QString, failure_stage);
+    const bool before_signature = failure_stage == QLatin1String("before_signature");
     TestChain100Setup test;
     auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
     test.m_node.wallet_loader = loader.get();
@@ -8962,11 +8963,19 @@ void PaymasterWidgetTests::paymasterClientRecoveryErrorKeepsObserving()
             if (!failed) return PaymasterSessionView("PENDING_PROVIDER", "user_psbt", "USER_SIGNED");
             ++observations_after_error;
             if (observations_after_error == 1) throw ProviderApplicationError("PAYMASTER_RECOVERY_DATABASE_READ");
+            if (before_signature) {
+                if (observations_after_error == 2) return recovery_snapshot("request_ready", false);
+                return PaymasterSessionView("PENDING_PROVIDER", "user_psbt", "USER_SIGNED");
+            }
             return recovery_snapshot(failure_stage == QLatin1String("user_signed") ? "user_signed" : "final_committed",
                                      observations_after_error >= 3);
         }
         if (failed || params[1].get_str() != "cancel_to_self") throw std::runtime_error("uncertain recovery must only be observed");
         ++recovery_calls;
+        if (before_signature && recovery_calls == 2) {
+            failed = true;
+            throw ProviderApplicationError("PAYMASTER_DIRECT_CONNECTION_FAILED");
+        }
         if (recovery_calls < 3) return recovery_snapshot(recovery_calls == 1 ? "capacity_pending" : "request_ready", false);
         if (recovery_calls == 3) return recovery_snapshot("response_validated", false);
         authorized = params[2].find_value("recovery_authorization_commitment").get_str() == std::string(64, 'c');
@@ -8984,25 +8993,40 @@ void PaymasterWidgetTests::paymasterClientRecoveryErrorKeepsObserving()
     QVERIFY(QMetaObject::invokeMethod(client, "recoverPaymasterSessionToSelf", Qt::DirectConnection));
     for (int step = 0; step < 4 && !failed; ++step) client->pollPaymasterSession();
     QVERIFY(failed);
-    QVERIFY(authorized);
-    QCOMPARE(reviews, 1);
+    QCOMPARE(authorized, !before_signature);
+    const int expected_reviews = before_signature ? 0 : 1;
+    QCOMPARE(reviews, expected_reviews);
     auto* timer = client->findChild<QTimer*>("paymasterSessionPollTimer");
     QVERIFY(timer && timer->isActive());
-    QVERIFY(form.findChild<QLabel*>("paymasterSessionState")->text().contains("PAYMASTER_RECOVERY_FINAL_STATE_RELOAD_FAILED"));
-    QVERIFY(form.findChild<QLabel*>("paymasterTransferNotice")->text().contains("may already be signed or submitted"));
+    QVERIFY(form.findChild<QLabel*>("paymasterSessionState")->text().contains(before_signature
+        ? QStringLiteral("PAYMASTER_DIRECT_CONNECTION_FAILED")
+        : QStringLiteral("PAYMASTER_RECOVERY_FINAL_STATE_RELOAD_FAILED")));
+    auto* notice = form.findChild<QLabel*>("paymasterTransferNotice");
+    QVERIFY(notice && notice->text().contains("may already be signed or submitted"));
     QVERIFY(!client->m_send.view().observationAvailable);
     QVERIFY(!client->m_send.view().allowedActionsKnown);
     QVERIFY(client->m_send.view().recoveryAuthorizationCommitment.isEmpty());
     QVERIFY(!client->m_send.view().recoveryActive);
     const int mutations = recovery_calls;
-    for (int observation = 0; observation < 3; ++observation) client->pollPaymasterSession();
+    client->pollPaymasterSession();
+    QVERIFY(notice->text().contains("Status is temporarily unavailable"));
+    client->pollPaymasterSession();
+    QVERIFY(notice->text().isEmpty());
+    client->pollPaymasterSession();
     QCOMPARE(observations_after_error, 3);
     QCOMPARE(recovery_calls, mutations);
-    QCOMPARE(reviews, 1);
+    QCOMPARE(reviews, expected_reviews);
     QCOMPARE(recipient_notices, 0);
-    QCOMPARE(recovery_notices, 1);
+    QCOMPARE(recovery_notices, before_signature ? 0 : 1);
     QVERIFY(exact_request);
     QCOMPARE(client->m_send.view().requestId, request_id);
+    if (before_signature) {
+        QCOMPARE(client->m_send.view().artifact, QStringLiteral("user_psbt"));
+        QCOMPARE(client->m_send.view().confirmationState, QStringLiteral("unconfirmed"));
+        QVERIFY(client->m_send.allows(QStringLiteral("cancel_to_self")));
+        QVERIFY(!client->m_send.view().recoveryActive);
+        return;
+    }
     QCOMPARE(client->m_send.view().confirmationState, QStringLiteral("recovery_confirmed"));
     QVERIFY(!timer->isActive());
     client->pollPaymasterSession();
