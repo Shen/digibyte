@@ -357,7 +357,9 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
         recovery.capacity_request.provider_id =
             recovery.recovery_provider_id;
         recovery.capacity_request.request_id = recovery.request_id;
-        recovery.capacity_request.session_id = recovery.session_id;
+        // A fresh draft needs a capacity slot of its own. The original
+        // payment session still binds the recovery request and wallet inputs.
+        recovery.capacity_request.session_id = recovery.recovery_id;
         recovery.capacity_request.client_nonce = recovery.client_nonce;
         recovery.capacity_request.funding_model = FundingModel::USER_PAID;
         recovery.capacity_request.requires_carrier =

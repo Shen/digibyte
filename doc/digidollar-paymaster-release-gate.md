@@ -4,6 +4,16 @@
 The checks below are tied to the source state and test executables used on
 December 7, 2026. A later checkout needs its own build and verification record.
 
+## Renewing an expired unsigned recovery (2026-12-07)
+
+On the Windows x64 Release build, the descriptor Regtest expired an unsigned
+draft after the alternate provider had issued its capacity proof and response.
+The same provider accepted a fresh draft inside the existing replay window.
+The expired commitment was rejected, and confirmation settled only the
+newly approved same-input return. Seventeen focused native tests passed with
+1,301 assertions, including legacy recovery validation and provider expiry.
+Logs are in `.ai/paymaster-recovery-capacity/`.
+
 ## Signature exposure during provider interruption (2026-12-07)
 
 The Windows x64 Release daemon, Qt application and focused test binaries

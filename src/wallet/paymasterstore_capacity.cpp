@@ -992,7 +992,7 @@ bool ValidatePersistedRecoveryCapacityRequestAuthority(
             validation_error) ||
         request.provider_id != recovery.recovery_provider_id ||
         request.request_id != recovery.request_id ||
-        request.session_id != recovery.session_id ||
+        !IsAlternativeRecoveryCapacitySession(request.session_id, recovery.session_id, recovery.recovery_id) ||
         request.client_nonce != recovery.client_nonce ||
         !recovery.recovery_provider_identity_key.IsFullyValid() ||
         GetPaymasterId(recovery.recovery_provider_identity_key) !=

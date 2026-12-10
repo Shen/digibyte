@@ -79,7 +79,9 @@ uint256 GetDirectReplayKey(const DirectPayload& payload)
                << result->result.result_sequence;
     } else if (const auto* request =
                    std::get_if<AlternativeRecoveryRequest>(&payload)) {
-        hasher << request->original_commit_key;
+        // The capacity session separates fresh recovery drafts of the same
+        // payment. Changing the payload inside one draft still conflicts.
+        hasher << request->original_commit_key << request->capacity_request.session_id;
     } else if (const auto* response =
                    std::get_if<AlternativeRecoveryResponse>(&payload)) {
         hasher << response->recovery_id << response->recovery_request_hash

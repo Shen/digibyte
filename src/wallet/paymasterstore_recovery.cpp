@@ -1436,7 +1436,7 @@ bool PaymasterStore::CommitProviderAlternativeRecoveryQuote(
     if (!ReadProviderCapacityRequestForContinuation(
             batch, identity, expected_genesis,
             recovery.recovery_provider_id, recovery.request_id,
-            recovery.session_id, recovery.client_nonce, effective_now,
+            recovery.capacity_request.session_id, recovery.client_nonce, effective_now,
             capacity_request, capacity_proof, capacity_request_hash, error) ||
         capacity_request.funding_model != FundingModel::USER_PAID ||
         capacity_request.requires_carrier !=
@@ -1453,7 +1453,7 @@ bool PaymasterStore::CommitProviderAlternativeRecoveryQuote(
     }
     const uint256 capacity_admission_key = GetProviderRequestSlotKey(
         recovery.recovery_provider_id, recovery.request_id,
-        recovery.session_id);
+        capacity_request.session_id);
     if (capacity_admission_key.IsNull() ||
         recovery.recovery_request_hash.IsNull() ||
         recovery.recovery_response.recovery_commit_key.IsNull()) {
@@ -1643,7 +1643,7 @@ bool PaymasterStore::ValidateProviderAlternativeRecoveryPreSignatureAuthorizatio
     if (!ReadProviderCapacityRequestForContinuation(
             batch, identity, expected_genesis,
             persisted.recovery_provider_id, persisted.request_id,
-            persisted.session_id, persisted.client_nonce, now,
+            persisted.capacity_request.session_id, persisted.client_nonce, now,
             capacity_request, capacity_proof, capacity_request_hash, error) ||
         capacity_request.funding_model != FundingModel::USER_PAID ||
         capacity_request.requires_carrier !=

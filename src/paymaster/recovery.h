@@ -431,6 +431,11 @@ uint256 GetAlternativeRecoveryId(
     const uint256& session_id,
     const PaymasterId& recovery_provider_id,
     const uint256& client_nonce);
+/** New capacity requests use the recovery ID. The original session ID
+ * remains valid for exact continuation of legacy recovery records. */
+bool IsAlternativeRecoveryCapacitySession(const uint256& capacity_session_id,
+                                          const uint256& original_session_id,
+                                          const uint256& recovery_id);
 uint256 GetAlternativeRecoveryInputControlHash(
     const AlternativeRecoveryRequest& request,
     const COutPoint& outpoint);

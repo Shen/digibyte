@@ -256,6 +256,23 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             return False
 
         self.wait_until(recovery_prepared)
+        expired_draft = prepared
+        assert_equal(expired_draft["authorization_accepted"], False)
+
+        self.log.info("Prepare a fresh return with the same provider after an unsigned draft expires")
+        mocktime = expired_draft["expires_at"] + 1
+        for node in (alternate_node, observer, client_node):
+            node.setmocktime(mocktime)
+        alternate.getpaymastersafetystatus()
+        after_expiry = client.resolvepaymastersession(lookup, "refresh")
+        assert_equal(after_expiry["recovery"], None)
+        assert_equal(after_expiry["session"]["reserved_user_inputs"], original_inputs)
+        assert_equal(client.getpaymasterclientsafetystatus(), signed_budget)
+        # Keep the provider alive and inside its replay retention window. The
+        # first capacity and recovery request both reached its inbox.
+        self.wait_until(recovery_prepared)
+        assert prepared["recovery_id"] != expired_draft["recovery_id"]
+        assert prepared["authorization_commitment"] != expired_draft["authorization_commitment"]
         assert_equal(prepared["authorization_accepted"], False)
         assert_equal(prepared["user_dd_inputs"], original_inputs)
         assert_equal(client.getpaymasterclientsafetystatus(), signed_budget)
@@ -263,7 +280,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         returned = sum(output["amount_cents"] for output in prepared["wallet_returns"])
         assert_equal(returned + fee, client_total)
         commitment = prepared["authorization_commitment"]
-        wrong_commitment = ("1" if commitment[0] == "0" else "0") + commitment[1:]
+        wrong_commitment = expired_draft["authorization_commitment"]
         authorize = {"maximum_recovery_service_fee_cents": 100,
                      "recovery_authorization_commitment": commitment}
         assert_raises_rpc_error(-8, "PAYMASTER_RECOVERY_AUTHORIZATION_COMMITMENT_MISMATCH",

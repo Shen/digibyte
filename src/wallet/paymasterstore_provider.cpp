@@ -210,8 +210,8 @@ bool PaymasterStore::CheckProviderRecoveryAdmission(
     uint256 persisted_capacity_request_hash;
     if (!ReadProviderCapacityRequestForContinuation(
             batch, identity, request.genesis_hash,
-            request.recovery_provider_id,
-            request.request_id, request.session_id, request.client_nonce, now,
+            request.recovery_provider_id, request.request_id,
+            request.capacity_request.session_id, request.client_nonce, now,
             capacity_request, capacity_proof,
             persisted_capacity_request_hash, error) ||
         CanonicalBytes(capacity_request) !=
@@ -226,7 +226,7 @@ bool PaymasterStore::CheckProviderRecoveryAdmission(
     }
 
     const uint256 request_key = GetProviderRequestSlotKey(
-        request.recovery_provider_id, request.request_id, request.session_id);
+        request.recovery_provider_id, request.request_id, capacity_request.session_id);
     const uint256 capacity_request_hash{Hash(CanonicalBytes(capacity_request))};
     const uint256 recipient_bucket = GetRecipientBudgetBucket(
         budget_ledger, request.wallet_returns.front().script_pub_key);
@@ -1941,6 +1941,34 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
     return true;
 }
 
+/** Find the recovery bound to an exact capacity request, including requests
+ * issued before recovery drafts acquired their own capacity session. */
+static DatabaseReadStatus ReadCapacityRecoveryOwner(WalletBatch& batch,
+    const PaymasterCapacityRequest& request, AlternativeRecoveryRecord& recovery, std::string& error)
+{
+    auto status = batch.ReadPaymasterAlternativeRecoveryWithStatus(request.session_id, recovery);
+    // Capacity session identifiers arrive from peers. A record with an
+    // unrelated binding is not an owner of this proof.
+    if (status == DatabaseReadStatus::NOT_FOUND ||
+        (status == DatabaseReadStatus::FOUND &&
+         (recovery.request_id != request.request_id || recovery.recovery_provider_id != request.provider_id ||
+          recovery.client_nonce != request.client_nonce))) {
+        const auto legacy_id = GetAlternativeRecoveryId(
+            request.request_id, request.session_id, request.provider_id, request.client_nonce);
+        status = batch.ReadPaymasterAlternativeRecoveryWithStatus(legacy_id, recovery);
+    }
+    if (status == DatabaseReadStatus::FOUND &&
+        (!recovery.provider_side || !ValidateAlternativeRecoveryRecordShape(recovery, error) ||
+         CanonicalBytes(recovery.capacity_request) != CanonicalBytes(request))) {
+        if (error.empty()) error = "PAYMASTER_CAPACITY_RECOVERY_BINDING_MISMATCH";
+        return DatabaseReadStatus::READ_ERROR;
+    }
+    if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_RECOVERY_DATABASE_READ";
+    }
+    return status;
+}
+
 bool PaymasterStore::ExpireProviderCapacityReservations(
     int64_t now,
     size_t& expired_reservations,
@@ -2054,10 +2082,14 @@ bool PaymasterStore::ExpireProviderCapacityReservations(
                     return entry.request_key == admission_key;
                 });
         };
+        AlternativeRecoveryRecord recovery_owner;
+        DatabaseReadStatus recovery_status{DatabaseReadStatus::NOT_FOUND};
         // Closed owners retain physical exclusivity through the signed proof
         // expiry. Finish that transition before considering cache compaction,
         // even when cleanup was delayed past its replay-retention horizon.
         if (proof.expires_at <= now) {
+            recovery_status = ReadCapacityRecoveryOwner(batch, request, recovery_owner, error);
+            if (recovery_status != DatabaseReadStatus::FOUND && recovery_status != DatabaseReadStatus::NOT_FOUND) return false;
             const auto held_by = [&](const uint256& key) {
                 return std::any_of(pool.begin(), pool.end(), [&](const auto& entry) {
                     return entry.reservation_id == key;
@@ -2084,16 +2116,9 @@ bool PaymasterStore::ExpireProviderCapacityReservations(
                     }
                 }
             }
-            AlternativeRecoveryRecord recovery;
-            const auto recovery_id = GetAlternativeRecoveryId(proof.request_id, proof.session_id, proof.provider_id, proof.client_nonce);
-            const auto recovery_status = batch.ReadPaymasterAlternativeRecoveryWithStatus(recovery_id, recovery);
-            if (recovery_status != DatabaseReadStatus::FOUND && recovery_status != DatabaseReadStatus::NOT_FOUND) {
-                error = "PAYMASTER_RECOVERY_DATABASE_READ";
-                return false;
-            }
-            if (recovery_status == DatabaseReadStatus::FOUND && recovery.provider_side && recovery.expired &&
-                held_by(recovery.recovery_response.recovery_commit_key)) {
-                if (!CloseExpiredProviderRecovery(recovery_id, now, error)) return false;
+            if (recovery_status == DatabaseReadStatus::FOUND && recovery_owner.expired &&
+                held_by(recovery_owner.recovery_response.recovery_commit_key)) {
+                if (!CloseExpiredProviderRecovery(recovery_owner.recovery_id, now, error)) return false;
                 released_hold = true;
             }
             if (released_hold) {
@@ -2205,21 +2230,7 @@ bool PaymasterStore::ExpireProviderCapacityReservations(
                 bound |= attempt.client_nonce == proof.client_nonce;
             }
         }
-        AlternativeRecoveryRecord recovery;
-        const auto recovery_id = GetAlternativeRecoveryId(proof.request_id, proof.session_id, proof.provider_id, proof.client_nonce);
-        const auto recovery_status = batch.ReadPaymasterAlternativeRecoveryWithStatus(recovery_id, recovery);
-        if (recovery_status != DatabaseReadStatus::FOUND && recovery_status != DatabaseReadStatus::NOT_FOUND) {
-            error = "PAYMASTER_RECOVERY_DATABASE_READ";
-            return false;
-        }
-        if (recovery_status == DatabaseReadStatus::FOUND) {
-            if (!recovery.provider_side || !ValidateAlternativeRecoveryRecordShape(recovery, error)) {
-                if (error.empty()) error = "PAYMASTER_CAPACITY_RECOVERY_BINDING_MISMATCH";
-                return false;
-            }
-            bound = true;
-        }
-        if (bound) {
+        if (bound || recovery_status == DatabaseReadStatus::FOUND) {
             if (signing_horizon_elapsed && !compact_replay()) return false;
             continue;
         }

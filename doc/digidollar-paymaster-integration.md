@@ -200,7 +200,11 @@ Recovery approval uses its own `recovery_authorization_commitment` and exact
 recovery terms. A payment commitment cannot authorize self-recovery, and a
 recovery confirmation cannot be substituted for recipient-payment evidence.
 An explicit recovery retry may set `retry_transport` for one connection
-attempt. Polling keeps the same request and omits that option.
+attempt. Polling keeps the same request and omits that option. After an unsigned
+draft expires, a fresh draft uses its own capacity session and approval while
+keeping the original payment and inputs bound. Existing recovery records can
+still use their original capacity session. Both peers need to support the new
+binding to negotiate a fresh draft.
 Qt's **Choose another Paymaster** draft binds the new request to the exact
 wallet return outpoints of the confirmed recovery and excludes the original
 provider. The replacement cannot settle on a branch that omits its return.

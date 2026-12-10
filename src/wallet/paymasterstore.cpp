@@ -1238,7 +1238,8 @@ bool ValidateAlternativeRecoveryRecordShape(
         recovery.capacity_request.genesis_hash.IsNull() ||
         recovery.capacity_request.provider_id != recovery.recovery_provider_id ||
         recovery.capacity_request.request_id != recovery.request_id ||
-        recovery.capacity_request.session_id != recovery.session_id ||
+        !IsAlternativeRecoveryCapacitySession(recovery.capacity_request.session_id,
+            recovery.session_id, recovery.recovery_id) ||
         recovery.capacity_request.client_nonce != recovery.client_nonce ||
         recovery.capacity_request.requested_slots != 1 ||
         recovery.capacity_request.created_at <= 0 ||

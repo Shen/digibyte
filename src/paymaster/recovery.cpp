@@ -144,7 +144,9 @@ bool ValidateRecoveryBindings(const AlternativeRecoveryParameters& parameters,
     if (parameters.capacity_request.genesis_hash != parameters.genesis_hash ||
         parameters.capacity_request.provider_id != parameters.recovery_provider_id ||
         parameters.capacity_request.request_id != parameters.request_id ||
-        parameters.capacity_request.session_id != parameters.session_id ||
+        !IsAlternativeRecoveryCapacitySession(parameters.capacity_request.session_id, parameters.session_id,
+            GetAlternativeRecoveryId(parameters.request_id, parameters.session_id,
+                parameters.recovery_provider_id, parameters.capacity_request.client_nonce)) ||
         parameters.capacity_request.funding_model != FundingModel::USER_PAID ||
         parameters.capacity_request.requires_carrier !=
             (parameters.service_fee.value > 0 &&
@@ -404,6 +406,14 @@ uint256 GetAlternativeRecoveryId(
     return hasher.GetSHA256();
 }
 
+bool IsAlternativeRecoveryCapacitySession(const uint256& capacity_session_id,
+                                          const uint256& original_session_id,
+                                          const uint256& recovery_id)
+{
+    return !capacity_session_id.IsNull() &&
+           (capacity_session_id == recovery_id || capacity_session_id == original_session_id);
+}
+
 uint256 GetAlternativeRecoveryInputControlHash(
     const AlternativeRecoveryRequest& request,
     const COutPoint& outpoint)
@@ -464,7 +474,9 @@ bool ValidateAlternativeRecoveryRequestEnvelope(
     if (request.capacity_request.genesis_hash != request.genesis_hash ||
         request.capacity_request.provider_id != request.recovery_provider_id ||
         request.capacity_request.request_id != request.request_id ||
-        request.capacity_request.session_id != request.session_id ||
+        !IsAlternativeRecoveryCapacitySession(request.capacity_request.session_id, request.session_id,
+            GetAlternativeRecoveryId(request.request_id, request.session_id,
+                request.recovery_provider_id, request.client_nonce)) ||
         request.capacity_request.client_nonce != request.client_nonce ||
         request.capacity_request.funding_model != FundingModel::USER_PAID ||
         request.capacity_request.requires_carrier !=
