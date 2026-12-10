@@ -252,6 +252,36 @@ base. Store transitions call `ApplyState` with named rules. Run
 `paymaster_reservation_tests` for transition pairs and the relevant wallet
 store or security cases for persistence, retry and reorg effects.
 
+## Wire vectors and public-data baseline
+
+The [fixed vector set](../src/test/paymaster_wire_vectors.h) uses format version 1.
+The C++ test decodes and re-encodes Paymaster messages, checks Core envelope
+validation and verifies the input-control or quote signature. A separate Python
+decoder reads the same fixed JSON payload and recomputes tagged hashes and
+Schnorr verification. Run from the repository root.
+
+```text
+python -m unittest discover -s test/functional -p paymaster_vectors.py -v
+src/test/test_digibyte --run_test=paymaster_wire_tests/public_wire_interoperability_vectors
+python test/functional/test_runner.py --jobs=1 wallet_paymaster_privacy.py wallet_paymaster_failover.py
+```
+
+On Windows, use `build_msvc/x64/Release/test_digibyte.exe` for the native test
+and UTF-8 output for the functional runner. The fixture is JSON inside one or
+more C++ raw strings. Concatenate the text of those strings, then concatenate
+the `wire_hex` array for each message. Genesis and hash fields use displayed
+uint256 byte order. Keys, scripts, signatures and wire bytes are given in
+serialized byte order. The synthetic Schnorr scalars are 1 for the client and
+2 for the provider. The fixture validates message boundaries and signatures
+with synthetic outpoints. The Regtest covers real UTXOs, fee accounting and
+confirmation.
+
+The paid and sponsored privacy variants each mine an ordinary DD transfer and
+a Paymaster transfer. They decode the public transaction and its spent
+outpoints, then use known Regtest pool entries to attribute the DGB slot and
+the paid DD carrier. The failover test separately exercises the boundary
+between a private local client witness and a possibly disclosed witness.
+
 ## Coverage map
 
 Suite names and examples are entry points. Discover neighboring cases in the

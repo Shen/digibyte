@@ -17,6 +17,28 @@ The provider validates exact transaction intent and its own exposure rather
 than trusting client PSBT metadata. Encrypted transport is not provider identity.
 The GUI cannot grant authority by displaying an offer or clearing a form.
 
+## What each observer can see
+
+These are the existing public user-paid and sponsored single-transfer paths.
+Funding mode changes the DD outputs and provider inputs. Both modes use the
+same Direct authentication, quote and signature sequence.
+
+| Observer | Data available at that boundary |
+|---|---|
+| Discovery peer | The signed provider announcement includes identity, reachability, offer terms, and admission outpoints with their creating transactions. The announcement contains no client order, recipient or operational capacity proof. |
+| Direct provider | Before channel authentication the listener sees the connection and the challenge for its provider identity and genesis. After authentication the capacity request gives request/session IDs, nonce, funding class and carrier requirement. The subsequent intent reveals client DD outpoints, exact recipient script and cents, change script and input-control proofs. Once submitted, the provider has the template and usable client transaction witnesses. It can correlate attempts it handles. |
+| Client wallet | The signed capacity proof identifies the provider's proposed operational DGB outpoint and, for a paid quote with a service fee, the DD carrier. The client can compare these against admission announcements and prior offers. The quote adds the full set of transaction inputs, outputs and both fees. |
+| Merchant | A merchant can verify the receipt against its destination and confirmed DD amount. From the public transaction it can also see input outpoints and other outputs. Disclosure of an invoice, identity or a local request ID requires a separate channel. |
+| Transport intermediary | BIP324 protects Direct message content. Socket endpoints, timing and traffic size can still be observable. Tor changes who sees each connection endpoint. It leaves the transaction's public contents intact and provides no guarantee against timing correlation. |
+| Blockchain observer | An ordinary DD transfer and either Paymaster mode expose the DD transfer type, input outpoints, witness, recipient/change scripts, DGB amounts and DD cents encoded in transfer metadata. The paid mode exposes its extra DD output. Fees below 100 cents are combined with a carrier return, while fees of 100 cents or more use a standalone output. A sponsored transfer has no service-fee output or funding-mode label. Public knowledge of slot funding, amounts and spending patterns may link activity across orders. Reusing an input across provider attempts discloses a common outpoint to each provider that received that intent, even if only one variant becomes public. |
+| Local logs and wallet data | Logs depend on debug categories. Network diagnostics can reveal connection and message information, wallet/relay diagnostics can disclose transaction IDs or failures, and status inspection can reveal order IDs. Wallet records contain exact authority and transaction artifacts. Limit access to both and use synthetic test data when exporting diagnostics. |
+
+The [public-data Regtest comparison](digidollar-paymaster-testing.md#wire-vectors-and-public-data-baseline)
+checks actual mined transactions and uses a separate wallet-side slot list to
+attribute inputs. Addresses and amounts are directly visible. Ownership and the
+identity of the recipient, any provider inference from public data, and the
+connection that originated relay require outside evidence or inference.
+
 ## Required invariants and review locations
 
 | Invariant | Implementation / verification focus |

@@ -16,9 +16,12 @@
 #include <paymaster/wire.h>
 #include <script/standard.h>
 #include <streams.h>
+#include <test/paymaster_wire_vectors.h>
 #include <test/util/setup_common.h>
 #include <test/util/txmempool.h>
 #include <txmempool.h>
+#include <univalue.h>
+#include <util/strencodings.h>
 #include <validation.h>
 
 #include <algorithm>
@@ -336,6 +339,72 @@ void CheckRequestIdDecodingBound(T sample = {})
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_wire_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(public_wire_interoperability_vectors)
+{
+    UniValue fixture;
+    BOOST_REQUIRE(fixture.read(PAYMASTER_WIRE_VECTORS));
+    BOOST_REQUIRE(fixture.isObject());
+    BOOST_REQUIRE_EQUAL(fixture["format_version"].getInt<int>(), 1);
+    const int64_t now{fixture["now"].getInt<int64_t>()};
+    const XOnlyPubKey client_key{ParseHex(fixture["client_output_key"].get_str())};
+    const XOnlyPubKey provider_key{ParseHex(fixture["provider_identity_key"].get_str())};
+    const std::string& genesis{fixture["genesis"].get_str()};
+    BOOST_REQUIRE(client_key.IsFullyValid());
+    BOOST_REQUIRE(provider_key.IsFullyValid());
+    for (const UniValue& entry : fixture["cases"].getValues()) {
+        BOOST_TEST_CONTEXT(entry["name"].get_str()) {
+            std::string hex;
+            for (const UniValue& line : entry["wire_hex"].getValues()) hex += line.get_str();
+            const auto payload{ParseHex(hex)};
+            CDataStream input{payload, SER_NETWORK, ::PROTOCOL_VERSION};
+            CDataStream output{SER_NETWORK, ::PROTOCOL_VERSION};
+            const auto& expected_error{entry["expected_error"].get_str()};
+            const uint256 expected_genesis{uint256S(entry.exists("expected_genesis")
+                ? entry["expected_genesis"].get_str() : genesis)};
+            const auto model{entry["funding_model"].get_str() == "sponsored"
+                ? FundingModel::SPONSORED : FundingModel::USER_PAID};
+            std::string error;
+            if (entry["message"].get_str() == "PMQUOTEREQ") {
+                PaymasterQuoteRequest request;
+                if (expected_error == "decode_error") {
+                    BOOST_CHECK_THROW(input >> request, std::ios_base::failure);
+                    continue;
+                }
+                input >> request;
+                output << request;
+                BOOST_CHECK_EQUAL(request.version, entry["wire_version"].getInt<int>());
+                BOOST_CHECK(request.intent.provider_id == GetPaymasterId(provider_key));
+                BOOST_CHECK(request.intent.funding_model == model);
+                BOOST_CHECK_EQUAL(HexStr(request.intent.recipient_script), entry["recipient_script"].get_str());
+                BOOST_CHECK_EQUAL(request.intent.recipient_amount.value, entry["recipient_cents"].getInt<int64_t>());
+                BOOST_CHECK_EQUAL(GetPaymentIntentHash(request.intent).GetHex(), entry["intent_hash"].get_str());
+                if (ValidateQuoteRequestEnvelope(request, expected_genesis, now, error)) {
+                    BOOST_CHECK_EQUAL(ValidatePaymentIntent(request.intent, expected_genesis, now, {client_key}, error),
+                                      expected_error.empty());
+                }
+                BOOST_CHECK_EQUAL(error, expected_error);
+            } else {
+                BOOST_REQUIRE_EQUAL(entry["message"].get_str(), "PMQUOTERESP");
+                PaymasterQuoteResponse response;
+                input >> response;
+                output << response;
+                BOOST_CHECK_EQUAL(response.version, entry["wire_version"].getInt<int>());
+                BOOST_CHECK(response.quote.provider_id == GetPaymasterId(provider_key));
+                BOOST_CHECK(response.quote.funding_model == model);
+                BOOST_CHECK_EQUAL(response.quote.service_fee.value, entry["service_fee_cents"].getInt<int64_t>());
+                BOOST_CHECK_EQUAL(response.quote.network_fee.value, entry["network_fee_satoshis"].getInt<int64_t>());
+                BOOST_REQUIRE_MESSAGE(ValidateQuoteResponseEnvelope(response, expected_genesis, now, error), error);
+                const uint256 digest{GetPaymasterQuoteSignatureHash(response.quote)};
+                BOOST_CHECK_EQUAL(digest.GetHex(), entry["quote_signature_hash"].get_str());
+                const bool valid_signature{provider_key.VerifySchnorr(digest, response.quote.identity_signature)};
+                BOOST_CHECK_EQUAL(valid_signature ? "" : "invalid_quote_signature", expected_error);
+            }
+            BOOST_CHECK(input.empty());
+            BOOST_CHECK_EQUAL(HexStr(output), hex);
+        }
+    }
+}
 
 BOOST_AUTO_TEST_CASE(direct_arrival_observation_survives_peer_disconnection)
 {

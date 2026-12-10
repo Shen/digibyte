@@ -1,8 +1,17 @@
 # Paymaster release gate and evidence
 
 **Complete release certification is pending.**
-The checks below are tied to the source state and test executables used on
-December 7, 2026. A later checkout needs its own build and verification record.
+Each entry identifies the source state and test executables it covers.
+
+## Wire and public-data baseline (2026-12-10)
+
+The Windows x64 Release baseline uses product source at `0a2960cfba`. A targeted
+rebuild of `paymaster_wire_tests.cpp` passed 73 cases with 3,279 assertions. The
+independent Python decoder passed the same ten fixed interoperability vectors.
+The paid and sponsored descriptor Regtests each confirmed a regular DD
+transfer and a Paymaster transfer. The descriptor failover test also passed.
+Those three Regtests used the existing baseline daemon and CLI. This stage
+added tests and documentation.
 
 ## Renewing an expired unsigned recovery (2026-12-07)
 

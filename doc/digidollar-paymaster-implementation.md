@@ -100,6 +100,19 @@ classification defers locally; it is not evidence of a non-onion connection.
 6. Both parties reconcile local chain/mempool observations. Lost replies use
    durable replay/status, not another payment.
 
+Both public funding modes cross the same signing boundaries.
+
+| Step | Authority and durable evidence |
+|---|---|
+| Capacity and exact quotation | The parties exchange domain-separated control proofs and identity signatures. The provider persists the bound capacity and unsigned quote. Neither party has sent a usable transaction witness. |
+| Client acceptance and local signing | The wallet records the exact accepted manifest, reservation and client-signed PSBT. The PSBT stays local until `MarkClientSignatureExposed` durably records possible disclosure. A provider outage at this stage can still permit local closure when Core proves the signed copy stayed private. |
+| Client export or Direct submission | Core marks exposure before returning a signed PSBT to RPC or queueing `PMSUBMIT`. From the first actual disclosure the provider can complete the payment with its own inputs. The wallet protects inputs and the fee binding even if it cannot tell whether delivery occurred. |
+| Provider completion | The provider accepts the exact client signature, signs its own inputs, retains the final transaction and signed result, and commits final authority and accounting under the checkpoint guard before broadcast or releasing the final result. The public relay or final result is the first point at which the client or another holder receives a complete transaction. |
+| Observation and confirmation | Both wallets observe the original request and exact transaction. A lost result or an empty mempool cannot clear possible exposure. Recipient settlement requires an active-chain confirmation of the original payment. |
+
+The actor-by-actor [visibility analysis](paymaster-threat-model.md#what-each-observer-can-see)
+describes the data exchanged at these boundaries.
+
 The shared PSBT/final validator checks the actual canonical 64-byte Taproot
 key-path witness for `SIGHASH_DEFAULT`, even when the PSBT retains an explicit
 default-sighash field. Metadata cannot override a final signature's hash mode.
