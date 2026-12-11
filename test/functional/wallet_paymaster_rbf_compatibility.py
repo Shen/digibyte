@@ -5,9 +5,10 @@
 """Exercise same-payment opt-in RBF through ordinary DigiByte relay."""
 
 from decimal import Decimal
+from struct import pack
 
 from test_framework.address import base58_to_byte
-from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut
+from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, tx_from_hex
 from test_framework.script import CScript, CScriptNum, OP_1, OP_RETURN
 from test_framework.test_framework import DigiByteTestFramework
 from test_framework.util import assert_equal
@@ -23,6 +24,15 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
 
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
+        parser.add_argument("--expiry-candidate", help="Path to the isolated Regtest expiry candidate executable")
+
+    def setup_nodes(self):
+        if not self.options.expiry_candidate:
+            super().setup_nodes()
+            return
+        self.add_nodes(self.num_nodes, self.extra_args, binary=[self.options.digibyted, self.options.expiry_candidate])
+        self.start_nodes()
+        self.import_deterministic_coinbase_privkeys()
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -36,6 +46,93 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         signed = provider.signrawtransactionwithwallet(partial["hex"], [], "DEFAULT")
         assert signed["complete"], signed
         return signed["hex"]
+
+    def exercise_expiry(self, node, candidate, sender, provider, root, mining_address):
+        assert_equal(node.getblockcount(), 111)
+        assert_equal(pack("<I", 0x80000000 | 1080).hex(), "38040080")
+        root.nVersion = 0x02800770
+        root.vin[0].nSequence = 0x80000000 | 1
+        early = self.build_variant(sender, provider, root, 10_000_000)
+        assert_equal(candidate.testmempoolaccept([early], 0)[0]["allowed"], True)
+        self.generatetoaddress(node, 1, mining_address)
+        assert_equal(candidate.getblockcount(), 112)
+
+        root.vin[0].nSequence = 0x80000000 | 113
+        raw = self.build_variant(sender, provider, root, 10_000_000)
+        decoded = node.decoderawtransaction(raw)
+        assert_equal(decoded["vin"][0]["sequence"], 0x80000071)
+        assert_equal(decoded["digidollar"]["flags"], 0x80)
+        self.sync_blocks()
+        other_flags = CTransaction(root)
+        other_flags.nVersion = 0x02810770
+        other_flags.vin[0].nSequence = 0x80000000 | 1
+        marked_differently = self.build_variant(sender, provider, other_flags, 10_000_000)
+        assert_equal(candidate.testmempoolaccept([marked_differently], 0)[0]["allowed"], True)
+        for sequence, locktime, expected in (
+            (0x80000000 | 1, 0, "bad-dd-expired"),
+            (0x80000000 | 1080, 0, None),
+            (0x80000000 | 499_999_999, 0, None),
+            (0x80000000, 0, "bad-dd-expiry-encoding"),
+            (0x80000000 | 500_000_000, 0, "bad-dd-expiry-encoding"),
+            (113, 0, "bad-dd-expiry-encoding"),
+            (0x80000000 | 113, 1, "bad-dd-expiry-encoding"),
+        ):
+            example = CTransaction(root)
+            example.vin[0].nSequence = sequence
+            example.nLockTime = locktime
+            encoded = self.build_variant(sender, provider, example, 10_000_000)
+            policy = candidate.testmempoolaccept([encoded], 0)[0]
+            assert_equal(policy["allowed"], expected is None)
+            if expected:
+                assert_equal(policy["reject-reason"], expected)
+
+        mutated = tx_from_hex(raw)
+        mutated.vin[0].nSequence += 1
+        for chain_node in self.nodes:
+            assert_equal(chain_node.testmempoolaccept([mutated.serialize().hex()], 0)[0]["allowed"], False)
+        reordered = tx_from_hex(raw)
+        reordered.vin.reverse()
+        reordered.wit.vtxinwit.reverse()
+        for chain_node in self.nodes:
+            assert_equal(chain_node.testmempoolaccept([reordered.serialize().hex()], 0)[0]["allowed"], False)
+
+        original = node.sendrawtransaction(raw, 0)
+        self.sync_mempools()
+        assert_equal(candidate.getrawmempool(), [original])
+        bumped = self.build_variant(sender, provider, root, 11_000_000)
+        replacement = node.sendrawtransaction(bumped, 0)
+        self.sync_mempools()
+        assert_equal(candidate.getrawmempool(), [replacement])
+
+        good = node.generateblock(mining_address, [replacement], False, invalid_call=False)
+        assert_equal(candidate.submitblock(good["hex"]), None)
+        assert_equal(node.submitblock(good["hex"]), None)
+        self.sync_blocks()
+        assert_equal(node.getblockcount(), 113)
+        assert_equal(candidate.getbestblockhash(), good["hash"])
+
+        self.disconnect_nodes(1, 0)
+        for chain_node in self.nodes:
+            chain_node.invalidateblock(good["hash"])
+        empty = node.generateblock(mining_address, [], False, invalid_call=False)
+        for chain_node in self.nodes:
+            assert_equal(chain_node.submitblock(empty["hex"]), None)
+        assert_equal(candidate.getblockcount(), 113)
+        assert_equal(candidate.testmempoolaccept([bumped], 0)[0]["reject-reason"], "bad-dd-expired")
+
+        late = node.generateblock(mining_address, [bumped], False, invalid_call=False)
+        assert_equal(node.submitblock(late["hex"]), None)
+        assert_equal(candidate.submitblock(late["hex"]), "bad-dd-expired")
+        assert_equal(node.getblockcount(), 114)
+        assert_equal(candidate.getbestblockhash(), empty["hash"])
+
+        node.invalidateblock(late["hash"])
+        root.nVersion = 0x02000770
+        unmarked = self.build_variant(sender, provider, root, 12_000_000)
+        control = node.generateblock(mining_address, [unmarked], False, invalid_call=False)
+        for chain_node in self.nodes:
+            assert_equal(chain_node.submitblock(control["hex"]), None)
+            assert_equal(chain_node.getblockcount(), 114)
 
     def run_test(self):
         node, peer = self.nodes
@@ -79,6 +176,10 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         root.vout = [CTxOut(0, dd_script(first)), CTxOut(0, dd_script(second)), CTxOut(0, dd_script(sender)),
                     CTxOut(COIN, taproot_script(provider)),
                     CTxOut(0, CScript([OP_RETURN, b"DD", CScriptNum(2), CScriptNum(100), CScriptNum(401), CScriptNum(999)]))]
+
+        if self.options.expiry_candidate:
+            self.exercise_expiry(node, peer, sender, provider, root, mining_address)
+            return
 
         known = []
         for fee in (10_000_000, 11_000_000, 12_000_000):

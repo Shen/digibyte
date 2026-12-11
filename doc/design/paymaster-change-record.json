@@ -2,6 +2,12 @@
   "task_baseline": "33c680cba1",
   "official_baseline": "d7265fb05e26e1e799876bcd526225e4826c3ba8",
   "shared_changes": {
+    "src/validation.cpp": {
+      "purpose": "On the isolated experiment/paymaster-regtest-expiry branch, compare inclusive DigiDollar transfer expiry with the unchanged reference node using an explicit Regtest-only trial activation at height 113.",
+      "reused_api": "DigiDollar deployment detection, transaction type and flag decoders, CTxIn sequence constants, ConnectBlock, mempool prechecks and the reorg filter.",
+      "ordinary_callers": "Ordinary DGB transactions, legacy DigiDollar transfers, mints and redeems, and all public networks retain their established validity rules.",
+      "regressions": "Submit identical blocks at H and H+1 to a reference node and the trial. Cover the pre-activation and unmarked controls, malformed sequence and locktime, marked opt-in replacement and altered signatures. The Paymaster integration allowlist continues to exclude this experimental consensus file."
+    },
     "src/qt/qrimagewidget.cpp": {
       "purpose": "Support the bounded DigiDollar invoice size in the approved receive QR flow. The commitment fields alone exceed the ordinary 255-character URI limit.",
       "reused_api": "QRImageWidget::setQR and the existing libqrencode image and export paths.",
@@ -484,6 +490,7 @@
     }
   },
   "scope_authorization": {
+    "paymaster_regtest_expiry_2026_12_11": "Operator approved an isolated branch for block and mempool validation experiments on Regtest. The Paymaster integration branch and public-network activations remain outside this approval.",
     "implementation_stage_4_qt_invoice": "The operator approved the bounded Qt expansion from c5985d1976 for Stage 4: both DigiDollar receive-link producers and QR, PaymentServer ingress and forwarding through the main window, current wallet and DigiDollar tab to the send widget. Exercise ordinary DGB URI and ordinary DD compose regressions. Use the existing Paymaster-owned RPC and client for voucher authorization. The operator chose to configure the OS scheme association separately; package registration is outside this change.",
     "followup_windows_cli_link": "Operator instruction on 2026-12-07 to fix the diagnosed normal CLI link and reserved-carrier lock-list failures. Extend the shared path policy to build_msvc/digibyte-cli/digibyte-cli.vcxproj solely for the existing consensus and secp256k1 link references. Mirror that link dependency in the existing Autotools CLI target; do not change consensus or replicate dust policy.",
     "review_e7caced_ap1_4": "Operator instruction on 2026-11-22: implement, harden and retest AP1-AP4 from review of e7caced34e635b8b61bec7d3790e46bd558f134c, including adjacent failure paths, commit in small steps and push integration/paymaster-v9.26.7. Separate evidence expiry from unrelated maintenance failures, preserve unknown provider funding/readiness, capture current client payment outcomes in one wallet operation, and distinguish unmeasured success from positive latency samples. Reuse existing Paymaster-owned domain, wallet, RPC, Qt and test paths. No shared-Core or boundary-policy expansion, financial-validation or checkpoint relaxation. No full rebuild; complete product/platform, functional, sanitizer/fuzz and project Tidy acceptance remain operator checks.",

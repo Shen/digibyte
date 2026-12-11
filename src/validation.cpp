@@ -551,6 +551,24 @@ bool CheckFinalTxAtTip(const CBlockIndex& active_chain_tip, const CTransaction& 
     return IsFinalTx(tx, nBlockHeight, nBlockTime);
 }
 
+/** Local compatibility experiment. The trial fixes the activation height so
+ * the candidate and the unchanged reference can be compared on the same
+ * blocks without adding an operator deployment option. */
+static const char* CheckRegtestDigiDollarExpiry(const CChainParams& params, int height, const CTransaction& tx)
+{
+    constexpr int trial_activation_height{113};
+    constexpr uint8_t expiry_flag{0x80};
+    if (params.GetChainType() != ChainType::REGTEST || height < trial_activation_height ||
+        ::GetDigiDollarTxType(tx) != ::DD_TX_TRANSFER || GetDigiDollarFlags(tx) != expiry_flag) return nullptr;
+    if (tx.nLockTime != 0 || tx.vin.empty()) return "bad-dd-expiry-encoding";
+    const uint32_t sequence = tx.vin.front().nSequence;
+    const uint32_t expiry = sequence & ~CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG;
+    if ((sequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG) == 0 || expiry == 0 || expiry >= LOCKTIME_THRESHOLD) {
+        return "bad-dd-expiry-encoding";
+    }
+    return static_cast<uint32_t>(height) > expiry ? "bad-dd-expired" : nullptr;
+}
+
 namespace {
 /**
  * A helper which calculates heights of inputs of a given transaction.
@@ -757,6 +775,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
             !DigiDollar::IsDigiDollarEnabled(m_chain.Tip(), m_chainman)) {
             return true;
         }
+        if (CheckRegtestDigiDollarExpiry(m_chainman.GetParams(), m_chain.Height() + 1, tx)) return true;
 
         // The transaction must be final.
         if (!CheckFinalTxAtTip(*Assert(m_chain.Tip()), tx)) return true;
@@ -1238,6 +1257,10 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         if (!DigiDollar::IsDigiDollarEnabled(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "digidollar-not-active",
                                "DigiDollar features not yet activated");
+        }
+        if (const char* rejection = CheckRegtestDigiDollarExpiry(m_active_chainstate.m_chainman.GetParams(),
+                m_active_chainstate.m_chain.Height() + 1, tx)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, rejection);
         }
 
         std::string oracle_policy_error;
@@ -3447,6 +3470,11 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         const CTransaction &tx = *(block.vtx[i]);
 
         nInputs += tx.vin.size();
+        if (dd_bip9_active) {
+            if (const char* rejection = CheckRegtestDigiDollarExpiry(m_chainman.GetParams(), pindex->nHeight, tx)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, rejection);
+            }
+        }
 
         // SECURITY [T5-02]: Once DigiDollar is active, coinbase must NEVER carry
         // a DigiDollar marker. Pre-activation, DD-looking coinbase nVersion data

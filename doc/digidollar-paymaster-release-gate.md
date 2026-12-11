@@ -3,6 +3,33 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Regtest expiry compatibility experiment (2026-12-11)
+
+This trial uses the single `0x80` transfer flag, zero locktime and the first
+input sequence `0x80000000 | H`. The trial activation on Regtest is fixed at
+height 113. An unchanged node and the candidate both accepted the same
+otherwise valid block at H. On a separate branch with unspent inputs, the
+reference accepted the same marked transfer in a block at H+1. The candidate
+rejected that block as expired and accepted an unmarked control with the same
+sequence at the same height. Both peers accepted the marked RBF replacement
+with the same height and input set. The test exercised pre-activation, the
+height limits and zero-locktime encoding. It also checked that changing the
+signed height or moving its input invalidates the signed transaction. Case
+H=1080 serializes the first sequence as `38 04 00 80`.
+
+Both Windows x64 Release executables were relinked with the same build inputs
+and separately compiled `validation.cpp` objects. Reference validation source
+is from `40c431f62c`. The executable SHA-256 values were
+`02e1d72e6edb06edaa4b49b17f87826c49d1bb38733fbcb45a327954f284feb0`
+for the reference and
+`26bae9a844e5cecaecf7bc1e6c31e6aa746cee9c13df187be9a85a6b95bee67d`
+for the candidate. Both used the default opt-in replacement policy.
+
+This result belongs to `experiment/paymaster-regtest-expiry`. A configurable
+deployment, tip-change handling for Dandelion and exact wallet reserve
+release after the security depth are separate implementation and verification
+work. The integration branch continues to use its existing consensus rules.
+
 ## Opt-in replacement template and relay (2026-12-11)
 
 The focused transaction-builder tests cover construction of two consecutive
