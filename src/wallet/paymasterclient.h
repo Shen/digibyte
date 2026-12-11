@@ -26,6 +26,7 @@ struct ClientPaymentOptions {
     std::optional<std::vector<unsigned char>> capability;
     std::optional<DigiDollar::Paymaster::PaymasterId> preferred_provider;
     std::optional<uint256> preferred_offer;
+    uint256 previous_session_id;
 };
 struct QuoteParameters : ClientPaymentOptions {
     DigiDollar::Paymaster::PaymasterId provider_id;

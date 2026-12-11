@@ -36,6 +36,7 @@ uint256 CanonicalClientRequestHash(
 /** Bind the public order to provider-first signing without changing legacy
  * request identities. */
 uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash);
+uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash, const uint256& previous_session_id);
 
 /** Replay metadata describes existing authority; it grants no acceptance,
  * signature, refreshed deadline or provider selection. */

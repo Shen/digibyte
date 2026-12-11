@@ -128,6 +128,47 @@ CreatePaymasterSessionResult PaymasterStore::CreateOrJoinSession(
         session.send_all_spendable_dd = order->send_all;
         if (!ValidateClientPaymentOrder(*bound_order, session, nullptr, Params().GenesisBlock().GetHash(), error))
             return CreatePaymasterSessionResult::CONFLICT;
+        if (!order->previous_session_id.IsNull()) {
+            PaymentSession previous;
+            ProviderAttempt previous_attempt;
+            ClientPaymentOrder previous_order;
+            bool restore_uncertain{false};
+            bool still_reserved{false};
+            if (!GetSessionBySessionId(order->previous_session_id, previous) || previous.provider_side ||
+                previous.state != SessionState::FAILED || previous.pending_phase != PendingPhase::NONE ||
+                previous.attempt_ids.empty() ||
+                !CheckClientRestoreUncertainty(previous, restore_uncertain, error) || restore_uncertain ||
+                !RequireNoClientAuthorizationEvidence(batch, previous, error) ||
+                !ClientSessionHasLiveReservations(previous, still_reserved, error) || still_reserved ||
+                batch.ReadPaymasterAttemptWithStatus(previous.attempt_ids.back(), previous_attempt) != DatabaseReadStatus::FOUND ||
+                previous_attempt.session_id != previous.session_id ||
+                previous_attempt.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST ||
+                previous_attempt.provider_id == order->preferred_provider ||
+                batch.ReadPaymasterClientOrderWithStatus(previous.request_id, previous_order) != DatabaseReadStatus::FOUND ||
+                !ValidateClientPaymentOrder(previous_order, previous, nullptr, Params().GenesisBlock().GetHash(), error) ||
+                previous_order.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST ||
+                previous_order.recipient_script != order->recipient_script || previous_order.privacy != order->privacy) {
+                if (error.empty()) error = "PAYMASTER_REPLACEMENT_REQUIRES_CLOSED_ORDER_AND_NEW_PROVIDER";
+                return CreatePaymasterSessionResult::CONFLICT;
+            }
+            DDCents previous_payment{previous_order.requested_amount};
+            if (previous_order.subtract_fee) {
+                PaymasterQuoteRequest request;
+                PaymasterQuoteResponse quote;
+                CollaborativePSBTTemplate trusted;
+                if (!LoadAttemptAuthorizationArtifacts(previous_attempt, request, quote, trusted, error) ||
+                    !ValidateClientAuthorizationManifest(previous_attempt.client_manifest, request.intent, quote.quote,
+                                                         previous_attempt.capacity_snapshot, trusted, error)) {
+                    if (error.empty()) error = "PAYMASTER_REPLACEMENT_RECIPIENT_AMOUNT_UNKNOWN";
+                    return CreatePaymasterSessionResult::CONFLICT;
+                }
+                previous_payment = request.intent.recipient_amount;
+            }
+            if (previous_payment != order->requested_amount) {
+                error = "PAYMASTER_REPLACEMENT_RECIPIENT_AMOUNT_MISMATCH";
+                return CreatePaymasterSessionResult::CONFLICT;
+            }
+        }
     }
 
     if (!batch.TxnBegin()) {

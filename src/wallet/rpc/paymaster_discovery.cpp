@@ -284,6 +284,7 @@ RPCHelpMan requestpaymasterquote()
                                                                                                          {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Hard service-fee cap"},
                                                                                                          {"fee_mode", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Calling mode: paymaster or auto"},
                                                                                                          {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "user_first or provider_first. The selected provider must support the requested order"},
+                                                                                                         {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and an exact new offer"},
                                                                                                          {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Privacy profile: standard or high"},
                                                                                                          {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Selection policy: lowest_total_cost or privacy_weighted"},
                                                                                                          {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strict sequential attempt limit"},
@@ -325,6 +326,7 @@ RPCHelpMan requestpaymasterquote()
                              {"maximum_paymaster_fee_cents", UniValueType(UniValue::VNUM)},
                              {"fee_mode", UniValueType(UniValue::VSTR)},
                              {"signing_order", UniValueType(UniValue::VSTR)},
+                             {"previous_session_id", UniValueType(UniValue::VSTR)},
                              {"privacy", UniValueType(UniValue::VSTR)},
                              {"selection", UniValueType(UniValue::VSTR)},
                              {"maximum_provider_attempts", UniValueType(UniValue::VNUM)},
@@ -343,6 +345,15 @@ RPCHelpMan requestpaymasterquote()
             input.requested_amount = options.find_value("requested_amount_cents").isNull() ? input.payment : options.find_value("requested_amount_cents").getInt<int64_t>();
             input.inputs = ParsePaymasterInputs(options.find_value("selected_inputs"));
             if (!options.find_value("offer_id").isNull()) input.offer_id = ParseHashO(options, "offer_id");
+            if (!options.find_value("previous_session_id").isNull()) {
+                input.previous_session_id = ParseHashO(options, "previous_session_id");
+                if (input.previous_session_id.IsNull() || !input.offer_id) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "A replacement requires a non-null previous_session_id and an exact offer_id");
+                }
+                input.preferred_provider = input.provider_id;
+                input.preferred_offer = input.offer_id;
+                if (options.find_value("maximum_provider_attempts").isNull()) input.maximum_attempts = 1;
+            }
             return ToJSON(RequestPaymasterQuote(context, *wallet, input));
         }),
     };

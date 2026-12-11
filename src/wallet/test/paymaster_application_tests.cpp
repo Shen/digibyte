@@ -408,6 +408,84 @@ BOOST_FIXTURE_TEST_CASE(client_order_replay_uses_persisted_terms_and_existing_ha
     BOOST_CHECK(!store.GetSessionByRequestId(invented.request_id, restored_session));
 }
 
+BOOST_FIXTURE_TEST_CASE(provider_first_replacement_binds_one_successor_to_closed_order, WalletTestingSetup)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    ClientPaymentOptions original;
+    original.signing_order = CollaborativeSigningOrder::PROVIDER_FIRST;
+    original.request_id = "550e8400-e29b-41d4-a716-446655440025";
+    original.address = EncodeDigiDollarAddress(WitnessV1Taproot{XOnlyPubKey{key.GetPubKey()}});
+    const std::vector<COutPoint> inputs{{uint256S("25"), 0}};
+    const DDCents amount{325};
+    PaymasterStore store{m_wallet};
+    PaymentSession previous;
+    std::string error;
+    const auto old_order{BuildClientPaymentOrder(original, amount, inputs)};
+    BOOST_REQUIRE(old_order);
+    BOOST_REQUIRE(store.CreateOrJoinSession(original.request_id, old_order->canonical_request_hash, original.mode,
+                    GetTime(), previous, error, &*old_order) == CreatePaymasterSessionResult::CREATED);
+    ProviderAttempt previous_attempt;
+    previous_attempt.version = ProviderAttempt::PROVIDER_FIRST_VERSION;
+    previous_attempt.attempt_id = uint256S("26");
+    previous_attempt.provider_id = uint256S("27");
+    previous_attempt.session_id = previous.session_id;
+    previous_attempt.state = AttemptState::QUOTED;
+    previous.attempt_ids = {previous_attempt.attempt_id};
+    previous.state = SessionState::AWAITING_USER_SIGNATURE;
+    previous.user_inputs = inputs;
+    {
+        LOCK(m_wallet.cs_wallet);
+        WalletBatch batch{m_wallet.GetDatabase()};
+        BOOST_REQUIRE(batch.WritePaymasterAttempt(previous_attempt));
+        BOOST_REQUIRE(batch.WritePaymasterSession(previous));
+        InputReservation reservation;
+        reservation.outpoint = inputs.front();
+        reservation.request_id = previous.request_id;
+        reservation.session_id = previous.session_id;
+        reservation.created_at = previous.created_at;
+        BOOST_REQUIRE(batch.WritePaymasterReservation(reservation));
+    }
+
+    ClientPaymentOptions replacement{original};
+    replacement.request_id = "550e8400-e29b-41d4-a716-446655440028";
+    replacement.previous_session_id = previous.session_id;
+    replacement.preferred_provider = uint256S("28");
+    replacement.preferred_offer = uint256S("29");
+    replacement.maximum_attempts = 1;
+    PaymentSession next;
+    const auto create = [&](const ClientPaymentOptions& candidate) {
+        const auto order{BuildClientPaymentOrder(candidate, amount, inputs)};
+        BOOST_REQUIRE(order);
+        return store.CreateOrJoinSession(candidate.request_id, order->canonical_request_hash,
+            candidate.mode, GetTime(), next, error, &*order);
+    };
+    BOOST_CHECK(create(replacement) == CreatePaymasterSessionResult::CONFLICT);
+    BOOST_REQUIRE_MESSAGE(store.AbandonUnsignedClientSession(original.request_id, GetTime(), error), error);
+    auto same_provider{replacement};
+    same_provider.preferred_provider = previous_attempt.provider_id;
+    BOOST_CHECK(create(same_provider) == CreatePaymasterSessionResult::CONFLICT);
+
+    auto& database{GetMockableDatabase(m_wallet)};
+    const auto before{database.m_records};
+    database.FailCommit();
+    BOOST_CHECK(create(replacement) == CreatePaymasterSessionResult::DATABASE_ERROR);
+    database.ClearFailureInjection();
+    BOOST_CHECK(database.m_records == before);
+    BOOST_REQUIRE_MESSAGE(create(replacement) == CreatePaymasterSessionResult::CREATED, error);
+    const auto successor_id{next.session_id};
+    BOOST_CHECK(create(replacement) == CreatePaymasterSessionResult::JOINED);
+    BOOST_CHECK(next.session_id == successor_id);
+    const auto snapshot{CaptureSessionSnapshot(next, &store)};
+    BOOST_REQUIRE_MESSAGE(snapshot.resume_order, snapshot.resume_order_error);
+    BOOST_CHECK(snapshot.resume_order->previous_session_id == previous.session_id);
+    BOOST_CHECK(snapshot.resume_order->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST);
+    auto second_replacement{replacement};
+    second_replacement.request_id = "550e8400-e29b-41d4-a716-446655440029";
+    BOOST_CHECK(create(second_replacement) == CreatePaymasterSessionResult::DATABASE_ERROR);
+    BOOST_CHECK(!store.GetSessionByRequestId(second_replacement.request_id, next));
+}
+
 BOOST_FIXTURE_TEST_CASE(client_selection_pair_survives_replay_and_rejects_changed_callers, WalletTestingSetup)
 {
     {

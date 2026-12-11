@@ -45,6 +45,9 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
+        parser.add_argument("--provider-first", action="store_true")
+        parser.add_argument("--sponsored", action="store_true")
+        parser.add_argument("--lose-provider-response", action="store_true")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -62,17 +65,20 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         ))
 
     @staticmethod
-    def policy(fee_rate_bps):
-        policy = default_provider_policy()
+    def policy(fee_rate_bps, models=None):
+        policy = default_provider_policy(models)
         policy["fee_rate_bps"] = fee_rate_bps
         return policy
 
     def configure_provider(self, wallet, cli, display_name, fee_rate_bps,
-                           operational_slots=1):
+                           operational_slots=1, sponsored=False):
         identity = wallet.createpaymasteridentity(display_name)
-        persisted = cli.setpaymasterpolicy(self.policy(fee_rate_bps))
+        models = ["sponsored"] if sponsored else ["user_paid"]
+        if sponsored:
+            fee_rate_bps = 0
+        persisted = cli.setpaymasterpolicy(self.policy(fee_rate_bps, models))
         assert_equal(persisted["fee_rate_bps"], fee_rate_bps)
-        cli.setpaymastersafetypolicy(provider_safety_policy(["user_paid"]))
+        cli.setpaymastersafetypolicy(provider_safety_policy(models))
         assert_equal(cli.setpaymasterenabled(True)["enabled"], True)
         wallet.setpaymasterruntimesettings({
             "operation_mode": "manual",
@@ -83,8 +89,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             "maximum_fee_satoshis": 30_000_000,
             "admission_dgb_slots": 3,
             "operational_dgb_slots": operational_slots,
-            "admission_carrier_slots": 3,
-            "operational_carrier_slots": operational_slots,
+            "admission_carrier_slots": 0 if sponsored else 3,
+            "operational_carrier_slots": 0 if sponsored else operational_slots,
         }
         pool_preview = cli.preparepaymasterpool(pool_targets)
         pool_targets["execute"] = True
@@ -93,7 +99,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(prepared["executed"], True)
         confirm_pool_preparation(self, self.nodes[0], cli, pool_targets, prepared)
         wallet.setpaymasterliquiditypolicy(
-            default_liquidity_policy(carriers=True))
+            default_liquidity_policy(carriers=not sponsored))
         return identity
 
     @staticmethod
@@ -354,6 +360,89 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(client.getpaymasterclientsafetystatus(), settled_budget)
         assert_equal(recipient.getdigidollarbalance()["total"], recipient_total)
 
+    def provider_first_failover(self, providers, client, recipient, preferred_ids):
+        original, standby = providers
+        original_node, standby_node, observer, client_node = self.nodes
+        original_id, standby_id = preferred_ids
+        address = recipient.getdigidollaraddress()
+        offers = {offer["provider_id"]: offer for offer in client.getpaymasteroffers(500)}
+        inputs = [{"txid": entry["txid"], "vout": entry["vout"]} for entry in client.listdigidollarunspent()]
+        assert inputs
+        intent = {
+            "address": address, "amount_cents": 500, "signing_order": "provider_first",
+            "maximum_paymaster_fee_cents": 100, "selected_inputs": inputs,
+            "request_id": "550e8400-e29b-41d4-a716-446655442401",
+            "offer_id": offers[original_id]["offer_id"],
+        }
+
+        def exact_quote(provider, provider_id, draft):
+            quote = {}
+
+            def quoted():
+                quote.update(client.requestpaymasterquote(provider_id, draft))
+                if quote.get("authorization_commitment"):
+                    return True
+                wait_for_paymaster_idle(self, provider.processpaymasterrequests)
+                return False
+
+            self.wait_until(quoted)
+            return quote
+
+        first = exact_quote(original, original_id, intent)
+        lookup = {"session_id": first["session_id"]}
+
+        def queued_approval():
+            return client.walletprocesspaymasterpsbt(first["psbt"], first["authorization_commitment"]).get("queued", False)
+
+        self.wait_until(queued_approval)
+        if self.options.lose_provider_response:
+            self.wait_until(lambda: wait_for_paymaster_idle(self, original.processpaymastersubmits)["processed"])
+        original_node.setnetworkactive(False)
+        self.wait_until(lambda: not original_node.getpeerinfo())
+        first_pool = self.reserved_operational_entries(original)
+        assert_equal(len(first_pool), 1 if self.options.sponsored else 2)
+
+        replacement = dict(intent, request_id="550e8400-e29b-41d4-a716-446655442402",
+                           previous_session_id=first["session_id"], offer_id=offers[standby_id]["offer_id"])
+        assert_raises_rpc_error(-4, "PAYMASTER_REPLACEMENT_REQUIRES_CLOSED_ORDER_AND_NEW_PROVIDER",
+                                client.requestpaymasterquote, standby_id, replacement)
+        assert_equal(client.resolvepaymastersession(lookup, "abandon_unsigned")["unsigned_closed"], True)
+        assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], 0)
+        assert_equal(recipient.getdigidollarbalance()["total"], 0)
+        assert_equal(client_node.getrawmempool(), [])
+        assert_equal(self.reserved_operational_entries(original), first_pool)
+        assert_raises_rpc_error(-4, "PAYMASTER_REPLACEMENT_RECIPIENT_AMOUNT_MISMATCH",
+                                client.requestpaymasterquote, standby_id, dict(replacement, amount_cents=501))
+        second = exact_quote(standby, standby_id, replacement)
+        assert second["session_id"] != first["session_id"]
+        assert_equal(second["resume_order"]["previous_session_id"], first["session_id"])
+        assert_equal(second["reserved_user_inputs"], inputs)
+
+        def signed():
+            result = client.walletprocesspaymasterpsbt(second["psbt"], second["authorization_commitment"])
+            if result.get("processed"):
+                return True
+            status = wait_for_paymaster_idle(self, standby.processpaymastersubmits)
+            assert_equal(status.get("rejected", False), False)
+            return False
+
+        self.wait_until(signed)
+        published = client.resolvepaymastersession(
+            {"session_id": second["session_id"]}, "publish",
+            {"authorization_commitment": second["authorization_commitment"]})
+        active = [standby_node, observer, client_node]
+        self.sync_mempools(active)
+        block, = self.generatetoaddress(standby_node, 1, standby.getnewaddress(), sync_fun=self.no_op)
+        self.sync_blocks(active)
+        self.wait_until(lambda: client.getdigidollarsendsession({"session_id": second["session_id"]})["payment_confirmed"])
+        confirmed = client_node.getrawtransaction(published["txid"], 2, block)
+        spending = {(entry["txid"], entry["vout"]) for entry in confirmed["vin"]}
+        assert all((entry["txid"], entry["vout"]) in spending for entry in inputs)
+        assert_equal(recipient.getdigidollarbalance()["total"], 500)
+        assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"],
+                     offers[standby_id]["service_fee_cents"])
+        assert_equal(self.reserved_operational_entries(original), first_pool)
+
     def run_test(self):
         cheap_node, standby_node, _, client_node = self.nodes
 
@@ -410,9 +499,9 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             })
 
         cheap_identity = self.configure_provider(
-            cheap, cheap_cli, "Capacity-limited cheap provider", 50)
+            cheap, cheap_cli, "Capacity-limited cheap provider", 50, sponsored=self.options.sponsored)
         standby_identity = self.configure_provider(
-            standby, standby_cli, "Standby provider", 200, operational_slots=2)
+            standby, standby_cli, "Standby provider", 200, operational_slots=2, sponsored=self.options.sponsored)
         self.sync_mempools()
         self.generatetoaddress(cheap_node, 1, cheap.getnewaddress())
         self.sync_blocks()
@@ -426,6 +515,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.wait_until(lambda: {
             entry["provider_id"] for entry in client_node.listpaymasters()
         }.issuperset(provider_ids))
+
+        if self.options.provider_first:
+            self.wait_until(lambda: {offer["provider_id"] for offer in fallback_client.getpaymasteroffers(500)}.issuperset(provider_ids))
+            self.provider_first_failover((cheap, standby), fallback_client, recipient,
+                                         (cheap_identity["provider_id"], standby_identity["provider_id"]))
+            return
 
         recipient_address = recipient.getdigidollaraddress()
         self.log.info("First client reserves the cheap provider's only slot")

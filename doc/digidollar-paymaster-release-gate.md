@@ -3,6 +3,16 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Linked provider switch through RPC (2026-12-11)
+
+A focused Windows x64 Release rebuild passed nine native cases with 319
+assertions. These covered the closed-order gate, a failed successor commit,
+exact replay, and rejection of a second successor. Four descriptor Regtests
+used two independent providers, with both paid and public-sponsored offers
+and an outage before or after the first provider signed. Only the linked
+payment confirmed. It reused the original DD input, and the original
+provider's reservations remained visible.
+
 ## Qt publication of a retained provider-first session (2026-12-11)
 
 A focused Windows x64 Release Qt build and relink passed 22 test rows.

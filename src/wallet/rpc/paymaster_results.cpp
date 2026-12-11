@@ -603,6 +603,12 @@ UniValue ToJSON(const ClientPaymentOrder& order)
     result.pushKV("subtract_paymaster_fee_from_amount", order.subtract_fee);
     result.pushKV("send_all_spendable_dd", order.send_all);
     result.pushKV("selection_constraint_known", order.version >= 2);
+    if (order.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        result.pushKV("signing_order", "provider_first");
+    }
+    if (!order.previous_session_id.IsNull()) {
+        result.pushKV("previous_session_id", order.previous_session_id.GetHex());
+    }
     if (!order.preferred_provider.IsNull()) {
         result.pushKV("preferred_provider_id", order.preferred_provider.GetHex());
         result.pushKV("preferred_offer_id", order.preferred_offer.GetHex());

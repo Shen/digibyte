@@ -92,7 +92,8 @@ uint256 CanonicalClientRequestHash(
         order_amount, DDCents{input.fee_cap}, inputs, input.mode,
         input.privacy, input.selection, input.maximum_attempts,
         input.subtract_fee, input.send_all, identity_key, descriptor, capability)};
-    return input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST ? ProviderFirstClientRequestHash(hash) : hash;
+    return input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
+        ? ProviderFirstClientRequestHash(hash, input.previous_session_id) : hash;
 }
 
 std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
@@ -101,7 +102,12 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
 {
     if (input.identity_key || input.descriptor || input.capability) return std::nullopt;
     ClientPaymentOrder order;
-    if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
+    if (!input.previous_session_id.IsNull()) {
+        order.version = ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION;
+        order.previous_session_id = input.previous_session_id;
+    } else if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
+    }
     order.genesis_hash = Params().GenesisBlock().GetHash();
     order.request_id = input.request_id;
     order.canonical_request_hash = CanonicalClientRequestHash(input, amount, inputs);
@@ -259,6 +265,11 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
     if (input.preferred_provider.has_value() != input.preferred_offer.has_value() ||
         (input.preferred_provider && (input.preferred_provider->IsNull() || input.preferred_offer->IsNull())))
         throw ApplicationError(ErrorKind::INVALID_INPUT, "preferred_provider_id and preferred_offer_id must be a non-null pair");
+    if (!input.previous_session_id.IsNull() &&
+        (input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST || !input.preferred_provider ||
+         input.maximum_attempts != 1 || input.subtract_fee || input.send_all)) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_REPLACEMENT_ORDER");
+    }
     if (!CDigiDollarAddress{input.address}.IsValidForCurrentNetwork())
         throw ApplicationError(ErrorKind::INVALID_ADDRESS, "Invalid DigiDollar address for this network");
     if (!IsCanonicalRequestId(input.request_id))
@@ -886,7 +897,7 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
         maximum_attempts, subtract_fee, send_all, restricted_identity_key,
         restricted_descriptor, restricted_capability);
     if (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
-        canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash);
+        canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash, operation.input.previous_session_id);
     }
     if (have_durable_session && IsTerminal(durable_session.state)) {
         if (durable_session.canonical_request_hash !=

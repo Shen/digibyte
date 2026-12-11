@@ -59,14 +59,26 @@ uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash)
     return hasher.GetSHA256();
 }
 
+uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash, const uint256& previous_session_id)
+{
+    if (previous_session_id.IsNull()) return ProviderFirstClientRequestHash(public_request_hash);
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Replacement Order v1");
+    hasher << public_request_hash << previous_session_id;
+    return hasher.GetSHA256();
+}
+
 bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const PaymentSession& session, const PaymentIntent* intent,
     const uint256& expected_genesis, std::string& error)
 {
     error.clear();
-    const bool provider_first{order.version == ClientPaymentOrder::PROVIDER_FIRST_VERSION};
+    const auto signing_order{order.SigningOrder()};
+    const bool provider_first{signing_order == CollaborativeSigningOrder::PROVIDER_FIRST};
+    const bool replacement{order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION};
     if ((!provider_first && order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) ||
         session.provider_side ||
+        replacement != !order.previous_session_id.IsNull() || order.previous_session_id == session.session_id ||
+        (replacement && (order.preferred_provider.IsNull() || order.maximum_attempts != 1 || order.subtract_fee || order.send_all)) ||
         order.preferred_provider.IsNull() != order.preferred_offer.IsNull() ||
         order.genesis_hash != expected_genesis ||
         order.request_id != session.request_id || !IsCanonicalRequestId(order.request_id) ||
@@ -97,8 +109,8 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
             order.requested_amount, order.maximum_service_fee, order.user_inputs,
             order.fee_mode, order.privacy, order.selection, order.maximum_attempts,
             order.subtract_fee, order.send_all, std::nullopt, std::nullopt, std::nullopt)};
-    const auto signing_order{provider_first ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST};
-    if ((provider_first ? ProviderFirstClientRequestHash(public_request_hash) : public_request_hash) != session.canonical_request_hash ||
+    if ((provider_first ? ProviderFirstClientRequestHash(public_request_hash, order.previous_session_id)
+                        : public_request_hash) != session.canonical_request_hash ||
         (intent && (!PaymentIntentMatchesSigningOrder(*intent, signing_order) || intent->genesis_hash != expected_genesis ||
             intent->session_id != session.session_id ||
             intent->request_id != session.request_id ||

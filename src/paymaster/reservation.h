@@ -79,6 +79,7 @@ struct ClientPaymentOrder {
     /** Same field layout as v2, with a different immutable signing order
      * and canonical request hash. */
     static constexpr uint16_t PROVIDER_FIRST_VERSION{3};
+    static constexpr uint16_t PROVIDER_FIRST_REPLACEMENT_VERSION{4};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -97,11 +98,12 @@ struct ClientPaymentOrder {
     bool send_all{false};
     uint256 preferred_provider;
     uint256 preferred_offer;
+    uint256 previous_session_id;
 
     CollaborativeSigningOrder SigningOrder() const
     {
-        return version == PROVIDER_FIRST_VERSION ? CollaborativeSigningOrder::PROVIDER_FIRST
-                                                 : CollaborativeSigningOrder::USER_FIRST;
+        return version == PROVIDER_FIRST_VERSION || version == PROVIDER_FIRST_REPLACEMENT_VERSION
+            ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
     }
 
     SERIALIZE_METHODS(ClientPaymentOrder, obj)
@@ -114,6 +116,7 @@ struct ClientPaymentOrder {
                   Using<EnumByteFormatter<static_cast<uint8_t>(SelectionMode::PRIVACY_WEIGHTED)>>(obj.selection),
                   obj.maximum_attempts, obj.subtract_fee, obj.send_all);
         if (obj.version >= 2) READWRITE(obj.preferred_provider, obj.preferred_offer);
+        if (obj.version >= PROVIDER_FIRST_REPLACEMENT_VERSION) READWRITE(obj.previous_session_id);
     }
 };
 

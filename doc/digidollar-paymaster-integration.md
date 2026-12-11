@@ -68,6 +68,15 @@ once Core offers the action. The confirmation shows the recipient and DD
 costs. **Cancel payment** remains available while Core can prove the client
 has not released a payment signature.
 
+To switch providers through RPC, close the original session first. Then
+request a provider-first quote with a fresh `request_id`, an exact
+`offer_id` from the second provider and the original `previous_session_id`.
+Keep the recipient, recipient amount and privacy profile. Reuse an original
+DD input in `selected_inputs` when it is still spendable. Core retains one
+successor per closed session and requires a separate approval of its offer.
+The link establishes local order history. The first provider still needs
+chain evidence before releasing inputs under an outstanding signature.
+
 ## Preparation, explicit authorization, execution and resumption
 
 `paymaster` and `auto` never fall through to an ordinary direct payment. For a
