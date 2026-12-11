@@ -28,6 +28,26 @@ H+239 versus H+240, later activation and a spent input. Regtest status
 reports the observed maturity proof. The provider and client still retain
 their reservations until a reversible release transition is available.
 
+Run the configured expiry cases from the test checkout with `DIGIBYTED`
+and `DIGIBYTECLI` pointing at the built executables for the isolated branch.
+Use the ordinary daemon for `DIGIBYTED` in the two-node compatibility case
+and give the isolated daemon's path as `--expiry-candidate`.
+
+```text
+python test/functional/wallet_paymaster_rbf_compatibility.py --configfile=test/config.ini --descriptors --expiry-candidate=PATH
+python test/functional/wallet_paymaster_rbf_compatibility.py --configfile=test/config.ini --descriptors --expiry-candidate=PATH --expiry-stem
+python test/functional/wallet_paymaster_failover.py --configfile=test/config.ini --descriptors --expiry-scenario=original
+python test/functional/wallet_paymaster_failover.py --configfile=test/config.ini --descriptors --expiry-scenario=replacement
+python test/functional/wallet_paymaster_failover.py --configfile=test/config.ini --descriptors --expiry-scenario=unconfirmed
+```
+
+The configured cases cover a public-pool descendant, block templates,
+restart, reindex, activation reorg, and a separate Dandelion stem path.
+The merchant cases retain the exact two recipient amounts and quote fee
+cap. They confirm each variant independently at H, or examine both
+unconfirmed variants at H, H+239 and H+240. Syntax checks and the
+ordinary-network RBF case passed. The configured runs remain pending.
+
 ## Regtest expiry activation plumbing (2026-12-11)
 
 The Regtest candidate accepts `-ddtransferexpiryheight` and defaults to an
@@ -40,8 +60,7 @@ with the disabled case, inclusive H and malformed encoding.
 The activation commit changes the `Consensus::Params` layout. Its daemon
 requires a clean rebuild before running configured activation and relay
 tests. The binary comparison below covers the preceding fixed-height
-experiment. Wallet production of marked quotes and release of signed reserves
-after the security depth remain pending.
+experiment.
 
 ## Regtest expiry compatibility experiment (2026-12-11)
 

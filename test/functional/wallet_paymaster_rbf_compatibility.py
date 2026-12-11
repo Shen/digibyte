@@ -8,10 +8,11 @@ from decimal import Decimal
 from struct import pack
 
 from test_framework.address import base58_to_byte
-from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, tx_from_hex
+from test_framework.messages import COIN, MSG_DANDELION, CInv, COutPoint, CTransaction, CTxIn, CTxOut, msg_getdata, tx_from_hex
+from test_framework.p2p import P2PInterface
 from test_framework.script import CScript, CScriptNum, OP_1, OP_RETURN
 from test_framework.test_framework import DigiByteTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
@@ -25,12 +26,16 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
         parser.add_argument("--expiry-candidate", help="Path to the isolated Regtest expiry candidate executable")
+        parser.add_argument("--expiry-stem", action="store_true", help="Test expiry in the candidate's Dandelion stempool")
 
     def setup_nodes(self):
         if not self.options.expiry_candidate:
+            assert not self.options.expiry_stem, "--expiry-stem requires --expiry-candidate"
             super().setup_nodes()
             return
         self.extra_args[1].append("-ddtransferexpiryheight=113")
+        if self.options.expiry_stem:
+            self.extra_args[1].extend(["-dandelion=1", "-debug=dandelion"])
         self.add_nodes(self.num_nodes, self.extra_args, binary=[self.options.digibyted, self.options.expiry_candidate])
         self.start_nodes()
         self.import_deterministic_coinbase_privkeys()
@@ -115,10 +120,28 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         self.disconnect_nodes(1, 0)
         for chain_node in self.nodes:
             chain_node.invalidateblock(good["hash"])
+            assert_equal(chain_node.sendrawtransaction(bumped, 0), replacement)
+        change_index = len(root.vout) - 2
+        predecessor_change = tx_from_hex(bumped).vout[change_index]
+        child = CTransaction()
+        child.vin = [CTxIn(COutPoint(int(replacement, 16), change_index))]
+        child.vout = [CTxOut(predecessor_change.nValue - 1_000_000, predecessor_change.scriptPubKey)]
+        signed_child = provider.signrawtransactionwithwallet(child.serialize().hex(), [], "DEFAULT")
+        assert_equal(signed_child["complete"], True)
+        child_txid = candidate.sendrawtransaction(signed_child["hex"], 0)
+        assert_equal(node.sendrawtransaction(signed_child["hex"], 0), child_txid)
+        assert_equal(candidate.getmempoolentry(child_txid)["depends"], [replacement])
         empty = node.generateblock(mining_address, [], False, invalid_call=False)
         for chain_node in self.nodes:
             assert_equal(chain_node.submitblock(empty["hex"]), None)
         assert_equal(candidate.getblockcount(), 113)
+        assert_equal(candidate.getrawmempool(), [])
+        assert_equal(set(node.getrawmempool()), {replacement, child_txid})
+        assert_equal(candidate.testmempoolaccept([bumped], 0)[0]["reject-reason"], "bad-dd-expired")
+        assert_equal(candidate.getblocktemplate({"rules": ["segwit"]})["transactions"], [])
+
+        self.restart_node(1)
+        assert_equal(candidate.getbestblockhash(), empty["hash"])
         assert_equal(candidate.getrawmempool(), [])
         assert_equal(candidate.testmempoolaccept([bumped], 0)[0]["reject-reason"], "bad-dd-expired")
 
@@ -135,6 +158,42 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         for chain_node in self.nodes:
             assert_equal(chain_node.submitblock(control["hex"]), None)
             assert_equal(chain_node.getblockcount(), 114)
+
+        self.restart_node(1, extra_args=self.extra_args[1] + ["-reindex"])
+        self.wait_until(lambda: candidate.getbestblockhash() == control["hash"])
+        assert_equal(candidate.getblockcount(), 114)
+        candidate.invalidateblock(empty["hash"])
+        assert_equal(candidate.getblockcount(), 112)
+        assert_equal(candidate.testmempoolaccept([early], 0)[0]["reject-reason"], "bad-dd-expired")
+        candidate.invalidateblock(candidate.getbestblockhash())
+        assert_equal(candidate.getblockcount(), 111)
+        assert_equal(candidate.testmempoolaccept([early], 0)[0]["allowed"], True)
+
+    def exercise_stem_expiry(self, node, candidate, sender, provider, root, mining_address):
+        self.generatetoaddress(node, 1, mining_address)
+        assert_equal(candidate.getblockcount(), 112)
+        self.disconnect_nodes(1, 0)
+        stem_peer = candidate.add_p2p_connection(P2PInterface())
+        discovery = CInv(MSG_DANDELION, (1 << 256) - 1)
+        stem_peer.send_and_ping(msg_getdata([discovery]))
+
+        root.nVersion = 0x02800770
+        root.vin[0].nSequence = 0x80000000 | 113
+        raw = self.build_variant(sender, provider, root, 10_000_000)
+        with candidate.assert_debug_log(expected_msgs=["DANDELION SUCCESS", "is in stempool"]):
+            txid = candidate.sendrawtransaction(raw, 0)
+        assert_equal(candidate.getrawmempool(), [])
+
+        empty = node.generateblock(mining_address, [], False, invalid_call=False)
+        assert_equal(candidate.submitblock(empty["hex"]), None)
+        assert_equal(candidate.getblockcount(), 113)
+        assert_raises_rpc_error(-26, "bad-dd-expired", candidate.sendrawtransaction, raw, 0)
+        assert_equal(candidate.getrawmempool(), [])
+
+        candidate.invalidateblock(empty["hash"])
+        assert_equal(candidate.getblockcount(), 112)
+        with candidate.assert_debug_log(expected_msgs=["DANDELION SUCCESS", "is in stempool"]):
+            assert_equal(candidate.sendrawtransaction(raw, 0), txid)
 
     def run_test(self):
         node, peer = self.nodes
@@ -179,6 +238,9 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
                     CTxOut(COIN, taproot_script(provider)),
                     CTxOut(0, CScript([OP_RETURN, b"DD", CScriptNum(2), CScriptNum(100), CScriptNum(401), CScriptNum(999)]))]
 
+        if self.options.expiry_stem:
+            self.exercise_stem_expiry(node, peer, sender, provider, root, mining_address)
+            return
         if self.options.expiry_candidate:
             self.exercise_expiry(node, peer, sender, provider, root, mining_address)
             return

@@ -61,7 +61,18 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--estimate-network-fee", action="store_true")
         parser.add_argument("--replaceable", action="store_true")
         parser.add_argument("--fee-replacement", action="store_true")
+        parser.add_argument("--expiry-scenario", choices=("original", "replacement", "unconfirmed"),
+                            help="Exercise the marked merchant batch on a locally activated Regtest build")
         parser.add_argument("--lose-provider-response", action="store_true")
+
+    def setup_nodes(self):
+        if self.options.expiry_scenario:
+            self.options.merchant_batch = True
+            self.options.estimate_network_fee = True
+            self.options.fee_replacement = True
+            for args in self.extra_args:
+                args.append("-ddtransferexpiryheight=1")
+        super().setup_nodes()
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -674,7 +685,13 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(terms["service_fee_cents"], 0)
         assert_equal(terms["user_total_cents"], 501)
         decoded_tx = client_node.decodepsbt(terms["psbt"])["tx"]
-        assert_equal(decoded_tx["vin"][0]["sequence"], 0xfffffffd if replaceable else 0xffffffff)
+        expiry_height = None
+        if self.options.expiry_scenario:
+            assert_equal(client_node.getblockcount(), provider_node.getblockcount())
+            expiry_height = provider_node.getblockcount() + 80
+            self.assert_marked_batch_expiry(decoded_tx, expiry_height)
+        else:
+            assert_equal(decoded_tx["vin"][0]["sequence"], 0xfffffffd if replaceable else 0xffffffff)
         if replaceable:
             assert_equal(terms["resume_order"]["maximum_replacement_fee_satoshis"], options["maximum_replacement_fee_satoshis"])
             assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", client.requestpaymasterquote,
@@ -759,6 +776,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         if self.options.estimate_network_fee:
             signed_vsize = client_node.getmempoolentry(published["txid"])["vsize"]
             assert miner_fee >= signed_vsize * 40_000
+        if expiry_height is not None:
+            self.exercise_marked_batch_expiry(client_node, provider, client, lookup, published["txid"],
+                                              miner_fee, expiry_height, (first_wallet, second_wallet),
+                                              expected_outputs, second_balance)
+            return
         if self.options.fee_replacement:
             original_txid = published["txid"]
             original_fee = miner_fee
@@ -816,6 +838,66 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.reconnect_block_relay(0, 1)
         self.sync_blocks()
         self.assert_batch_transfer_finance(provider, published["txid"], miner_fee)
+
+    @staticmethod
+    def assert_marked_batch_expiry(decoded, expiry_height):
+        assert_equal(decoded["version"], 0x02800770)
+        assert_equal(decoded["locktime"], 0)
+        assert_equal(decoded["vin"][0]["sequence"], 0x80000000 | expiry_height)
+
+    def exercise_marked_batch_expiry(self, node, provider, client, lookup, original, original_fee,
+                                    expiry_height, recipients, expected_outputs, second_balance):
+        self.sync_mempools()
+        original_raw = node.getrawtransaction(original)
+        replacement_fee = original_fee + 50_000
+        replacement = self.publish_batch_fee_replacement(provider, client, lookup, original, replacement_fee)
+        self.sync_mempools()
+        replacement_raw = node.getrawtransaction(replacement)
+        self.assert_marked_batch_expiry(node.decoderawtransaction(replacement_raw), expiry_height)
+        assert_equal(client.getdigidollarsendsession(lookup)["payment_view"]["last_valid_height"], expiry_height)
+
+        mining_address = recipients[0].getnewaddress()
+
+        def mine_empty_until(height):
+            while node.getblockcount() < height:
+                node.generateblock(mining_address, [], invalid_call=False)
+            self.sync_blocks()
+            assert_equal(node.getblockcount(), height)
+
+        mine_empty_until(expiry_height - 1)
+        assert_equal(client.getdigidollarsendsession(lookup)["payment_view"]["expired_for_next_block"], False)
+        if self.options.expiry_scenario == "unconfirmed":
+            mine_empty_until(expiry_height)
+            assert_equal(node.getrawmempool(), [])
+            for raw in (original_raw, replacement_raw):
+                assert_equal(node.testmempoolaccept([raw], 0)[0]["reject-reason"], "bad-dd-expired")
+            mine_empty_until(expiry_height + 239)
+            view = client.getdigidollarsendsession(lookup)["payment_view"]
+            assert_equal(view["expired_for_next_block"], True)
+            assert_equal(view["expiry_maturity_verified"], False)
+            mine_empty_until(expiry_height + 240)
+            self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"])
+            assert_equal(client.getdigidollarsendsession(lookup)["payment_confirmed"], False)
+            assert_equal(recipients[0].getdigidollarbalance()["total"], 0)
+            assert_equal(recipients[1].getdigidollarbalance()["total"], second_balance)
+            finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
+            assert_equal(finance["restricted_sponsored_transfers"], 0)
+            assert not any(event["transaction_id"] in (original, replacement) for event in finance["events"])
+            return
+
+        txid, raw, fee = ((original, original_raw, original_fee) if self.options.expiry_scenario == "original"
+                          else (replacement, replacement_raw, replacement_fee))
+        block = node.generateblock(mining_address, [raw], invalid_call=False)["hash"]
+        self.sync_blocks()
+        assert_equal(node.getblock(block)["height"], expiry_height)
+        self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
+        assert_equal(client.getdigidollarsendsession(lookup)["txid"], txid)
+        for wallet, expected in zip(recipients, expected_outputs):
+            outputs = [entry for entry in wallet.listdigidollarunspent() if entry["txid"] == txid]
+            assert_equal([(entry["vout"], entry["amount"]) for entry in outputs],
+                         [(expected["vout"], expected["amount_cents"])])
+        assert_equal(client.getdigidollarbalance()["total"], 999)
+        self.assert_batch_transfer_finance(provider, txid, fee)
 
     def publish_batch_fee_replacement(self, provider, client, lookup, predecessor, fee):
         assert_equal(client.getmempoolentry(predecessor)["bip125-replaceable"], True)
