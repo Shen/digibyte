@@ -28,6 +28,8 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
         const bool attempts_supplied = !send_options.find_value("maximum_provider_attempts").isNull();
         const bool privacy_supplied = !send_options.find_value("privacy").isNull();
         const bool selection_supplied = !send_options.find_value("selection").isNull();
+        const bool signing_order_supplied = !send_options.find_value("signing_order").isNull();
+        const bool replacement_supplied = !send_options.find_value("previous_session_id").isNull();
         const bool preferred_provider_supplied = !send_options.find_value("preferred_provider_id").isNull();
         const bool preferred_offer_supplied = !send_options.find_value("preferred_offer_id").isNull();
         const bool restricted_key_supplied = !send_options.find_value("provider_identity_key").isNull();
@@ -51,6 +53,8 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
                          {"maximum_provider_attempts", UniValueType(UniValue::VNUM)},
                           {"privacy", UniValueType(UniValue::VSTR)},
                           {"selection", UniValueType(UniValue::VSTR)},
+                          {"signing_order", UniValueType(UniValue::VSTR)},
+                          {"previous_session_id", UniValueType(UniValue::VSTR)},
                           {"preferred_provider_id", UniValueType(UniValue::VSTR)},
                           {"preferred_offer_id", UniValueType(UniValue::VSTR)},
                           {"provider_identity_key", UniValueType(UniValue::VSTR)},
@@ -70,6 +74,7 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
         else throw JSONRPCError(RPC_INVALID_PARAMETER, "fee_mode must be dgb, paymaster, or auto");
         if (fee_mode == DigiDollar::Paymaster::FeeMode::DGB &&
             (fee_cap_supplied || attempts_supplied || privacy_supplied || selection_supplied ||
+             signing_order_supplied || replacement_supplied ||
              preferred_provider_supplied || preferred_offer_supplied ||
              restricted_key_supplied || restricted_descriptor_supplied ||
              restricted_capability_supplied || prepare_only_supplied ||
@@ -87,7 +92,7 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
         }
         if (send_options.find_value("privacy").isNull()) send_options.pushKV("privacy", privacy);
         const int maximum_attempts = send_options.find_value("maximum_provider_attempts").isNull()
-            ? ((privacy == "high" || restricted_context_supplied) ? 1 : 3)
+            ? ((privacy == "high" || restricted_context_supplied || replacement_supplied) ? 1 : 3)
             : send_options.find_value("maximum_provider_attempts").getInt<int>();
         if (maximum_attempts < 1 || maximum_attempts > 16 ||
             (privacy == "high" && maximum_attempts != 1)) {

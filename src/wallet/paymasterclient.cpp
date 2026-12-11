@@ -613,6 +613,33 @@ ClientPaymentReplay SelectOrJoinClientPaymentOrder(CWallet& owner, DigiDollarWal
     } else {
         inputs_ok = dd_wallet->SelectDDCoins(target.value, selected_inputs,
                                              selected_total, &selected_amounts, &error);
+        if (inputs_ok && !input.previous_session_id.IsNull()) {
+            PaymentSession previous;
+            if (!store.GetSessionBySessionId(input.previous_session_id, previous)) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_REPLACEMENT_REQUIRES_CLOSED_ORDER_AND_NEW_PROVIDER");
+            }
+            const auto reused = std::find_first_of(selected_inputs.begin(), selected_inputs.end(),
+                                                   previous.user_inputs.begin(), previous.user_inputs.end());
+            if (reused == selected_inputs.end()) {
+                for (const COutPoint& old_input : previous.user_inputs) {
+                    std::vector<COutPoint> preferred;
+                    std::vector<CAmount> amounts;
+                    CAmount total{0};
+                    if (!dd_wallet->SelectDDCoins(1, std::vector<COutPoint>{old_input}, preferred, total, &amounts)) continue;
+                    for (size_t i{0}; total < target.value && i < selected_inputs.size(); ++i) {
+                        preferred.push_back(selected_inputs[i]);
+                        amounts.push_back(selected_amounts[i]);
+                        total += selected_amounts[i];
+                    }
+                    if (preferred.size() <= MAX_PAYMENT_INTENT_INPUTS) {
+                        selected_inputs = std::move(preferred);
+                        selected_amounts = std::move(amounts);
+                        selected_total = total;
+                    }
+                    break;
+                }
+            }
+        }
     }
     if (!inputs_ok) {
         // Preserve the upstream selection reason and give GUI/CLI clients a

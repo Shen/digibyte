@@ -396,6 +396,7 @@ BASE_SCRIPTS = [
     'wallet_paymaster_privacy.py --descriptors --sponsored --provider-first',
     'wallet_paymaster_privacy.py --descriptors --publish-provider-first',
     'wallet_paymaster_privacy.py --descriptors --sponsored --publish-provider-first',
+    'wallet_paymaster_privacy.py --descriptors --dandelion-publish',
     'wallet_paymaster_reorg.py --descriptors',
     'p2p_paymaster_v9_26_5_bridge.py --descriptors',
     'p2p_paymaster_v9_26_5_bridge.py --descriptors --reference-release=v9.26.6rc2',

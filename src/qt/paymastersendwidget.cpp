@@ -22,6 +22,7 @@
 #include <paymaster/reservation.h>
 #include <paymaster/types.h>
 #include <univalue.h>
+#include <util/chaintype.h>
 #include <util/strencodings.h>
 
 #include <algorithm>
@@ -328,6 +329,7 @@ void PaymasterSendWidget::connectSignals()
         invalidatePaymasterOfferPreview();
         updateFeeDisplay();
     });
+    connect(m_providerFirstCheck, &QCheckBox::toggled, this, [this] { invalidatePaymasterOfferPreview(); });
     connect(m_paymasterExplanationButton, &QPushButton::clicked,
             this, &PaymasterSendWidget::showPaymasterExplanation);
     connect(m_advancedPaymasterButton, &QPushButton::toggled, this, [this](bool checked) {
@@ -626,6 +628,12 @@ void PaymasterSendWidget::setupFeeSection()
     advanced_layout->addWidget(new QLabel(DigiDollarSendWidget::tr("Privacy:"), m_advancedPaymasterFrame), 4, 0);
     advanced_layout->addWidget(m_privacyCombo, 4, 1);
     advanced_layout->addWidget(new QLabel(DigiDollarSendWidget::tr("Provider selection:"), m_advancedPaymasterFrame), 5, 0);
+    m_providerFirstCheck = new QCheckBox(DigiDollarSendWidget::tr("Paymaster signs first"), m_advancedPaymasterFrame);
+    m_providerFirstCheck->setObjectName("paymasterProviderFirst");
+    m_providerFirstCheck->setToolTip(DigiDollarSendWidget::tr(
+        "You can cancel until your wallet signs and publishes. Provider-first publication requires standard privacy with the current relay."));
+    m_providerFirstCheck->setVisible(Params().GetChainType() == ChainType::REGTEST);
+    advanced_layout->addWidget(m_providerFirstCheck, 6, 0, 1, 2);
     advanced_layout->addWidget(m_selectionCombo, 5, 1);
 
     m_offerCheckFrame = new QFrame(m_feeFrame);
@@ -1520,6 +1528,7 @@ void PaymasterSendWidget::clearCompletedPaymasterSession()
     const UniValue return_inputs = m_send.view().recoveryInputs;
     if (recovered && (return_inputs.empty() || !IsCanonicalNonNullPaymasterHash(previous_provider))) return;
     if (!m_send.clearAfterClosure()) return;
+    m_providerFirstReplacement.reset();
     m_replacementInputs = recovered ? return_inputs : UniValue{UniValue::VARR};
     m_replacedProvider = recovered ? previous_provider : QString{};
     stopPaymasterPolling();
@@ -2471,9 +2480,13 @@ void PaymasterSendWidget::updateOfferEligibility()
     m_paymasterPreviewRecipientCents = -1;
     m_paymasterPreviewServiceFeeCents = -1;
     m_paymasterPreviewTotalCents = -1;
+    const auto payment = m_form.paymentInput();
+    const bool linked = matchesProviderFirstReplacement(m_form.m_addressEdit->text().trimmed(), payment.amount_cents);
     int row{0};
     for (const auto& offer : m_advertisedOffers.getValues()) {
-        if (QString::fromStdString(offer.find_value("provider_id").get_str()) == m_replacedProvider) continue;
+        const QString provider_id = QString::fromStdString(offer.find_value("provider_id").get_str());
+        if (provider_id == m_replacedProvider ||
+            (linked && provider_id == m_providerFirstReplacement->provider_id)) continue;
         const QString funding_problem = offerFundingProblem(offer.find_value("user_total_cents").getInt<qint64>());
         if (offer.find_value("eligible").isFalse() || !funding_problem.isEmpty()) {
             UniValue excluded = offer;
@@ -2840,6 +2853,9 @@ void PaymasterSendWidget::requestPaymasterOffers(bool background)
     preview_options.pushKV("maximum_paymaster_fee_cents", m_feeCapSpin->value());
     preview_options.pushKV("privacy", m_privacyCombo->currentData().toString().toStdString());
     preview_options.pushKV("include_fee_rejected", true);
+    if (m_providerFirstCheck->isChecked()) {
+        preview_options.pushKV("signing_order", "provider_first");
+    }
     const bool subtract_from_amount =
         m_subtractPaymasterFeeCheck &&
         m_subtractPaymasterFeeCheck->isChecked();
@@ -3037,6 +3053,15 @@ std::optional<qint64> PaymasterSendWidget::orderFeeCap() const
     return options.find_value("maximum_paymaster_fee_cents").getInt<qint64>();
 }
 
+bool PaymasterSendWidget::matchesProviderFirstReplacement(const QString& address, CAmount amount) const
+{
+    return m_providerFirstReplacement && address == m_providerFirstReplacement->recipient &&
+        amount == m_providerFirstReplacement->amount &&
+        m_providerFirstCheck->isChecked() &&
+        m_privacyCombo->currentData().toString() == m_providerFirstReplacement->privacy &&
+        !m_subtractPaymasterFeeCheck->isChecked() && !sendsAllSpendableDD() && paymasterOnlySelected();
+}
+
 UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, CAmount amount_cents) const
 {
     // Keep the exact original order through review, unlock, retries and
@@ -3086,13 +3111,14 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
     }
     params.push_back("cents"); // Upstream amount_unit precedes Paymaster options.
     UniValue options{UniValue::VOBJ};
+    const bool linked = matchesProviderFirstReplacement(address, amount_cents);
     // Paymaster preparation must never become direct-spend authorization.
     // Freeze the effective mode in the existing immutable request template.
     options.pushKV("fee_mode", preparesPaymasterPayment() ? "paymaster" : feeMode().toStdString());
     options.pushKV("request_id", m_send.view().requestId.toStdString());
     options.pushKV("maximum_paymaster_fee_cents", m_feeCapSpin->value());
     // The pinned alternate provider is the only attempt in this draft.
-    options.pushKV("maximum_provider_attempts", usesRecoveryReturnInputs() ? 1 : m_maxAttemptsSpin->value());
+    options.pushKV("maximum_provider_attempts", usesRecoveryReturnInputs() || linked ? 1 : m_maxAttemptsSpin->value());
     options.pushKV("privacy", m_privacyCombo->currentData().toString().toStdString());
     options.pushKV("selection", m_selectionCombo->currentData().toString().toStdString());
     // A positive cached balance is only a fee-input candidate. Preserve the
@@ -3100,6 +3126,12 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
     if (hasMatchingPaymasterOffer() && paymasterModeSelected() && !m_selectedOfferProvider.isEmpty()) {
         options.pushKV("preferred_provider_id", m_selectedOfferProvider.toStdString());
         options.pushKV("preferred_offer_id", m_selectedOfferId.toStdString());
+    }
+    if (m_providerFirstCheck->isChecked() && paymasterModeSelected()) {
+        options.pushKV("signing_order", "provider_first");
+    }
+    if (linked) {
+        options.pushKV("previous_session_id", m_providerFirstReplacement->session_id.toStdString());
     }
     options.pushKV(
         "subtract_paymaster_fee_from_amount",
@@ -3387,6 +3419,15 @@ bool PaymasterSendWidget::applyPaymasterReplySnapshot(const UniValue& result)
         if (m_send.view().sessionState == QStringLiteral("FAILED")) {
             closeUnusablePaymasterOffer(DigiDollarSendWidget::tr("The provider offer could not be completed."));
         }
+        return false;
+    }
+    const auto& resume = m_send.view().restoredSendParams;
+    if (result.find_value("processed").isTrue() && resume.isArray() &&
+        resume[6].find_value("signing_order").isStr() &&
+        resume[6].find_value("signing_order").get_str() == "provider_first") {
+        m_send.stopSendContinuation();
+        setPaymasterBusy(false);
+        refreshPaymasterSessionState();
         return false;
     }
     if (m_send.view().sessionState == QStringLiteral("MEMPOOL")) {
@@ -4485,7 +4526,27 @@ void PaymasterSendWidget::closeUnusablePaymasterOffer(const QString& reason, boo
 void PaymasterSendWidget::clearUnsignedPaymasterSession(const QString& previous_attempt_reason)
 {
     if (!m_send.view().unsignedClosed) return;
+    const auto& state = m_send.view();
+    const auto& original = state.restoredSendParams;
+    m_providerFirstReplacement.reset();
+    if (original.isArray() && original[6].find_value("signing_order").isStr() &&
+        original[6].find_value("signing_order").get_str() == "provider_first" &&
+        !original[6].find_value("subtract_paymaster_fee_from_amount").isTrue() &&
+        IsCanonicalNonNullPaymasterHash(state.sessionId) && IsCanonicalNonNullPaymasterHash(state.providerId) &&
+        !state.address.isEmpty() && state.amountCents > 0) {
+        m_providerFirstReplacement = ProviderFirstReplacementDraft{
+            state.sessionId, state.providerId, state.address, state.amountCents, state.sessionPrivacy};
+    }
     clearClosedPaymasterSession();
+    if (m_providerFirstReplacement) {
+        const auto& draft = *m_providerFirstReplacement;
+        m_privacyCombo->setCurrentIndex(m_privacyCombo->findData(draft.privacy));
+        m_feeModeCombo->setCurrentIndex(m_feeModeCombo->findData(QStringLiteral("paymaster")));
+        m_providerFirstCheck->setChecked(true);
+        m_subtractPaymasterFeeCheck->setChecked(false);
+        m_form.m_addressEdit->setText(draft.recipient);
+        m_form.m_amountEdit->setText(QString::number(draft.amount / 100.0, 'f', 2));
+    }
     invalidatePaymasterOfferPreview();
     const QString cancellation = DigiDollarSendWidget::tr(
         "No payment was sent and your wallet funds are available again. The provider may keep its offer reservation until expiry. "
@@ -5399,6 +5460,8 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
     if (wallet_changed) {
         m_replacementInputs = UniValue{UniValue::VARR};
         m_replacedProvider.clear();
+        m_providerFirstReplacement.reset();
+        m_providerFirstCheck->setChecked(false);
         m_send.walletChanged();
         disconnect(m_historyConnection);
         for (const auto& connection : m_sessionObservationConnections) disconnect(connection);
@@ -5573,6 +5636,7 @@ void PaymasterSendWidget::resetEntry()
     if (m_send.view().requestId.isEmpty()) {
         m_replacementInputs = UniValue{UniValue::VARR};
         m_replacedProvider.clear();
+        m_providerFirstReplacement.reset();
     }
     m_paymasterClosureReason.clear();
     setPaymasterNotice(QString{});

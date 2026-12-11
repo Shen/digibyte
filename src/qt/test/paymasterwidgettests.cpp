@@ -4786,6 +4786,74 @@ void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
     QCOMPARE(publications.front()[2].find_value("authorization_commitment").get_str(), commitment);
 }
 
+void PaymasterWidgetTests::paymasterClientProviderFirstSwitchKeepsClosedOrder()
+{
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-provider-first-switch");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    DigiDollarSendWidget form(gui.platformStyle.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    QVERIFY(client);
+    const QString recipient = QStringLiteral("RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx");
+    bool closed{false};
+    bool provider_first_preview{false};
+    form.setDialogHandlerForTesting([](QMessageBox::Icon, const QString&, const QString&,
+                                       QMessageBox::StandardButtons, QMessageBox::StandardButton) {
+        return QMessageBox::Yes;
+    });
+    client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command == "listdigidollarsendsessions") return EmptyPaymasterSessionList();
+        if (command == "getpaymasteroffers") {
+            const auto deadline = QDateTime::currentSecsSinceEpoch() + 120;
+            provider_first_preview = params[1].find_value("signing_order").isStr() &&
+                params[1].find_value("signing_order").get_str() == "provider_first";
+            UniValue offers{UniValue::VARR};
+            offers.push_back(PaymasterOffer("Original provider", std::string(64, 'b'), "user_paid", 2, 325, true, deadline));
+            offers.push_back(PaymasterOffer("Other provider", std::string(64, 'a'), "user_paid", 2, 325, true, deadline));
+            return offers;
+        }
+        if (command != "resolvepaymastersession") throw std::runtime_error("unexpected Paymaster RPC");
+        if (params[1].get_str() == "abandon_unsigned") closed = true;
+        auto result = PaymasterSessionView(closed ? "FAILED" : "AWAITING_USER_SIGNATURE", "none",
+                                           closed ? "REJECTED" : "QUOTED");
+        auto session = result.find_value("session");
+        auto order = session.find_value("resume_order");
+        order.pushKV("signing_order", "provider_first");
+        session.pushKV("resume_order", order);
+        result.pushKV("session", session);
+        UniValue actions{UniValue::VARR};
+        actions.push_back("refresh");
+        if (!closed) actions.push_back("abandon_unsigned");
+        result.pushKV("allowed_actions", std::move(actions));
+        if (closed) {
+            result.pushKV("unsigned_closed", true);
+            result.pushKV("requires_attention", false);
+        }
+        return result;
+    });
+    form.setWalletModel(gui.walletModel.get());
+    form.setAvailableDigiDollarBalanceForTesting(1000);
+    client->setPaymasterSessionForTesting(QStringLiteral("AWAITING_USER_SIGNATURE"), QStringLiteral("none"),
+        true, recipient, 3.25, QStringLiteral("QUOTED"));
+    QVERIFY(QMetaObject::invokeMethod(client, "abandonUnsignedPaymasterSession", Qt::DirectConnection));
+    QVERIFY(closed);
+    QCOMPARE(form.findChild<QLineEdit*>("addressEdit")->text(), recipient);
+    QCOMPARE(form.findChild<QLineEdit*>("amountEdit")->text(), QStringLiteral("3.25"));
+    QVERIFY(QMetaObject::invokeMethod(client, "refreshPaymasterOffers", Qt::DirectConnection));
+    QVERIFY(provider_first_preview);
+    QCOMPARE(form.findChild<QTableWidget*>("paymasterOffers")->rowCount(), 1);
+    const auto replacement = client->buildPaymasterSendParams(recipient, 325);
+    QCOMPARE(replacement[6].find_value("previous_session_id").get_str(), std::string(64, '1'));
+    QCOMPARE(replacement[6].find_value("preferred_provider_id").get_str(), std::string(64, 'a'));
+    QCOMPARE(replacement[6].find_value("signing_order").get_str(), std::string{"provider_first"});
+    QVERIFY(replacement[4].isNull()); // Let Core prefer an old spendable input.
+}
+
 void PaymasterWidgetTests::paymasterClientSessionRpcActionsAreBound()
 {
     TestChain100Setup test;

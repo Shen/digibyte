@@ -117,6 +117,7 @@ private:
     void updatePaymasterFocusMode();
     void onPaymasterPrimaryAction();
     void publishPaymasterSession();
+    bool matchesProviderFirstReplacement(const QString& address, CAmount amount) const;
     Q_SLOT void showPaymasterExplanation();
     Q_SLOT void configureClientSafetyPolicy();
     Q_SLOT void refreshClientSafetyStatus();
@@ -264,6 +265,7 @@ private:
     QPushButton* m_advancedPaymasterButton{nullptr};
     QComboBox* m_feeModeCombo{nullptr};
     QFrame* m_advancedPaymasterFrame{nullptr};
+    QCheckBox* m_providerFirstCheck{nullptr};
     QComboBox* m_privacyCombo{nullptr};
     QComboBox* m_selectionCombo{nullptr};
     QSpinBox* m_feeCapSpin{nullptr};
@@ -281,6 +283,14 @@ private:
     UniValue m_advertisedOffers{UniValue::VARR};
     qint64 m_offerBalanceCents{-1};
     UniValue m_replacementInputs{UniValue::VARR};
+    struct ProviderFirstReplacementDraft {
+        QString session_id;
+        QString provider_id;
+        QString recipient;
+        CAmount amount;
+        QString privacy;
+    };
+    std::optional<ProviderFirstReplacementDraft> m_providerFirstReplacement;
     QString m_replacedProvider;
     QString m_selectedOfferProvider;
     QString m_selectedOfferId;

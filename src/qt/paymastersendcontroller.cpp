@@ -132,6 +132,8 @@ UniValue DecodeResumeOrder(const UniValue& session)
                             "subtract_paymaster_fee_from_amount", "send_all_spendable_dd"}) options.pushKV(key, order.find_value(key));
     const auto& provider = order.find_value("preferred_provider_id");
     const auto& offer = order.find_value("preferred_offer_id");
+    const auto& signing_order = order.find_value("signing_order");
+    const auto& previous = order.find_value("previous_session_id");
     if (provider.isNull() != offer.isNull()) return {};
     if (!provider.isNull()) {
         if (!provider.isStr() || !offer.isStr() ||
@@ -139,6 +141,15 @@ UniValue DecodeResumeOrder(const UniValue& session)
             !IsCanonicalNonNullPaymasterHash(QString::fromStdString(offer.get_str()))) return {};
         options.pushKV("preferred_provider_id", provider);
         options.pushKV("preferred_offer_id", offer);
+    }
+    if (!signing_order.isNull()) {
+        if (!signing_order.isStr() || signing_order.get_str() != "provider_first") return {};
+        options.pushKV("signing_order", signing_order);
+    }
+    if (!previous.isNull()) {
+        if (!previous.isStr() || !IsCanonicalNonNullPaymasterHash(QString::fromStdString(previous.get_str())) ||
+            signing_order.isNull() || provider.isNull() || attempts != 1) return {};
+        options.pushKV("previous_session_id", previous);
     }
     UniValue params{UniValue::VARR};
     params.push_back(recipient);

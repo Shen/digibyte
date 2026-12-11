@@ -2225,6 +2225,8 @@ RPCHelpMan senddigidollar()
                             {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strictly sequential provider-attempt limit (default 3; high privacy requires 1)"},
                              {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard (default) or high"},
                              {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "lowest_total_cost (default) or privacy_weighted"},
+                             {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Paymaster signing order: user_first (default) or provider_first"},
+                             {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and exact preferred offer"},
                              {"preferred_provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact first public provider; supply with preferred_offer_id. Unavailability fails rather than silently choosing another provider"},
                              {"preferred_offer_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact first public offer from getpaymasteroffers; supply with preferred_provider_id"},
                              {"provider_identity_key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Restricted sponsorship provider x-only identity"},
@@ -2305,7 +2307,7 @@ RPCHelpMan senddigidollar()
                          {RPCResult::Type::BOOL, "authorization_accepted", /*optional=*/true, "Whether the exact commitment is durably accepted"},
                          {RPCResult::Type::NUM_TIME, "authorization_accepted_at", /*optional=*/true, "Monotonic durable acceptance time"},
                          {RPCResult::Type::STR, "psbt", /*optional=*/true, "Collaborative Paymaster PSBT"},
-                        {RPCResult::Type::BOOL, "processed", /*optional=*/true, "Whether a provider result was processed"},
+                        {RPCResult::Type::BOOL, "processed", /*optional=*/true, "Whether a provider result or provider-first signature was processed"},
                         {RPCResult::Type::STR, "result_status", /*optional=*/true, "Signed provider result status"},
                         {RPCResult::Type::NUM, "result_sequence", /*optional=*/true, "Monotonic provider result sequence"}
                     }

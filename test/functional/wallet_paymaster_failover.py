@@ -375,11 +375,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             "offer_id": offers[original_id]["offer_id"],
         }
 
-        def exact_quote(provider, provider_id, draft):
+        def exact_quote(provider, provider_id, draft, automatic=None):
             quote = {}
 
             def quoted():
-                quote.update(client.requestpaymasterquote(provider_id, draft))
+                quote.update(automatic() if automatic else client.requestpaymasterquote(provider_id, draft))
                 if quote.get("authorization_commitment"):
                     return True
                 wait_for_paymaster_idle(self, provider.processpaymasterrequests)
@@ -413,13 +413,30 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(self.reserved_operational_entries(original), first_pool)
         assert_raises_rpc_error(-4, "PAYMASTER_REPLACEMENT_RECIPIENT_AMOUNT_MISMATCH",
                                 client.requestpaymasterquote, standby_id, dict(replacement, amount_cents=501))
-        second = exact_quote(standby, standby_id, replacement)
+        automatic = None
+        if not self.options.sponsored and not self.options.lose_provider_response:
+            # Use the same high-level entry point as Qt. Core selects the old
+            # input again without the client supplying an explicit coin list.
+            automatic_options = {
+                "fee_mode": "paymaster", "signing_order": "provider_first", "maximum_paymaster_fee_cents": 100,
+                "request_id": replacement["request_id"], "previous_session_id": first["session_id"],
+                "preferred_provider_id": standby_id, "preferred_offer_id": replacement["offer_id"],
+            }
+
+            def automatic(commitment=None):
+                options = automatic_options.copy()
+                if commitment:
+                    options["authorization_commitment"] = commitment
+                return client.senddigidollar(address, 500, "", 0, None, "cents", options)
+
+        second = exact_quote(standby, standby_id, replacement, automatic)
         assert second["session_id"] != first["session_id"]
         assert_equal(second["resume_order"]["previous_session_id"], first["session_id"])
         assert_equal(second["reserved_user_inputs"], inputs)
 
         def signed():
-            result = client.walletprocesspaymasterpsbt(second["psbt"], second["authorization_commitment"])
+            commitment = second["authorization_commitment"]
+            result = automatic(commitment) if automatic else client.walletprocesspaymasterpsbt(second["psbt"], commitment)
             if result.get("processed"):
                 return True
             status = wait_for_paymaster_idle(self, standby.processpaymastersubmits)

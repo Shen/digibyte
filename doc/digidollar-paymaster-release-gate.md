@@ -3,6 +3,17 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Provider-first send and switch in Qt (2026-12-11)
+
+A focused Windows x64 Release rebuild covered the Qt controls, RPC adapter
+and daemon. The relinked Qt test executable with the updated wallet backend
+passed the provider-first switch and publication tests, the three wallet
+cancellation round trips and the existing offline-provider recovery test.
+The relinked daemon passed a two-provider switch through `senddigidollar`
+and the ordinary AUTO/DGB regression. A separate descriptor Regtest
+restarted the client with Dandelion and again after publication, verified
+the exact retry and mined the transaction after the local stem embargo.
+
 ## Linked provider switch through RPC (2026-12-11)
 
 A focused Windows x64 Release rebuild passed nine native cases with 319

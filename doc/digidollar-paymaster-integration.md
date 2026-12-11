@@ -63,10 +63,11 @@ wallet broadcasting and a ready node. High privacy remains unavailable for
 publication because the current Dandelion relay can fall back to ordinary
 relay. Use the session status to check for confirmation.
 
-In Qt, select the existing provider-first session and use **Publish payment**
-once Core offers the action. The confirmation shows the recipient and DD
-costs. **Cancel payment** remains available while Core can prove the client
-has not released a payment signature.
+On Regtest, enable **Paymaster signs first** in the advanced Qt options,
+then select a compatible offer. After the provider's signature arrives, use
+**Publish payment** when Core offers the action. The confirmation shows the
+recipient and DD costs. **Cancel payment** is available while Core can prove
+the client has not released a payment signature.
 
 To switch providers through RPC, close the original session first. Then
 request a provider-first quote with a fresh `request_id`, an exact
@@ -76,6 +77,10 @@ DD input in `selected_inputs` when it is still spendable. Core retains one
 successor per closed session and requires a separate approval of its offer.
 The link establishes local order history. The first provider still needs
 chain evidence before releasing inputs under an outstanding signature.
+For a fixed-recipient-amount draft, Qt carries the link into the next
+provider-first payment to the same recipient for the same amount and privacy
+profile. The wallet prefers an original spendable input in automatic coin
+selection and honors explicit selected inputs.
 
 ## Preparation, explicit authorization, execution and resumption
 

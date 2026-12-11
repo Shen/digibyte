@@ -4,6 +4,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Compare what a chain observer can read from ordinary and Paymaster DD transfers."""
 
+import time
+
 from test_framework.paymaster import (
     PaymasterFunctionalHarness,
     paymaster_node_args,
@@ -26,14 +28,17 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--provider-first", action="store_true")
         parser.add_argument("--publish-provider-first", action="store_true")
+        parser.add_argument("--dandelion-publish", action="store_true")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
         self.skip_if_no_sqlite()
 
-    def mine_and_observe(self, miner, txid):
-        self.sync_mempools()
-        block, = self.generatetoaddress(self.nodes[0], 1, miner.getnewaddress())
+    def mine_and_observe(self, miner, txid, mining_node=None):
+        if mining_node is None:
+            self.sync_mempools()
+            mining_node = self.nodes[0]
+        block, = self.generatetoaddress(mining_node, 1, miner.getnewaddress())
         tx = self.nodes[1].getrawtransaction(txid, 2, block)
         marker, tag, transfer, *amounts = CScript(bytes.fromhex(tx["vout"][-1]["scriptPubKey"]["hex"]))
         assert_equal((marker, tag, transfer), (OP_RETURN, b"DD", b"\x02"))
@@ -102,8 +107,11 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         lookup = {"request_id": request}
         options = {"authorization_commitment": approval}
         assert_equal(provider.stoppaymaster()["running"], False)
+        client_node = self.nodes[1]
+        client_args = self.extra_args[1]
+        if self.options.dandelion_publish:
+            client_args = [arg for arg in client_args if not arg.startswith("-dandelion=")] + ["-dandelion=1"]
         if self.options.sponsored:
-            client_node = self.nodes[1]
             self.restart_node(1, self.extra_args[1] + ["-walletbroadcast=0"])
             client = client_node.get_wallet_rpc("client")
             blocked = client.resolvepaymastersession(lookup, "refresh")
@@ -111,7 +119,8 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             assert "abandon_unsigned" in blocked["allowed_actions"], blocked
             assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
                                     client.resolvepaymastersession, lookup, "publish", options)
-            self.restart_node(1, self.extra_args[1])
+        if self.options.sponsored or self.options.dandelion_publish:
+            self.restart_node(1, client_args)
             self.connect_nodes(1, 0)
             client = client_node.get_wallet_rpc("client")
             merchant = client_node.get_wallet_rpc("merchant")
@@ -122,15 +131,33 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert_raises_rpc_error(-4, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH",
                                 client.resolvepaymastersession, lookup, "publish",
                                 {"authorization_commitment": "01" * 32})
-        published = client.resolvepaymastersession(lookup, "publish", options)
+        if self.options.dandelion_publish:
+            with client_node.assert_debug_log(expected_msgs=["Testing stempool acceptance"]):
+                published = client.resolvepaymastersession(lookup, "publish", options)
+        else:
+            published = client.resolvepaymastersession(lookup, "publish", options)
         assert_equal(published["broadcast"], True)
         assert "abandon_unsigned" not in published["allowed_actions"], published
+        if self.options.dandelion_publish:
+            self.restart_node(1, client_args + ["-persistmempool=0"])
+            self.connect_nodes(1, 0)
+            client = client_node.get_wallet_rpc("client")
+            merchant = client_node.get_wallet_rpc("merchant")
         retried = client.resolvepaymastersession(lookup, "publish", options)
         assert_equal(retried["raw_transaction"], published["raw_transaction"])
         assert_equal(retried["txid"], published["txid"])
         assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
                                 client.resolvepaymastersession, lookup, "abandon_unsigned")
-        self.mine_and_observe(provider, published["txid"])
+        if self.options.dandelion_publish:
+            # Clear the bounded stem embargo before mining from the client
+            # node. Its mempool must have received the retained transaction.
+            after_embargo = int(time.time()) + 900
+            for node in self.nodes:
+                node.setmocktime(after_embargo)
+            self.wait_until(lambda: published["txid"] in client_node.getrawmempool())
+            self.mine_and_observe(client, published["txid"], client_node)
+        else:
+            self.mine_and_observe(provider, published["txid"])
         self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
         assert_equal(merchant.getdigidollarbalance()["total"], 1000)
         assert_equal(client.getdigidollarbalance()["total"], 2000 - offer["service_fee_cents"])
@@ -207,10 +234,10 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert_equal(service_fee == 0, self.options.sponsored)
 
         request = "550e8400-e29b-41d4-a716-446655440070"
-        if self.options.provider_first or self.options.publish_provider_first:
+        if self.options.provider_first or self.options.publish_provider_first or self.options.dandelion_publish:
             balances = self.balances(provider, client, merchant)
             selected, approval = self.exchange_provider_first(provider, client, merchant, offer, request, pool)
-            if self.options.publish_provider_first:
+            if self.options.publish_provider_first or self.options.dandelion_publish:
                 self.publish_provider_first(provider, client, merchant, request, approval, offer)
             else:
                 self.abandon_provider_first_offline(provider, client, merchant, request, selected, offer, balances)

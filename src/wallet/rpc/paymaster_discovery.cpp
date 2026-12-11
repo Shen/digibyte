@@ -113,6 +113,7 @@ RPCHelpMan getpaymasteroffers()
                 {"subtract_paymaster_fee_from_amount", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Treat amount_cents as exact total DD outflow and derive the recipient amount"},
                 {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Requested fee ceiling, further limited by wallet policy and remaining daily budget"},
                 {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard or high; high includes only Tor endpoints"},
+                {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "provider_first limits the preview to providers with a current signed capability"},
                 {"include_fee_rejected", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Include otherwise matching offers rejected by client fee limits, marked eligible=false; default false"},
             }},
         },
@@ -162,6 +163,7 @@ RPCHelpMan getpaymasteroffers()
             const int64_t now = GetTime();
             bool subtract_fee{false};
             bool include_fee_rejected{false};
+            bool provider_first{false};
             int64_t requested_fee_limit{DigiDollar::Paymaster::MAX_DD_OUTPUT_CENTS};
             PrivacyProfile privacy{PrivacyProfile::STANDARD};
             if (!request.params[1].isNull()) {
@@ -171,6 +173,7 @@ RPCHelpMan getpaymasteroffers()
                     {{"subtract_paymaster_fee_from_amount", UniValueType(UniValue::VBOOL)},
                      {"maximum_paymaster_fee_cents", UniValueType(UniValue::VNUM)},
                      {"privacy", UniValueType(UniValue::VSTR)},
+                     {"signing_order", UniValueType(UniValue::VSTR)},
                      {"include_fee_rejected", UniValueType(UniValue::VBOOL)}},
                     /*fAllowNull=*/true, /*fStrict=*/true);
                 if (!options.find_value(
@@ -183,6 +186,13 @@ RPCHelpMan getpaymasteroffers()
                         "maximum_paymaster_fee_cents").getInt<int64_t>();
                 }
                 include_fee_rejected = options.find_value("include_fee_rejected").isTrue();
+                if (!options.find_value("signing_order").isNull()) {
+                    const auto order = options.find_value("signing_order").get_str();
+                    if (order != "provider_first" && order != "user_first") {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "signing_order must be user_first or provider_first");
+                    }
+                    provider_first = order == "provider_first";
+                }
                 if (!options.find_value("privacy").isNull()) {
                     const std::string profile = options.find_value("privacy").get_str();
                     if (profile == "high") {
@@ -223,6 +233,7 @@ RPCHelpMan getpaymasteroffers()
             for (const auto& candidate : candidates) {
                 if (!IsEndpointAllowedForPrivacyProfile(candidate.endpoint, privacy,
                                                        Params().GetChainType() == ChainType::REGTEST)) continue;
+                if (provider_first && !context.paymaster->GetDirectory().SupportsProviderFirst(candidate.provider_id, now)) continue;
                 const bool within_policy = CheckClientServiceFee(
                     client_policy, candidate.payment, candidate.service_fee, error) &&
                     CheckNewClientFeeBudget(safety.budget, candidate.service_fee, error);
@@ -378,6 +389,10 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
     if (!options.find_value("authorization_commitment").isNull()) input.authorization_commitment = ParseHashO(options, "authorization_commitment");
     if (!options.find_value("preferred_provider_id").isNull()) input.preferred_provider = ParseHashO(options, "preferred_provider_id");
     if (!options.find_value("preferred_offer_id").isNull()) input.preferred_offer = ParseHashO(options, "preferred_offer_id");
+    if (!options.find_value("previous_session_id").isNull()) {
+        input.previous_session_id = ParseHashO(options, "previous_session_id");
+        if (input.previous_session_id.IsNull()) throw JSONRPCError(RPC_INVALID_PARAMETER, "previous_session_id must be non-null");
+    }
     return ToJSON(RequestAutomaticPaymasterPayment(context, *wallet, input, preset_inputs));
     });
 }
