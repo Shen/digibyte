@@ -317,10 +317,10 @@ bool ValidateQuoteResponseForRequest(
     int64_t now,
     std::string& error)
 {
-    const auto order{request.version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION
-        ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST};
-    if ((order == CollaborativeSigningOrder::USER_FIRST && !IsSupportedDirectProtocolVersion(request.version)) ||
-        !PaymentIntentMatchesSigningOrder(request.intent, order)) {
+    const auto order{SigningOrderForDirectVersion(request.version)};
+    if (!PaymentIntentMatchesSigningOrder(request.intent, order) ||
+        !QuoteVersionMatchesSigningOrder(request.version, request.intent, order) ||
+        !QuoteVersionMatchesSigningOrder(response.version, request.intent, order)) {
         error = "PAYMASTER_INVALID_SIGNING_ORDER";
         return false;
     }
@@ -330,6 +330,8 @@ bool ValidateQuoteResponseForRequest(
         error = "PAYMASTER_QUOTE_RESPONSE_SESSION_MISMATCH";
         return false;
     }
+    if (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+        !ValidateMerchantVoucherForQuote(request, response.quote, provider_identity_key, now, error)) return false;
     return ValidatePaymasterQuoteForClient(response.quote, request.intent, offer,
                                            provider_identity_key, maximum_service_fee,
                                            now, error);

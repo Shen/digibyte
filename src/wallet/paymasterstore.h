@@ -407,6 +407,12 @@ public:
         const uint256& expected_genesis,
         int64_t now,
         std::string& error);
+    bool CommitProviderQuote(
+        DigiDollar::Paymaster::ProviderAttempt attempt,
+        const DigiDollar::Paymaster::MerchantVoucher& voucher,
+        const uint256& expected_genesis,
+        int64_t now,
+        std::string& error);
     bool UpdateAttempt(const std::string& request_id,
                        const DigiDollar::Paymaster::ProviderAttempt& update,
                        std::string& error);
@@ -920,6 +926,10 @@ public:
         const ExactFinalTransactionPreflight& observation, int64_t now, std::string& error);
 
 private:
+    bool CommitProviderQuoteInternal(DigiDollar::Paymaster::ProviderAttempt attempt,
+        std::optional<DigiDollar::Paymaster::SponsorshipAuthorizationRecord> sponsorship,
+        const DigiDollar::Paymaster::MerchantVoucher* voucher, const uint256& expected_genesis,
+        int64_t now, std::string& error);
     bool UpdateAttempt(const std::string& request_id,
         const DigiDollar::Paymaster::ProviderAttempt& update, bool local_client_signing, std::string& error);
     //! Shared listing: a scan kind selects one bounded disposable page.

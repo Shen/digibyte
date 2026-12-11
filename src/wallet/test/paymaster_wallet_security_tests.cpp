@@ -517,7 +517,8 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
                                int64_t capacity_ttl = 0,
                                bool provider_first = false,
                                const CKey* funded_user_key = nullptr,
-                               const CTransactionRef& user_funding = {})
+                               const CTransactionRef& user_funding = {},
+                               MerchantVoucher* voucher = nullptr)
 {
     fixture.attempt = ProviderAttempt{};
     fixture.pool_entry = ProviderPoolEntry{};
@@ -532,7 +533,8 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
     user_builder.Finalize(XOnlyPubKey{fixture.user_key.GetPubKey()});
     const CScript user_script =
         GetScriptForDestination(user_builder.GetOutput());
-    const CScript recipient_script = NewTaprootScript();
+    const CScript recipient_script = voucher && !voucher->recipient_script.empty()
+        ? voucher->recipient_script : NewTaprootScript();
 
     if (user_funding) {
         if (user_funding->vout.empty() || user_funding->vout[0] != CTxOut{4000, user_script}) {
@@ -615,6 +617,30 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
          std::vector<unsigned char>(64, 1)}};
 
     fixture.request.version = provider_first ? PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION : DigiDollar::Paymaster::PROTOCOL_VERSION;
+    if (voucher) {
+        if (voucher->issuer_signature.empty()) {
+            voucher->genesis_hash = intent.genesis_hash;
+            voucher->provider_id = intent.provider_id;
+            voucher->nonce = SecurityTestId(seed, 0x106);
+            voucher->invoice_commitment = SecurityTestId(seed, 0x107);
+            voucher->recipient_script = recipient_script;
+            voucher->amount = intent.recipient_amount;
+            voucher->maximum_network_fee = network_fee;
+            voucher->issued_at = now - 1;
+            voucher->expires_at = now + intent_ttl;
+            voucher->issuer_signature.resize(64);
+            if (!environment.identity_key.SignSchnorr(GetMerchantVoucherSignatureHash(*voucher),
+                    voucher->issuer_signature, nullptr, uint256{})) {
+                error = "PAYMASTER_TEST_VOUCHER_SIGNING";
+                return false;
+            }
+        }
+        intent.version = PaymentIntent::MERCHANT_VOUCHER_VERSION;
+        intent.sponsorship_scope = SponsorshipScope::RESTRICTED;
+        intent.sponsorship_authorization_hash = GetMerchantVoucherSignatureHash(*voucher);
+        fixture.request.version = MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION;
+        fixture.request.invoice_commitment = voucher->invoice_commitment;
+    }
     PaymasterQuote& quote = fixture.response.quote;
     quote.genesis_hash = intent.genesis_hash;
     quote.provider_id = intent.provider_id;
@@ -624,6 +650,7 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
     quote.policy_hash = intent.policy_hash;
     quote.funding_model = intent.funding_model;
     quote.sponsorship_scope = intent.sponsorship_scope;
+    quote.sponsorship_authorization_hash = intent.sponsorship_authorization_hash;
     quote.fee_rate_bps = 0;
     quote.service_fee = DDCents{0};
     quote.reserved_dgb_inputs = {provider_input};
@@ -670,6 +697,7 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
         attempt.provider_id, attempt.client_nonce, attempt.intent_hash,
         attempt.quote_id, attempt.template_commitment);
     attempt.provider_netgroup_bucket = environment.netgroup_bucket;
+    if (voucher) attempt.sponsorship_capability_hash = GetMerchantVoucherRedemptionKey(*voucher);
     attempt.unsigned_intent = SerializePaymasterSecurityObject(intent);
     attempt.quote_request =
         SerializePaymasterSecurityObject(fixture.request);
@@ -703,7 +731,7 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
     fixture.pool_entry.reservation_id = intent.client_nonce;
     fixture.pool_entry.updated_at = now - 1;
 
-    fixture.capacity_request.version = fixture.request.version;
+    fixture.capacity_request.version = voucher ? PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION : fixture.request.version;
     fixture.capacity_request.genesis_hash = intent.genesis_hash;
     fixture.capacity_request.provider_id = intent.provider_id;
     fixture.capacity_request.request_id = intent.request_id;
@@ -4230,6 +4258,128 @@ BOOST_AUTO_TEST_CASE(provider_first_signature_commit_replays_exact_bytes_and_hol
     BOOST_REQUIRE_EQUAL(pool.size(), 1U);
     BOOST_CHECK(pool.front().reservation_id == fixture.attempt.commit_key);
     BOOST_CHECK(GetMockableDatabase(restarted).m_records == signed_state);
+}
+
+BOOST_AUTO_TEST_CASE(merchant_voucher_redemption_commits_with_quote_and_provider_signature)
+{
+    const int64_t now{GetTime()};
+    const uint256 genesis{Params().GenesisBlock().GetHash()};
+    auto environment = MakeProviderEnvironment(now, 2000);
+    environment.policy.sponsorship_scope = SponsorshipScope::RESTRICTED;
+    environment.settings.policy_hash = GetProviderPolicyHash(environment.policy);
+    environment.safety.restricted_sponsored = environment.safety.public_sponsored;
+    environment.safety.public_sponsored = {};
+    MerchantVoucher voucher;
+    ProviderQuoteFixture first, second;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, "550e8400-e29b-41d4-a716-446655441208",
+        uint256S("1331"), now, first, error, nullptr, {}, DGBSatoshis{500}, 5500, genesis, 60, 60, 60,
+        /*provider_first=*/true, nullptr, {}, &voucher), error);
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, "550e8400-e29b-41d4-a716-446655441209",
+        uint256S("1332"), now, second, error, nullptr, {}, DGBSatoshis{500}, 5500, genesis, 60, 60, 60,
+        /*provider_first=*/true, nullptr, {}, &voucher), error);
+    BOOST_REQUIRE(first.attempt.commit_key != second.attempt.commit_key);
+    BOOST_REQUIRE(first.request.intent.user_dd_inputs != second.request.intent.user_dd_inputs);
+    BOOST_REQUIRE(PersistProviderQuoteEnvironment(m_wallet, environment, {first.pool_entry, second.pool_entry}));
+    BOOST_REQUIRE_MESSAGE(AddTaprootSigningKey(m_wallet, environment.identity_key, error), error);
+    {
+        LOCK(m_wallet.cs_wallet);
+        for (const auto* fixture : {&first, &second}) {
+            BOOST_REQUIRE(m_wallet.AddToWallet(MakeTransactionRef(CMutableTransaction{
+                fixture->response.quote.reserved_dgb_inputs.front().creating_tx}), TxStateInactive{}));
+        }
+    }
+
+    PaymasterStore store{m_wallet};
+    auto& database{GetMockableDatabase(m_wallet)};
+    const auto before_quote{database.m_records};
+    BOOST_CHECK(!store.CommitProviderQuote(first.attempt, genesis, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_BINDING");
+    database.m_fail_commit = true;
+    BOOST_CHECK(!store.CommitProviderQuote(first.attempt, voucher, genesis, now, error));
+    database.m_fail_commit = false;
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_DATABASE_COMMIT");
+    BOOST_CHECK(database.m_records == before_quote);
+
+    const auto submit = [&](const ProviderQuoteFixture& fixture) {
+        std::string failure;
+        const bool committed{store.CommitProviderQuote(fixture.attempt, voucher, genesis, now, failure)};
+        return std::pair{committed, failure};
+    };
+    auto concurrent = std::async(std::launch::async, [&] { return submit(first); });
+    const auto second_result{submit(second)};
+    const auto first_result{concurrent.get()};
+    BOOST_REQUIRE_MESSAGE(first_result.first != second_result.first, first_result.second + " / " + second_result.second);
+    const auto& accepted{first_result.first ? first : second};
+    const auto& rejected{first_result.first ? second : first};
+    BOOST_CHECK_EQUAL(first_result.first ? second_result.second : first_result.second, "PAYMASTER_SPONSORSHIP_ALREADY_USED");
+    const auto key{GetMerchantVoucherRedemptionKey(voucher)};
+    SponsorshipAuthorizationRecord redemption;
+    BOOST_REQUIRE(store.GetSponsorshipAuthorization(key, redemption));
+    BOOST_CHECK(redemption.state == SponsorshipAuthorizationState::RESERVED);
+    BOOST_CHECK(redemption.reservation_id == accepted.attempt.commit_key);
+    BOOST_CHECK(redemption.payment_binding_hash == accepted.attempt.intent_hash);
+    ProviderAttempt missing;
+    BOOST_CHECK(!store.GetAttempt(rejected.attempt.attempt_id, missing));
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderQuote(accepted.attempt, voucher, genesis, now, error), error);
+
+    CollaborativePSBTTemplate trusted;
+    PaymasterQuoteRequest persisted_request;
+    PaymasterQuoteResponse persisted_quote;
+    BOOST_REQUIRE_MESSAGE(DecodePaymasterAuthorizationArtifacts(accepted.attempt, persisted_request,
+        persisted_quote, trusted, error), error);
+    BOOST_CHECK(!persisted_request.merchant_voucher);
+    ProviderFirstSignatureRequest approval;
+    approval.version = persisted_request.version;
+    approval.genesis_hash = genesis;
+    approval.provider_id = accepted.attempt.provider_id;
+    approval.request_id = persisted_request.intent.request_id;
+    approval.session_id = accepted.attempt.session_id;
+    approval.quote_id = accepted.attempt.quote_id;
+    approval.commit_key = accepted.attempt.commit_key;
+    approval.quote_hash = GetPaymasterQuoteSignatureHash(persisted_quote.quote);
+    approval.client_manifest_id = uint256S("1333");
+    const COutPoint& user_input{persisted_request.intent.user_dd_inputs.front()};
+    approval.input_approvals = {{user_input, std::vector<unsigned char>(64)}};
+    const uint256 empty_merkle_root;
+    BOOST_REQUIRE(accepted.user_key.SignSchnorr(GetProviderFirstInputApprovalHash(approval, user_input),
+        approval.input_approvals.front().signature, &empty_merkle_root, uint256{}));
+
+    auto provider_signed{trusted.psbt};
+    BOOST_REQUIRE_MESSAGE(SignCollaborativePSBTForParty(m_wallet, provider_signed, trusted,
+        SigningParty::PROVIDER, CollaborativeSigningOrder::PROVIDER_FIRST, now + 59, error), error);
+    ProviderFirstSignatureResponse candidate;
+    candidate.version = approval.version;
+    candidate.genesis_hash = genesis;
+    candidate.provider_id = approval.provider_id;
+    candidate.request_id = approval.request_id;
+    candidate.session_id = approval.session_id;
+    candidate.authorization_id = GetProviderFirstAuthorizationId(approval);
+    candidate.provider_psbt = SerializePaymasterSecurityObject(provider_signed);
+    candidate.signed_at = now + 1;
+    BOOST_REQUIRE(environment.identity_key.SignSchnorr(GetProviderFirstResponseSignatureHash(candidate),
+        candidate.identity_signature, nullptr, uint256{}));
+
+    const auto before_signature{database.m_records};
+    std::vector<unsigned char> reply;
+    database.m_fail_commit = true;
+    BOOST_CHECK(!store.CommitProviderFirstSignature(approval, &candidate, genesis, now + 1, reply, error));
+    database.m_fail_commit = false;
+    BOOST_CHECK(reply.empty());
+    BOOST_CHECK(database.m_records == before_signature);
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderFirstSignature(approval, &candidate, genesis, now + 1, reply, error), error);
+    BOOST_CHECK(reply == SerializePaymasterSecurityObject(candidate));
+    BOOST_REQUIRE(store.GetSponsorshipAuthorization(key, redemption));
+    BOOST_CHECK(redemption.state == SponsorshipAuthorizationState::CONSUMED);
+    BOOST_CHECK_EQUAL(redemption.consumed_at, candidate.signed_at);
+
+    wallet::CWallet old_backup{m_node.chain.get(), "merchant-stale", std::make_unique<MockableDatabase>(before_signature)};
+    BOOST_CHECK(!PaymasterStore{old_backup}.CommitProviderFirstSignature(approval, &candidate, genesis, now + 2, reply, error));
+    BOOST_CHECK(reply.empty());
+    wallet::CWallet restarted{m_node.chain.get(), "merchant-restart", std::make_unique<MockableDatabase>(database.m_records)};
+    BOOST_REQUIRE_MESSAGE(PaymasterStore{restarted}.CommitProviderFirstSignature(approval, nullptr, genesis,
+        voucher.expires_at + 1, reply, error), error);
+    BOOST_CHECK(reply == SerializePaymasterSecurityObject(candidate));
 }
 
 BOOST_AUTO_TEST_CASE(provider_first_authenticated_cancel_preserves_live_capacity)

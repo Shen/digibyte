@@ -113,7 +113,7 @@ struct MerchantVoucher {
         READWRITE(obj.version,
                   Using<EnumByteFormatter<static_cast<uint8_t>(MerchantVoucherPurpose::INVOICE)>>(obj.purpose),
                   obj.genesis_hash, obj.provider_id, obj.nonce, obj.invoice_commitment,
-                  obj.recipient_script, obj.amount,
+                  Using<BoundedVectorFormatter<34>>(obj.recipient_script), obj.amount,
                   Using<EnumByteFormatter<static_cast<uint8_t>(FundingModel::SPONSORED)>>(obj.funding_model),
                   obj.maximum_network_fee, obj.maximum_service_fee, obj.tariff_id, obj.issued_at, obj.expires_at,
                   Using<BoundedVectorFormatter<64>>(obj.issuer_signature));
@@ -156,6 +156,10 @@ uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher);
  * second redemption. Never use a signature or mutable offer as its identity. */
 uint256 GetMerchantVoucherRedemptionKey(const MerchantVoucher& voucher);
 bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& voucher, std::string& error);
+bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
+                                  const PaymasterId& provider_id, const uint256& invoice_commitment,
+                                  const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                                  int64_t now, std::string& error);
 bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
                              const uint256& expected_genesis, const uint256& invoice_commitment,
                              const CScript& recipient_script, DDCents amount, FundingModel funding_model,

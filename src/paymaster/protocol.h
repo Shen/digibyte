@@ -65,6 +65,7 @@ struct UserInputControlProof {
 struct PaymentIntent {
     static constexpr uint16_t CURRENT_VERSION{2};
     static constexpr uint16_t PROVIDER_FIRST_VERSION{3};
+    static constexpr uint16_t MERCHANT_VOUCHER_VERSION{4};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -113,8 +114,11 @@ constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, Col
     switch (order) {
     case CollaborativeSigningOrder::USER_FIRST: return intent.version == PaymentIntent::CURRENT_VERSION;
     case CollaborativeSigningOrder::PROVIDER_FIRST:
-        return intent.version == PaymentIntent::PROVIDER_FIRST_VERSION &&
-               intent.sponsorship_scope == SponsorshipScope::PUBLIC;
+        return (intent.version == PaymentIntent::PROVIDER_FIRST_VERSION &&
+                intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
+               (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
+                intent.sponsorship_scope == SponsorshipScope::RESTRICTED &&
+                intent.funding_model == FundingModel::SPONSORED);
     }
     return false;
 }

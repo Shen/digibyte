@@ -97,6 +97,18 @@ bool ValidQuoteShape(const PaymasterQuote& quote, const uint256& expected_genesi
            quote.identity_signature.size() == 64;
 }
 
+bool ValidQuoteRequestShape(const PaymasterQuoteRequest& request, const uint256& expected_genesis,
+                            int64_t now, CollaborativeSigningOrder order)
+{
+    if (!ValidIntentShape(request.intent, expected_genesis, now, order) ||
+        !QuoteVersionMatchesSigningOrder(request.version, request.intent, order)) return false;
+    if (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+        return order == CollaborativeSigningOrder::PROVIDER_FIRST && !request.invoice_commitment.IsNull() &&
+               !request.restricted_descriptor && !request.restricted_capability;
+    }
+    return request.invoice_commitment.IsNull() && !request.merchant_voucher;
+}
+
 } // namespace
 
 uint256 GetCapacityControlHash(const PaymasterCapacityProof& proof,
@@ -176,7 +188,7 @@ uint256 GetProviderFirstResponseSignatureHash(const ProviderFirstSignatureRespon
 bool ValidateProviderFirstSignatureRequestEnvelope(const ProviderFirstSignatureRequest& request,
                                                    const uint256& expected_genesis)
 {
-    return request.version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION &&
+    return SigningOrderForDirectVersion(request.version) == CollaborativeSigningOrder::PROVIDER_FIRST &&
            (request.action == ProviderFirstAction::APPROVE || request.action == ProviderFirstAction::CANCEL) &&
            !expected_genesis.IsNull() && request.genesis_hash == expected_genesis &&
            !request.provider_id.IsNull() && IsCanonicalRequestId(request.request_id) &&
@@ -192,7 +204,7 @@ bool ValidateProviderFirstSignatureResponseEnvelope(const ProviderFirstSignature
                                                     const uint256& expected_genesis,
                                                     int64_t now)
 {
-    return response.version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION &&
+    return SigningOrderForDirectVersion(response.version) == CollaborativeSigningOrder::PROVIDER_FIRST &&
            !expected_genesis.IsNull() && response.genesis_hash == expected_genesis &&
            !response.provider_id.IsNull() && IsCanonicalRequestId(response.request_id) &&
            !response.session_id.IsNull() && !response.authorization_id.IsNull() &&
@@ -205,9 +217,11 @@ static bool MatchesProviderFirstQuote(const ProviderFirstSignatureRequest& reque
 {
     return ValidateProviderFirstSignatureRequestEnvelope(request, intent.genesis_hash) &&
            PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::PROVIDER_FIRST) &&
+           request.version == ProviderFirstQuoteVersion(intent) &&
            quote.version == PaymasterQuote::CURRENT_VERSION &&
-           quote.sponsorship_scope == SponsorshipScope::PUBLIC &&
-           intent.sponsorship_authorization_hash.IsNull() && quote.sponsorship_authorization_hash.IsNull() &&
+           quote.sponsorship_scope == intent.sponsorship_scope &&
+           quote.sponsorship_authorization_hash == intent.sponsorship_authorization_hash &&
+           (intent.sponsorship_authorization_hash.IsNull() == (intent.sponsorship_scope == SponsorshipScope::PUBLIC)) &&
            request.genesis_hash == quote.genesis_hash &&
            request.provider_id == intent.provider_id && request.provider_id == quote.provider_id &&
            request.request_id == intent.request_id && request.session_id == intent.session_id &&
@@ -284,6 +298,9 @@ bool ValidateProviderFirstSignatureArtifact(const ProviderFirstSignatureResponse
                                             int64_t now, std::string& error)
 {
     if (!PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::PROVIDER_FIRST) ||
+        response.version != ProviderFirstQuoteVersion(intent) ||
+        quote.sponsorship_scope != intent.sponsorship_scope ||
+        quote.sponsorship_authorization_hash != intent.sponsorship_authorization_hash ||
         response.provider_id != intent.provider_id || response.provider_id != quote.provider_id ||
         response.provider_id != GetPaymasterId(provider_identity_key) ||
         response.request_id != intent.request_id || response.session_id != intent.session_id ||
@@ -590,10 +607,20 @@ bool ValidateQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
                                   CollaborativeSigningOrder order,
                                   std::string& error)
 {
-    if (!DirectVersionMatchesSigningOrder(request.version, order) ||
-        !ValidIntentShape(request.intent, expected_genesis, now, order)) {
+    if (!ValidQuoteRequestShape(request, expected_genesis, now, order)) {
         error = "PAYMASTER_INVALID_QUOTE_REQUEST";
         return false;
+    }
+    if (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+        const auto& intent{request.intent};
+        if (!request.merchant_voucher || request.merchant_voucher->expires_at < intent.expires_at ||
+            GetMerchantVoucherSignatureHash(*request.merchant_voucher) != intent.sponsorship_authorization_hash) {
+            error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+            return false;
+        }
+        return ValidateMerchantVoucherTerms(*request.merchant_voucher, expected_genesis, intent.provider_id,
+                                             request.invoice_commitment, intent.recipient_script,
+                                             intent.recipient_amount, intent.funding_model, now, error);
     }
     const bool restricted = request.intent.sponsorship_scope == SponsorshipScope::RESTRICTED;
     if (restricted != request.restricted_descriptor.has_value() ||
@@ -658,12 +685,11 @@ bool ValidateRedactedQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
                                           CollaborativeSigningOrder order,
                                           std::string& error)
 {
-    if (!DirectVersionMatchesSigningOrder(request.version, order) ||
-        !ValidIntentShape(request.intent, expected_genesis, now, order)) {
+    if (!ValidQuoteRequestShape(request, expected_genesis, now, order)) {
         error = "PAYMASTER_INVALID_QUOTE_REQUEST";
         return false;
     }
-    if (request.restricted_descriptor || request.restricted_capability) {
+    if (request.restricted_descriptor || request.restricted_capability || request.merchant_voucher) {
         error = "PAYMASTER_UNREDACTED_CAPABILITY";
         return false;
     }
@@ -685,15 +711,52 @@ bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
                                    CollaborativeSigningOrder order,
                                    std::string& error)
 {
-    if (!DirectVersionMatchesSigningOrder(response.version, order) ||
-        (order == CollaborativeSigningOrder::PROVIDER_FIRST && response.quote.sponsorship_scope != SponsorshipScope::PUBLIC) ||
-        !IsCanonicalRequestId(response.request_id) ||
+    if (response.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+        if (order != CollaborativeSigningOrder::PROVIDER_FIRST ||
+            response.quote.sponsorship_scope != SponsorshipScope::RESTRICTED ||
+            !ValidateSponsorshipBinding(response.quote.funding_model, response.quote.sponsorship_scope,
+                                        response.quote.fee_rate_bps, response.quote.service_fee,
+                                        response.quote.sponsorship_authorization_hash, error)) {
+            error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
+            return false;
+        }
+    } else if (!DirectVersionMatchesSigningOrder(response.version, order) ||
+               (order == CollaborativeSigningOrder::PROVIDER_FIRST && response.quote.sponsorship_scope != SponsorshipScope::PUBLIC)) {
+        error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
+        return false;
+    }
+    if (!IsCanonicalRequestId(response.request_id) ||
         response.session_id.IsNull() || !ValidQuoteShape(response.quote, expected_genesis, now)) {
         error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
         return false;
     }
     error.clear();
     return true;
+}
+
+bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
+                                    const PaymasterQuote& quote,
+                                    const XOnlyPubKey& provider_identity_key,
+                                    int64_t now, std::string& error)
+{
+    const auto& intent{request.intent};
+    const auto& voucher{request.merchant_voucher};
+    if (request.version != MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION || !voucher) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+        return false;
+    }
+    if (!ValidateQuoteRequestEnvelope(request, intent.genesis_hash, now, CollaborativeSigningOrder::PROVIDER_FIRST, error)) return false;
+    if (quote.genesis_hash != intent.genesis_hash || quote.provider_id != intent.provider_id ||
+        quote.intent_hash != GetPaymentIntentHash(intent) || quote.funding_model != intent.funding_model ||
+        quote.sponsorship_scope != intent.sponsorship_scope ||
+        quote.sponsorship_authorization_hash != intent.sponsorship_authorization_hash ||
+        quote.expires_at > intent.expires_at || quote.fee_rate_bps != 0) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+        return false;
+    }
+    return ValidateMerchantVoucher(*voucher, provider_identity_key, intent.genesis_hash,
+                                   request.invoice_commitment, intent.recipient_script, intent.recipient_amount,
+                                   quote.funding_model, quote.network_fee, quote.service_fee, now, error);
 }
 
 bool ValidateSubmitEnvelope(const PaymasterSubmit& submit,

@@ -40,8 +40,21 @@ constexpr bool DirectVersionMatchesSigningOrder(uint16_t version, CollaborativeS
  * signed response against this mode before they reuse that request. */
 constexpr CollaborativeSigningOrder SigningOrderForDirectVersion(uint16_t version)
 {
-    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION
+    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION || version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION
         ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
+}
+
+constexpr uint16_t ProviderFirstQuoteVersion(const PaymentIntent& intent)
+{
+    return intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION
+        ? MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION : PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
+}
+
+constexpr bool QuoteVersionMatchesSigningOrder(uint16_t version, const PaymentIntent& intent,
+                                               CollaborativeSigningOrder order)
+{
+    return order == CollaborativeSigningOrder::PROVIDER_FIRST ? version == ProviderFirstQuoteVersion(intent)
+                                                              : DirectVersionMatchesSigningOrder(version, order);
 }
 
 /** No payment identifiers, recipient, amount or inputs are disclosed during
@@ -200,12 +213,20 @@ struct PaymasterQuoteRequest {
     PaymentIntent intent;
     std::optional<RestrictedServiceDescriptor> restricted_descriptor;
     std::optional<SponsorshipCapability> restricted_capability;
+    uint256 invoice_commitment;
+    std::optional<MerchantVoucher> merchant_voucher;
 
     SERIALIZE_METHODS(PaymasterQuoteRequest, obj)
     {
         READWRITE(obj.version, obj.intent,
                   Using<OptionalFieldFormatter<RestrictedServiceDescriptor>>(obj.restricted_descriptor),
                   Using<OptionalFieldFormatter<SponsorshipCapability>>(obj.restricted_capability));
+        if (obj.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+            READWRITE(obj.invoice_commitment, Using<OptionalFieldFormatter<MerchantVoucher>>(obj.merchant_voucher));
+        } else {
+            SER_READ(obj, obj.invoice_commitment.SetNull());
+            SER_READ(obj, obj.merchant_voucher.reset());
+        }
     }
 };
 
@@ -411,6 +432,13 @@ bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
                                    int64_t now,
                                    CollaborativeSigningOrder order,
                                    std::string& error);
+
+/** Check the voucher authority behind an exact quote. The quote signature and
+ * transaction template are verified by the ordinary quote validation. */
+bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
+                                    const PaymasterQuote& quote,
+                                    const XOnlyPubKey& provider_identity_key,
+                                    int64_t now, std::string& error);
 bool ValidateSubmitEnvelope(const PaymasterSubmit& submit,
                             const uint256& expected_genesis,
                             std::string& error);

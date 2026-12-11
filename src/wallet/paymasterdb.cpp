@@ -732,7 +732,9 @@ DatabaseReadStatus WalletBatch::ReadPaymasterProviderFirstApproval(
     const auto status = m_batch->ReadWithStatus(key, decoded);
     approval = std::move(decoded);
     if (status != DatabaseReadStatus::FOUND) return status;
-    if (approval.version != PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    if (SigningOrderForDirectVersion(approval.version) != CollaborativeSigningOrder::PROVIDER_FIRST) {
+        return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    }
     return approval.commit_key == key.second && approval.action == ProviderFirstAction::APPROVE &&
            ValidateProviderFirstSignatureRequestEnvelope(approval, Params().GenesisBlock().GetHash())
         ? DatabaseReadStatus::FOUND : DatabaseReadStatus::READ_ERROR;
@@ -755,7 +757,9 @@ DatabaseReadStatus WalletBatch::ReadPaymasterProviderFirstResponse(
     const auto status = m_batch->ReadWithStatus(std::make_pair(std::string{"pmfirstresponse"}, commit_key), decoded);
     response = std::move(decoded);
     if (status != DatabaseReadStatus::FOUND) return status;
-    if (response.version != PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    if (SigningOrderForDirectVersion(response.version) != CollaborativeSigningOrder::PROVIDER_FIRST) {
+        return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    }
     return ValidateProviderFirstSignatureResponseEnvelope(response, Params().GenesisBlock().GetHash(), response.signed_at)
         ? DatabaseReadStatus::FOUND : DatabaseReadStatus::READ_ERROR;
 }

@@ -105,18 +105,17 @@ bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& vou
     return false;
 }
 
-bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
-                             const uint256& expected_genesis, const uint256& invoice_commitment,
-                             const CScript& recipient_script, DDCents amount, FundingModel funding_model,
-                             DGBSatoshis network_fee, DDCents service_fee, int64_t now, std::string& error)
+bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
+                                  const PaymasterId& provider_id, const uint256& invoice_commitment,
+                                  const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                                  int64_t now, std::string& error)
 {
     if (voucher.version != MerchantVoucher::CURRENT_VERSION || voucher.purpose != MerchantVoucherPurpose::INVOICE ||
         expected_genesis.IsNull() || voucher.genesis_hash != expected_genesis) {
         error = "PAYMASTER_MERCHANT_VOUCHER_VERSION_OR_CHAIN";
         return false;
     }
-    if (voucher.nonce.IsNull() || !provider_identity_key.IsFullyValid() ||
-        voucher.provider_id != GetPaymasterId(provider_identity_key)) {
+    if (voucher.nonce.IsNull() || provider_id.IsNull() || voucher.provider_id != provider_id) {
         error = "PAYMASTER_MERCHANT_VOUCHER_ISSUER";
         return false;
     }
@@ -131,9 +130,8 @@ bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& 
         return false;
     }
     if (funding_model != FundingModel::SPONSORED || voucher.funding_model != funding_model ||
-        !voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value != 0 || service_fee.value != 0 ||
-        voucher.maximum_network_fee.value <= 0 || !MoneyRange(voucher.maximum_network_fee.value) ||
-        network_fee.value <= 0 || network_fee.value > voucher.maximum_network_fee.value) {
+        !voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value != 0 ||
+        voucher.maximum_network_fee.value <= 0 || !MoneyRange(voucher.maximum_network_fee.value)) {
         error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
         return false;
     }
@@ -142,8 +140,32 @@ bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& 
         error = "PAYMASTER_MERCHANT_VOUCHER_EXPIRED";
         return false;
     }
-    if (voucher.issuer_signature.size() != 64 ||
-        !provider_identity_key.VerifySchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature)) {
+    if (voucher.issuer_signature.size() != 64) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_SIGNATURE";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
+                             const uint256& expected_genesis, const uint256& invoice_commitment,
+                             const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                             DGBSatoshis network_fee, DDCents service_fee, int64_t now, std::string& error)
+{
+    if (!provider_identity_key.IsFullyValid()) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_ISSUER";
+        return false;
+    }
+    if (!ValidateMerchantVoucherTerms(voucher, expected_genesis, GetPaymasterId(provider_identity_key),
+                                       invoice_commitment, recipient_script, amount, funding_model, now, error)) {
+        return false;
+    }
+    if (service_fee.value != 0 || network_fee.value <= 0 || network_fee.value > voucher.maximum_network_fee.value) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
+        return false;
+    }
+    if (!provider_identity_key.VerifySchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature)) {
         error = "PAYMASTER_MERCHANT_VOUCHER_SIGNATURE";
         return false;
     }

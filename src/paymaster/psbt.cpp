@@ -268,9 +268,11 @@ bool DecodePaymasterAuthorizationArtifacts(
     const PaymasterQuote& quote = response.quote;
     const uint256 intent_hash{GetPaymentIntentHash(intent)};
     const auto order{attempt.SigningOrder()};
-    if (!DirectVersionMatchesSigningOrder(request.version, order) ||
-        !DirectVersionMatchesSigningOrder(response.version, order) ||
+    if (!QuoteVersionMatchesSigningOrder(request.version, intent, order) ||
+        !QuoteVersionMatchesSigningOrder(response.version, intent, order) ||
         !PaymentIntentMatchesSigningOrder(intent, order) ||
+        (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+         !ValidateRedactedQuoteRequestEnvelope(request, intent.genesis_hash, quote.created_at, order, error)) ||
         quote.version != PaymasterQuote::CURRENT_VERSION ||
         response.request_id != intent.request_id ||
         response.session_id != intent.session_id ||

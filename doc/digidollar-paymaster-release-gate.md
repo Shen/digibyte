@@ -12,6 +12,16 @@ These include exact expiry, a changed network, invoice or recipient, and
 one cent or one satoshi above the authorized amount. The vectors cover the
 voucher format and validation. Transport and redemption are not active yet.
 
+A subsequent focused Windows x64 Release rebuild passed 78 native cases with
+3,469 assertions. This covers the V8 quote envelope and the provider wallet
+transaction that binds one voucher to one order, quote, budget and reserve.
+Two distinct orders competed for one voucher in the test. Only the winning
+order obtained a quote. A failed signature commit left the voucher reserved
+and returned no signature. After commit and reopen, the same approval returned
+the exact persisted response, including after expiry. An older wallet copy
+could not sign. Provider discovery and the customer payment flow still need
+to be connected to these primitives.
+
 ## Provider-first send and switch in Qt (2026-12-11)
 
 A focused Windows x64 Release rebuild covered the Qt controls, RPC adapter

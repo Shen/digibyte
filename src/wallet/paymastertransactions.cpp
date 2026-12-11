@@ -451,6 +451,7 @@ std::vector<unsigned char> SerializeRedactedQuoteRequest(
 {
     quote_request.restricted_descriptor.reset();
     quote_request.restricted_capability.reset();
+    quote_request.merchant_voucher.reset();
     return SerializeQuoteRequest(quote_request);
 }
 

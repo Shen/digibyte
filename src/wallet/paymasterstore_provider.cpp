@@ -283,6 +283,23 @@ bool PaymasterStore::CommitProviderQuote(
     int64_t now,
     std::string& error)
 {
+    return CommitProviderQuoteInternal(std::move(attempt), std::move(sponsorship), nullptr, expected_genesis, now, error);
+}
+
+bool PaymasterStore::CommitProviderQuote(ProviderAttempt attempt, const MerchantVoucher& voucher,
+                                        const uint256& expected_genesis, int64_t now, std::string& error)
+{
+    return CommitProviderQuoteInternal(std::move(attempt), std::nullopt, &voucher, expected_genesis, now, error);
+}
+
+bool PaymasterStore::CommitProviderQuoteInternal(
+    ProviderAttempt attempt,
+    std::optional<SponsorshipAuthorizationRecord> sponsorship,
+    const MerchantVoucher* voucher,
+    const uint256& expected_genesis,
+    int64_t now,
+    std::string& error)
+{
     error.clear();
     if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
     PaymasterQuoteRequest request;
@@ -387,6 +404,29 @@ bool PaymasterStore::CommitProviderQuote(
             response, expected_genesis, effective_now, order, error)) {
         if (error.empty()) error = "PAYMASTER_INVALID_PROVIDER_QUOTE";
         return false;
+    }
+    const bool merchant{request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION};
+    if (merchant != (voucher != nullptr)) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+        return false;
+    }
+    if (voucher) {
+        if (response.version != request.version || sponsorship) {
+            error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+            return false;
+        }
+        auto presented{request};
+        presented.merchant_voucher = *voucher;
+        if (!ValidateMerchantVoucherForQuote(presented, response.quote, identity.identity_key, effective_now, error)) {
+            return false;
+        }
+        SponsorshipAuthorizationRecord authorization;
+        authorization.capability_hash = GetMerchantVoucherRedemptionKey(*voucher);
+        authorization.payment_binding_hash = attempt.intent_hash;
+        authorization.reservation_id = attempt.commit_key;
+        authorization.reserved_at = attempt.created_at;
+        authorization.expires_at = voucher->expires_at;
+        sponsorship = std::move(authorization);
     }
 
     ProviderAttempt existing;
@@ -551,8 +591,7 @@ bool PaymasterStore::CommitProviderQuote(
     if (restricted) {
         std::string validation_error;
         if (!sponsorship || attempt.sponsorship_capability_hash.IsNull() ||
-            attempt.sponsorship_capability_hash !=
-                request.intent.sponsorship_authorization_hash ||
+            (!merchant && attempt.sponsorship_capability_hash != request.intent.sponsorship_authorization_hash) ||
             sponsorship->state != SponsorshipAuthorizationState::RESERVED ||
             sponsorship->capability_hash !=
                 attempt.sponsorship_capability_hash ||
@@ -565,9 +604,11 @@ bool PaymasterStore::CommitProviderQuote(
             return false;
         }
         SponsorshipAuthorizationRecord existing_sponsorship;
-        if (batch.ReadPaymasterSponsorshipAuthorization(
-                sponsorship->capability_hash, existing_sponsorship)) {
-            error = "PAYMASTER_SPONSORSHIP_ALREADY_USED";
+        const auto status{batch.ReadPaymasterSponsorshipAuthorizationWithStatus(
+            sponsorship->capability_hash, existing_sponsorship)};
+        if (status != DatabaseReadStatus::NOT_FOUND) {
+            error = status == DatabaseReadStatus::FOUND ? "PAYMASTER_SPONSORSHIP_ALREADY_USED"
+                                                       : "PAYMASTER_INVALID_SPONSORSHIP_RECORD";
             return false;
         }
     } else if (sponsorship ||
@@ -1680,6 +1721,20 @@ bool PaymasterStore::CommitProviderFirstSignature(
     if (!ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED,
             /*allow_historical_policy=*/retained || cancel, error)) return false;
 
+    const bool merchant{request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION};
+    SponsorshipAuthorizationRecord redemption;
+    if (merchant && (batch.ReadPaymasterSponsorshipAuthorizationWithStatus(
+                         attempt.sponsorship_capability_hash, redemption) != DatabaseReadStatus::FOUND ||
+                     redemption.payment_binding_hash != attempt.intent_hash ||
+                     redemption.reservation_id != attempt.commit_key ||
+                     redemption.reserved_at != attempt.created_at || redemption.expires_at < quote.quote.expires_at ||
+                     redemption.state != (retained ? SponsorshipAuthorizationState::CONSUMED
+                                                   : SponsorshipAuthorizationState::RESERVED) ||
+                     (retained && redemption.consumed_at != attempt.provider_signed_at))) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_REDEMPTION_CONFLICT";
+        return false;
+    }
+
     if (retained) {
         ProviderFirstSignatureResponse saved;
         if (!DecodeProviderFirstSignedAttemptResponse(attempt, saved, error) ||
@@ -1746,8 +1801,13 @@ bool PaymasterStore::CommitProviderFirstSignature(
     attempt.provider_signed_at = candidate->signed_at;
     attempt.provider_signed_result = CanonicalBytes(*candidate);
     attempt.updated_at = effective_now;
+    if (merchant) {
+        redemption.state = SponsorshipAuthorizationState::CONSUMED;
+        redemption.consumed_at = candidate->signed_at;
+    }
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
-    if (!batch.WritePaymasterProviderFirstApproval(approval) || !batch.WritePaymasterAttempt(attempt)) {
+    if (!batch.WritePaymasterProviderFirstApproval(approval) || !batch.WritePaymasterAttempt(attempt) ||
+        (merchant && !batch.WritePaymasterSponsorshipAuthorization(redemption, true))) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     }
     if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, /*authorization_may_exist=*/true, error)) return false;

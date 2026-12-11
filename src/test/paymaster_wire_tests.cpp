@@ -1349,6 +1349,107 @@ BOOST_AUTO_TEST_CASE(restricted_capability_is_bound_but_not_signature_checked_on
     BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPABILITY_BINDING_MISMATCH");
 }
 
+BOOST_AUTO_TEST_CASE(merchant_voucher_quote_binds_invoice_terms_and_direct_version)
+{
+    UniValue fixture;
+    BOOST_REQUIRE(fixture.read(PAYMASTER_WIRE_VECTORS));
+    std::string hex;
+    for (const UniValue& line : fixture["merchant_voucher"]["wire_hex"].getValues()) hex += line.get_str();
+    MerchantVoucher voucher;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(DecodeMerchantVoucher(ParseHex(hex), voucher, error), error);
+    const XOnlyPubKey provider_key{ParseHex(fixture["provider_identity_key"].get_str())};
+    const auto now{voucher.issued_at};
+    const auto order{CollaborativeSigningOrder::PROVIDER_FIRST};
+
+    PaymasterQuoteRequest request;
+    request.version = MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION;
+    request.intent = Intent(voucher.genesis_hash, now, SponsorshipScope::RESTRICTED);
+    request.intent.version = PaymentIntent::MERCHANT_VOUCHER_VERSION;
+    request.intent.provider_id = voucher.provider_id;
+    request.intent.recipient_script = voucher.recipient_script;
+    request.intent.recipient_amount = voucher.amount;
+    request.intent.sponsorship_authorization_hash = GetMerchantVoucherSignatureHash(voucher);
+    request.invoice_commitment = voucher.invoice_commitment;
+    request.merchant_voucher = voucher;
+    BOOST_REQUIRE_MESSAGE(ValidateQuoteRequestEnvelope(request, voucher.genesis_hash, now, order, error), error);
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(request, voucher.genesis_hash, now, error));
+    BOOST_CHECK(!ValidateRedactedQuoteRequestEnvelope(request, voucher.genesis_hash, now, order, error));
+
+    CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+    stream << request;
+    PaymasterQuoteRequest decoded;
+    stream >> decoded;
+    BOOST_CHECK(stream.empty());
+    BOOST_CHECK(decoded.invoice_commitment == request.invoice_commitment);
+    BOOST_REQUIRE_MESSAGE(ValidateQuoteRequestEnvelope(decoded, voucher.genesis_hash, now, order, error), error);
+
+    PaymasterQuoteRequest invalid{request};
+    invalid.invoice_commitment = uint256S("01");
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(invalid, voucher.genesis_hash, now, order, error));
+    invalid = request;
+    invalid.intent.recipient_amount.value++;
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(invalid, voucher.genesis_hash, now, order, error));
+    invalid = request;
+    invalid.restricted_capability.emplace();
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(invalid, voucher.genesis_hash, now, order, error));
+    invalid = request;
+    invalid.intent.version = PaymentIntent::CURRENT_VERSION;
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(invalid, voucher.genesis_hash, now, order, error));
+    invalid = request;
+    invalid.version = PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(invalid, voucher.genesis_hash, now, order, error));
+    invalid = request;
+    invalid.merchant_voucher.reset();
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(invalid, voucher.genesis_hash, now, order, error));
+    BOOST_CHECK(ValidateRedactedQuoteRequestEnvelope(invalid, voucher.genesis_hash, now, order, error));
+
+    PaymasterQuoteResponse response;
+    response.version = request.version;
+    response.request_id = request.intent.request_id;
+    response.session_id = request.intent.session_id;
+    auto& quote{response.quote};
+    quote.genesis_hash = voucher.genesis_hash;
+    quote.provider_id = voucher.provider_id;
+    quote.quote_id = uint256S("33");
+    quote.intent_hash = GetPaymentIntentHash(request.intent);
+    quote.offer_id = request.intent.offer_id;
+    quote.policy_hash = request.intent.policy_hash;
+    quote.funding_model = FundingModel::SPONSORED;
+    quote.sponsorship_scope = SponsorshipScope::RESTRICTED;
+    quote.sponsorship_authorization_hash = request.intent.sponsorship_authorization_hash;
+    quote.network_fee = voucher.maximum_network_fee;
+    quote.created_at = now;
+    quote.expires_at = request.intent.expires_at;
+    quote.retry_until = now + 60;
+    quote.reserved_dgb_inputs.emplace_back();
+    quote.unsigned_txid = uint256S("35");
+    quote.template_commitment = uint256S("36");
+    quote.identity_signature.resize(64);
+    BOOST_REQUIRE_MESSAGE(ValidateQuoteResponseEnvelope(response, voucher.genesis_hash, now, order, error), error);
+    BOOST_CHECK(!ValidateQuoteResponseEnvelope(response, voucher.genesis_hash, now, error));
+    response.version = PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
+    BOOST_CHECK(!ValidateQuoteResponseEnvelope(response, voucher.genesis_hash, now, order, error));
+    response.version = request.version;
+    BOOST_REQUIRE_MESSAGE(ValidateMerchantVoucherForQuote(request, quote, provider_key, now, error), error);
+    ++quote.network_fee.value;
+    BOOST_CHECK(!ValidateMerchantVoucherForQuote(request, quote, provider_key, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_FEE");
+    --quote.network_fee.value;
+    ++quote.expires_at;
+    BOOST_CHECK(!ValidateMerchantVoucherForQuote(request, quote, provider_key, now, error));
+    --quote.expires_at;
+    request.merchant_voucher->issuer_signature.front() ^= 1;
+    BOOST_REQUIRE_MESSAGE(ValidateQuoteRequestEnvelope(request, voucher.genesis_hash, now, order, error), error);
+    BOOST_CHECK(!ValidateMerchantVoucherForQuote(request, quote, provider_key, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_SIGNATURE");
+
+    CDataStream oversized{SER_NETWORK, ::PROTOCOL_VERSION};
+    request.merchant_voucher->recipient_script << OP_NOP;
+    oversized << request;
+    BOOST_CHECK_THROW(oversized >> decoded, std::ios_base::failure);
+}
+
 BOOST_AUTO_TEST_CASE(direct_payment_envelopes_accept_only_complete_v5_and_v6)
 {
     constexpr int64_t now{100000};
