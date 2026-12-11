@@ -60,6 +60,8 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
                           {"provider_identity_key", UniValueType(UniValue::VSTR)},
                           {"restricted_service_descriptor", UniValueType(UniValue::VSTR)},
                           {"sponsorship_capability", UniValueType(UniValue::VSTR)},
+                          {"invoice_uri", UniValueType(UniValue::VSTR)},
+                          {"merchant_voucher", UniValueType(UniValue::VSTR)},
                           {"prepare_only", UniValueType(UniValue::VBOOL)},
                           {"retry_transport", UniValueType(UniValue::VBOOL)},
                           {"authorization_commitment", UniValueType(UniValue::VSTR)},
@@ -72,6 +74,12 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
         else if (mode == "paymaster") fee_mode = DigiDollar::Paymaster::FeeMode::PAYMASTER;
         else if (mode == "auto") fee_mode = DigiDollar::Paymaster::FeeMode::AUTO;
         else throw JSONRPCError(RPC_INVALID_PARAMETER, "fee_mode must be dgb, paymaster, or auto");
+        const bool invoice_supplied = !send_options.find_value("invoice_uri").isNull();
+        const bool voucher_supplied = !send_options.find_value("merchant_voucher").isNull();
+        if (invoice_supplied != voucher_supplied ||
+            (invoice_supplied && fee_mode != DigiDollar::Paymaster::FeeMode::PAYMASTER)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_PARAMETERS");
+        }
         if (fee_mode == DigiDollar::Paymaster::FeeMode::DGB &&
             (fee_cap_supplied || attempts_supplied || privacy_supplied || selection_supplied ||
              signing_order_supplied || replacement_supplied ||
@@ -92,7 +100,7 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
         }
         if (send_options.find_value("privacy").isNull()) send_options.pushKV("privacy", privacy);
         const int maximum_attempts = send_options.find_value("maximum_provider_attempts").isNull()
-            ? ((privacy == "high" || restricted_context_supplied || replacement_supplied) ? 1 : 3)
+            ? ((privacy == "high" || restricted_context_supplied || replacement_supplied || invoice_supplied) ? 1 : 3)
             : send_options.find_value("maximum_provider_attempts").getInt<int>();
         if (maximum_attempts < 1 || maximum_attempts > 16 ||
             (privacy == "high" && maximum_attempts != 1)) {

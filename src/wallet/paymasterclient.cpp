@@ -902,6 +902,27 @@ void PrepareClientQuoteSponsorship(ClientQuoteOperation& operation)
     }
 }
 
+OfferCandidate SelectMerchantInvoiceOffer(Manager& manager, const ClientPaymentOptions& input,
+                                          const CScript& recipient_script, DDCents payment, int64_t now)
+{
+    const auto& voucher = *input.merchant_voucher;
+    const auto announcements = manager.GetDirectory().List(now);
+    const auto announcement = std::find_if(announcements.begin(), announcements.end(), [&](const Announcement& entry) {
+        return GetPaymasterId(entry.identity_key) == voucher.provider_id;
+    });
+    if (announcement == announcements.end()) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE");
+    }
+    std::string error;
+    const bool allow_local = Params().GetChainType() == ChainType::REGTEST;
+    const auto offer = BuildMerchantVoucherOffer(*announcement, voucher, Params().GenesisBlock().GetHash(),
+        input.invoice_commitment, recipient_script, payment, now, error, allow_local);
+    if (!offer || !IsEndpointAllowedForPrivacyProfile(offer->endpoint, input.privacy, allow_local)) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE" : error);
+    }
+    return *offer;
+}
+
 std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operation)
 {
     auto& context = operation.context;
@@ -977,21 +998,10 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
     for (auto& record : records)
         reputation.emplace(record.provider_id, std::move(record));
     if (operation.input.merchant_voucher) {
-        const auto& voucher{*operation.input.merchant_voucher};
-        const auto announcements{context.paymaster->GetDirectory().List(now)};
-        const auto announcement = std::find_if(announcements.begin(), announcements.end(), [&](const Announcement& entry) {
-            return GetPaymasterId(entry.identity_key) == provider_id;
-        });
-        if (voucher.provider_id != provider_id || announcement == announcements.end()) {
+        candidate = SelectMerchantInvoiceOffer(*context.paymaster, operation.input, recipient_script, DDCents{payment}, now);
+        if (requested_offer && candidate.terms.offer_id != *requested_offer) {
             throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE");
         }
-        const auto offer = BuildMerchantVoucherOffer(*announcement, voucher, Params().GenesisBlock().GetHash(),
-            operation.input.invoice_commitment, recipient_script, DDCents{payment}, now, error, /*allow_local_endpoint=*/true);
-        if (!offer || (requested_offer && offer->terms.offer_id != *requested_offer) ||
-            !IsEndpointAllowedForPrivacyProfile(offer->endpoint, privacy, /*allow_local_endpoint=*/true)) {
-            throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE" : error);
-        }
-        candidate = *offer;
     } else if (restricted) {
         const auto& descriptor = *restricted_descriptor;
         candidate.provider_id = descriptor.provider_id;
@@ -2134,7 +2144,11 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
     for (auto& record : records)
         reputation.emplace(record.provider_id, std::move(record));
     std::vector<OfferCandidate> candidates;
-    if (restricted) {
+    if (operation.input.merchant_voucher) {
+        const CDigiDollarAddress address{operation.input.address};
+        const auto script = GetScriptForDestination(address.GetDigiDollarDestination());
+        candidates.push_back(SelectMerchantInvoiceOffer(*context.paymaster, operation.input, script, DDCents{amount}, now));
+    } else if (restricted) {
         if (!EnsureProviderNotEquivocationBlocked(
                 store, restricted_candidate.provider_id, error)) {
             throw ApplicationError(ErrorKind::WALLET, error);
@@ -2335,7 +2349,12 @@ static PaymentResult RequestAutomaticPaymasterPaymentImpl(WalletContext& context
     SelectAutomaticPaymentOffer(operation);
     auto* dd_wallet = wallet.GetDDWallet();
     if (!dd_wallet) throw ApplicationError(ErrorKind::WALLET, "DigiDollar wallet not initialized");
-    auto joined = SelectOrJoinClientPaymentOrder(wallet, *dd_wallet, input,
+    AutomaticPaymentParameters bound_order = input;
+    if (input.merchant_voucher) {
+        bound_order.preferred_provider = operation.selected->provider_id;
+        bound_order.preferred_offer = operation.selected->terms.offer_id;
+    }
+    auto joined = SelectOrJoinClientPaymentOrder(wallet, *dd_wallet, bound_order,
         operation.selected->user_total, operation.now, preset_inputs);
     if (IsTerminal(joined.session.state)) return CaptureSessionPayment(joined.session, &operation.store);
     auto inputs = std::move(joined.original_inputs);

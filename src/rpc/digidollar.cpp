@@ -2226,6 +2226,8 @@ RPCHelpMan senddigidollar()
                              {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard (default) or high"},
                              {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "lowest_total_cost (default) or privacy_weighted"},
                              {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Paymaster signing order: user_first (default) or provider_first"},
+                             {"invoice_uri", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Bound DigiDollar invoice link. Requires fee_mode paymaster, signing_order provider_first, and its matching merchant_voucher"},
+                             {"merchant_voucher", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Private signed merchant voucher in hex, supplied separately from invoice_uri"},
                              {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and exact preferred offer"},
                              {"preferred_provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact first public provider; supply with preferred_offer_id. Unavailability fails rather than silently choosing another provider"},
                              {"preferred_offer_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact first public offer from getpaymasteroffers; supply with preferred_provider_id"},

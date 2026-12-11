@@ -79,6 +79,12 @@ exact invoice. A sponsor hint alone grants no payment authority.
 voucher. To prepare the payment, provide `invoice_uri` and `merchant_voucher`
 in the `requestpaymasterquote` intent. The link supplies the recipient, amount
 and invoice commitment. The provider-first approval still happens separately.
+`senddigidollar` can select wallet inputs automatically for these invoices.
+Pass the same address and cent amount as the link and supply `invoice_uri` and
+`merchant_voucher` with `fee_mode: paymaster` and
+`signing_order: provider_first`. Prepare with `prepare_only: true`, review the
+returned terms, then repeat the exact request with its
+`authorization_commitment`.
 
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the

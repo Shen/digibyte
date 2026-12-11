@@ -50,6 +50,13 @@ voucher also passed on the same rebuilt daemon.
 
 ## DigiDollar invoice link codec (2026-12-11)
 
+The focused MSVC daemon also completed the descriptor Regtest through the
+automatic `senddigidollar` wallet adapter for both merchant tariffs. Each run
+rejected a substituted amount and DGB/automatic fee modes before authorization.
+With the provider offline after approval, the client published and the
+recipient received exactly 500 DD cents. The provider reconciled one matching
+miner-fee event and the wallet charged zero or five DD cents, respectively.
+
 A focused Release rebuild passed 83 native wire and sponsorship cases with
 3,461 assertions. The native codec and an independent Python implementation
 produced the same canonical link digest with exact cents and percent-encoded

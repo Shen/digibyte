@@ -99,6 +99,43 @@ ClientPaymentOptions ParseClientPaymentOptions(const UniValue& options, bool res
     if (!options.find_value("sponsorship_capability").isNull()) input.capability = ParseHexV(options.find_value("sponsorship_capability"), "sponsorship_capability");
     return input;
 }
+
+DigiDollarInvoiceURI ParsePaymentInvoice(const UniValue& uri)
+{
+    std::string error;
+    const auto invoice = ParseDigiDollarInvoiceURI(uri.get_str(),
+        [](const std::string& address) { return CDigiDollarAddress{address}.IsValidForCurrentNetwork(); }, error);
+    if (!invoice || !invoice->amount) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error.empty() ? "PAYMASTER_INVOICE_URI_AMOUNT" : error);
+    }
+    return *invoice;
+}
+
+void ReadPaymentVoucher(const UniValue& encoded, const std::optional<DigiDollarInvoiceURI>& invoice,
+                        ClientPaymentOptions& input)
+{
+    if (encoded.isNull()) {
+        if (invoice && !invoice->voucher_commitment.IsNull()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_VOUCHER_REQUIRED");
+        }
+        return;
+    }
+    if (encoded.get_str().size() > MerchantVoucher::MAX_SERIALIZED_SIZE * 2) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_MERCHANT_VOUCHER_ENCODING");
+    }
+    MerchantVoucher voucher;
+    std::string error;
+    if (!DecodeMerchantVoucher(ParseHexV(encoded, "merchant_voucher"), voucher, error)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+    }
+    if (invoice) {
+        const auto script = GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination());
+        if (!ValidateMerchantVoucherReference(voucher, *invoice, script, error)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+        }
+    }
+    input.merchant_voucher = std::move(voucher);
+}
 } // namespace
 
 RPCHelpMan getpaymasteroffers()
@@ -364,12 +401,7 @@ RPCHelpMan requestpaymasterquote()
                     !options.find_value("invoice_commitment").isNull()) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_PARAMETERS");
                 }
-                std::string error;
-                invoice = ParseDigiDollarInvoiceURI(options.find_value("invoice_uri").get_str(),
-                    [](const std::string& address) { return CDigiDollarAddress{address}.IsValidForCurrentNetwork(); }, error);
-                if (!invoice || !invoice->amount) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, error.empty() ? "PAYMASTER_INVOICE_URI_AMOUNT" : error);
-                }
+                invoice = ParsePaymentInvoice(options.find_value("invoice_uri"));
                 input.address = invoice->address;
                 input.payment = invoice->amount->value;
                 input.invoice_commitment = invoice->invoice_commitment;
@@ -381,32 +413,13 @@ RPCHelpMan requestpaymasterquote()
             input.requested_amount = options.find_value("requested_amount_cents").isNull() ? input.payment : options.find_value("requested_amount_cents").getInt<int64_t>();
             input.inputs = ParsePaymasterInputs(options.find_value("selected_inputs"));
             if (!options.find_value("offer_id").isNull()) input.offer_id = ParseHashO(options, "offer_id");
-            if (!options.find_value("merchant_voucher").isNull()) {
-                const auto& encoded{options.find_value("merchant_voucher")};
-                if (encoded.get_str().size() > MerchantVoucher::MAX_SERIALIZED_SIZE * 2) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_MERCHANT_VOUCHER_ENCODING");
-                }
-                MerchantVoucher voucher;
-                std::string error;
-                if (!DecodeMerchantVoucher(ParseHexV(encoded, "merchant_voucher"), voucher, error)) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, error);
-                }
-                input.merchant_voucher = std::move(voucher);
+            ReadPaymentVoucher(options.find_value("merchant_voucher"), invoice, input);
+            if (input.merchant_voucher) {
                 if (input.offer_id) {
                     input.preferred_provider = input.provider_id;
                     input.preferred_offer = input.offer_id;
                 }
                 if (options.find_value("maximum_provider_attempts").isNull()) input.maximum_attempts = 1;
-            }
-            if (invoice && !invoice->voucher_commitment.IsNull() && !input.merchant_voucher) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_VOUCHER_REQUIRED");
-            }
-            if (invoice && input.merchant_voucher) {
-                std::string error;
-                const auto recipient_script{GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination())};
-                if (!ValidateMerchantVoucherReference(*input.merchant_voucher, *invoice, recipient_script, error)) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, error);
-                }
             }
             if (!options.find_value("previous_session_id").isNull()) {
                 input.previous_session_id = ParseHashO(options, "previous_session_id");
@@ -437,6 +450,17 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
     static_cast<ClientPaymentOptions&>(input) = ParseClientPaymentOptions(options, false);
     input.address = address;
     input.amount = amount;
+    if (!options.find_value("invoice_uri").isNull()) {
+        const auto invoice = ParsePaymentInvoice(options.find_value("invoice_uri"));
+        if (invoice.address != address || invoice.amount->value != amount) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_PARAMETERS");
+        }
+        input.invoice_commitment = invoice.invoice_commitment;
+        ReadPaymentVoucher(options.find_value("merchant_voucher"), invoice, input);
+        if (!input.merchant_voucher) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_VOUCHER_REQUIRED");
+        }
+    }
     input.prepare_only = options.find_value("prepare_only").isTrue();
     if (!options.find_value("authorization_commitment").isNull()) input.authorization_commitment = ParseHashO(options, "authorization_commitment");
     if (!options.find_value("preferred_provider_id").isNull()) input.preferred_provider = ParseHashO(options, "preferred_provider_id");

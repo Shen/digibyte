@@ -52,6 +52,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--merchant-voucher-offer", action="store_true")
         parser.add_argument("--merchant-voucher-payment", action="store_true")
         parser.add_argument("--merchant-discount-payment", action="store_true")
+        parser.add_argument("--merchant-invoice-form", action="store_true",
+                            help="Use the same automatic invoice preparation and approval RPC as the Qt send form")
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--lose-provider-response", action="store_true")
 
@@ -514,9 +516,27 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_REQUIRED_PARAMETER", client.requestpaymasterquote,
                                 merchant_id, dict(intent, invoice_uri=link + "&req-other=1"))
         terms = {}
+        send_options = {
+            "fee_mode": "paymaster", "signing_order": "provider_first", "maximum_paymaster_fee_cents": expected_fee,
+            "request_id": intent["request_id"], "invoice_uri": link, "merchant_voucher": voucher,
+        }
+
+        def send_invoice(options, amount=500):
+            return client.senddigidollar(invoice["address"], amount, "", 0, None, "cents", options)
+
+        if self.options.merchant_invoice_form:
+            assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", send_invoice,
+                                    dict(send_options, prepare_only=True), 501)
+            assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", send_invoice,
+                                    dict(send_options, fee_mode="dgb", prepare_only=True))
+            assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", send_invoice,
+                                    dict(send_options, fee_mode="auto", prepare_only=True))
 
         def have_quote():
-            terms.update(client.requestpaymasterquote(merchant_id, intent))
+            if self.options.merchant_invoice_form:
+                terms.update(send_invoice(dict(send_options, prepare_only=True)))
+            else:
+                terms.update(client.requestpaymasterquote(merchant_id, intent))
             if terms.get("authorization_commitment"):
                 return True
             progress = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
@@ -524,7 +544,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             return False
 
         def have_provider_signature():
-            result = client.walletprocesspaymasterpsbt(terms["psbt"], terms["authorization_commitment"])
+            if self.options.merchant_invoice_form:
+                result = send_invoice(dict(send_options, authorization_commitment=terms["authorization_commitment"]))
+            else:
+                result = client.walletprocesspaymasterpsbt(terms["psbt"], terms["authorization_commitment"])
             if result.get("processed"):
                 return True
             progress = wait_for_paymaster_idle(self, provider.processpaymastersubmits)
