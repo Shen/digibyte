@@ -23,6 +23,12 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
 
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
+        parser.add_argument("--reject-replacement", action="store_true")
+
+    def setup_network(self):
+        if self.options.reject_replacement:
+            self.extra_args[1].extend(["-minrelaytxfee=0.001", "-incrementalrelayfee=0.50"])
+        super().setup_network()
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -79,6 +85,18 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         root.vout = [CTxOut(0, dd_script(first)), CTxOut(0, dd_script(second)), CTxOut(0, dd_script(sender)),
                     CTxOut(COIN, taproot_script(provider)),
                     CTxOut(0, CScript([OP_RETURN, b"DD", CScriptNum(2), CScriptNum(100), CScriptNum(401), CScriptNum(999)]))]
+
+        if self.options.reject_replacement:
+            original = node.sendrawtransaction(self.build_variant(sender, provider, root, 10_000_000), 0)
+            self.sync_mempools()
+            candidate = self.build_variant(sender, provider, root, 11_000_000)
+            assert_equal(node.testmempoolaccept([candidate], 0)[0]["allowed"], True)
+            admission = peer.testmempoolaccept([candidate], 0)[0]
+            assert_equal(admission["allowed"], False)
+            bumped = node.sendrawtransaction(candidate, 0)
+            assert_equal(node.getrawmempool(), [bumped])
+            assert_equal(peer.getrawmempool(), [original])
+            return
 
         known = []
         for fee in (10_000_000, 11_000_000, 12_000_000):

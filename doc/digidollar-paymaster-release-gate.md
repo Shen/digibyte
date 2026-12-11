@@ -93,6 +93,10 @@ Qt's client action matrix passed all 19 checks, including the independent
 miner-fee action on a Core-authorized session. The live exchange used RPC.
 The current interface passes the approval and reply over an operator-chosen
 private channel.
+The functional runner now covers the full replacement scenario and a relay
+case with two peer policies. In the relay case the default-policy node
+accepted the higher-fee variant, and the peer with a higher incremental
+relay fee kept the original.
 
 ## Variable initial DGB fee (2026-12-11)
 
