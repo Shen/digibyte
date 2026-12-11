@@ -867,6 +867,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         mine_empty_until(expiry_height - 1)
         assert_equal(client.getdigidollarsendsession(lookup)["payment_view"]["expired_for_next_block"], False)
         if self.options.expiry_scenario == "unconfirmed":
+            reserved_inputs = client.getdigidollarsendsession(lookup)["reserved_user_inputs"]
+            assert reserved_inputs
             mine_empty_until(expiry_height)
             assert_equal(node.getrawmempool(), [])
             for raw in (original_raw, replacement_raw):
@@ -875,8 +877,24 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             view = client.getdigidollarsendsession(lookup)["payment_view"]
             assert_equal(view["expired_for_next_block"], True)
             assert_equal(view["expiry_maturity_verified"], False)
+            locked = client.listlockunspent()
+            assert all(outpoint in locked for outpoint in reserved_inputs)
             mine_empty_until(expiry_height + 240)
             self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"])
+
+            maturity_block = node.getbestblockhash()
+            for peer in self.nodes:
+                peer.invalidateblock(maturity_block)
+            self.sync_blocks()
+            assert_equal(node.getblockcount(), expiry_height + 239)
+            assert_equal(client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"], False)
+            locked = client.listlockunspent()
+            assert all(outpoint in locked for outpoint in reserved_inputs)
+            for peer in self.nodes:
+                peer.reconsiderblock(maturity_block)
+            self.sync_blocks()
+            self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"])
+
             assert_equal(client.getdigidollarsendsession(lookup)["payment_confirmed"], False)
             assert_equal(recipients[0].getdigidollarbalance()["total"], 0)
             assert_equal(recipients[1].getdigidollarbalance()["total"], second_balance)

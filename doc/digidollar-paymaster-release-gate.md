@@ -48,8 +48,10 @@ The configured cases cover a public-pool descendant, block templates,
 restart, reindex, activation reorg, and a separate Dandelion stem path.
 The merchant cases retain the exact two recipient amounts and quote fee
 cap. They confirm each variant independently at H, or examine both
-unconfirmed variants at H, H+239 and H+240. Syntax checks and the
-ordinary-network RBF case passed. The configured runs remain pending.
+unconfirmed variants at H, H+239 and H+240. The unconfirmed case
+checks that disconnecting the maturity block withdraws the proof and
+leaves the client inputs locked. Syntax checks and the ordinary-network
+RBF case passed. The configured runs remain pending.
 
 ## Regtest expiry activation plumbing (2026-12-11)
 
