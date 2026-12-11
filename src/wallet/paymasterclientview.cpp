@@ -209,7 +209,7 @@ bool LoadClientIntentDisplayBinding(const PaymentSession& session,
         return false;
     }
 
-    if (intent.version != PaymentIntent::CURRENT_VERSION ||
+    if (!PaymentIntentMatchesSigningOrder(intent, attempt.SigningOrder()) ||
         intent.genesis_hash != Params().GenesisBlock().GetHash() ||
         attempt.provider_id.IsNull() ||
         !attempt.provider_identity_key.IsFullyValid() ||

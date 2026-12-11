@@ -809,12 +809,13 @@ ProviderSafetyStatus EvaluateProviderCapacityContinuationPreflight(
     }
     const int64_t effective_now = EffectiveAccountingTime(
         now, ledger.accounting_time_high_water);
+    const auto order{SigningOrderForDirectVersion(quote_request.version)};
     if (!ValidateCapacityRequestEnvelope(
             capacity_request, quote_request.intent.genesis_hash,
-            effective_now, error) ||
+            effective_now, order, error) ||
         !ValidateQuoteRequestEnvelope(
             quote_request, capacity_request.genesis_hash,
-            effective_now, error)) {
+            effective_now, order, error)) {
         return rejected(std::move(error));
     }
 

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 The DigiByte Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Independently read the fixed public Paymaster V5/V6 interoperability vectors."""
+"""Independently read the fixed public Paymaster interoperability vectors."""
 
 import json
 import re
@@ -151,7 +151,9 @@ class TestPaymasterWireVectors(unittest.TestCase):
             self.assertEqual(recipient.hex(), case["recipient_script"])
             self.assertEqual(cents, case["recipient_cents"])
             self.assertEqual(digest[::-1].hex(), case["intent_hash"])
-            if wire_version not in (5, 6) or version != 2 or genesis != expected_genesis or cents < 100:
+            provider_first = case.get("signing_order") == "provider_first"
+            accepted_versions = ((7, 3),) if provider_first else ((5, 2), (6, 2))
+            if (wire_version, version) not in accepted_versions or genesis != expected_genesis or cents < 100:
                 error = "PAYMASTER_INVALID_QUOTE_REQUEST"
             elif not verify_schnorr(bytes.fromhex(fixture["client_output_key"]), signature, signed_digest):
                 error = "PAYMASTER_INVALID_USER_INPUT_SIGNATURE"

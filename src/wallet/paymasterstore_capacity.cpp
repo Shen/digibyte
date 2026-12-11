@@ -206,14 +206,15 @@ ProviderCapacityProofStatus ReadProviderCapacityRequestForContinuationWithStatus
         return ProviderCapacityProofStatus::READ_ERROR;
     }
     request = GetPersistedCapacityRequest(proof);
+    const auto order{SigningOrderForDirectVersion(request.version)};
     std::string validation_error;
     if (request_hash != GetPersistedCapacityRequestHash(proof) ||
         request_hash != Hash(CanonicalBytes(request)) ||
         request.genesis_hash != expected_genesis ||
         proof.provider_id != provider_id || proof.created_at <= 0 ||
-        !ValidateCapacityRequestEnvelope(request, expected_genesis, proof.created_at,
+        !ValidateCapacityRequestEnvelope(request, expected_genesis, proof.created_at, order,
                                          validation_error) ||
-        !ValidateCapacityProofEnvelope(proof, request, proof.created_at, validation_error) ||
+        !ValidateCapacityProofEnvelope(proof, request, proof.created_at, order, validation_error) ||
         !identity.identity_key.IsFullyValid() ||
         GetPaymasterId(identity.identity_key) != provider_id ||
         !identity.identity_key.VerifySchnorr(
@@ -255,8 +256,8 @@ ProviderCapacityProofStatus ReadProviderCapacityRequestForContinuationWithStatus
         error = "PAYMASTER_CAPACITY_ADMISSION_EXPIRED";
         return ProviderCapacityProofStatus::EXPIRED;
     }
-    if (!ValidateCapacityRequestEnvelope(request, expected_genesis, now, error) ||
-        !ValidateCapacityProofEnvelope(proof, request, now, error)) {
+    if (!ValidateCapacityRequestEnvelope(request, expected_genesis, now, order, error) ||
+        !ValidateCapacityProofEnvelope(proof, request, now, order, error)) {
         // An intact artifact that is not yet valid can reflect a local clock
         // rollback. Keep it for reconciliation instead of blaming the peer.
         return ProviderCapacityProofStatus::READ_ERROR;
@@ -541,6 +542,7 @@ bool VerifyCapacityEvidenceArtifact(const std::vector<unsigned char>& bytes,
     return DecodeCanonicalCapacityProof(bytes, proof) &&
            proof.created_at > 0 &&
            ValidateCapacityProofEnvelope(proof, request, proof.created_at,
+                                         SigningOrderForDirectVersion(request.version),
                                          validation_error) &&
            identity_key.IsFullyValid() && GetPaymasterId(identity_key) == proof.provider_id &&
            identity_key.VerifySchnorr(GetCapacityProofSignatureHash(proof),
@@ -638,6 +640,7 @@ bool VerifyCapacityResourceEvidenceArtifact(
            proof.created_at > 0 &&
            ValidateCapacityProofEnvelope(proof, proof.genesis_hash,
                                          proof.created_at,
+                                         SigningOrderForDirectVersion(proof.version),
                                          validation_error) &&
            identity_key.IsFullyValid() &&
            GetPaymasterId(identity_key) == provider_id &&
@@ -964,7 +967,7 @@ bool ValidatePersistedCapacityRequestAuthority(
         request.genesis_hash.IsNull() ||
         !ValidateCapacityRequestEnvelope(
             request, request.genesis_hash, request.created_at,
-            validation_error) ||
+            attempt.SigningOrder(), validation_error) ||
         attempt.session_id != session.session_id ||
         request.provider_id != attempt.provider_id ||
         request.request_id != session.request_id ||
@@ -1017,7 +1020,7 @@ bool ValidatePersistedQuoteRequestAuthority(
         request.intent.genesis_hash.IsNull() ||
         !ValidateRedactedQuoteRequestEnvelope(
             request, request.intent.genesis_hash, attempt.created_at,
-            validation_error) ||
+            attempt.SigningOrder(), validation_error) ||
         attempt.session_id != session.session_id ||
         request.intent.request_id != session.request_id ||
         request.intent.session_id != session.session_id ||
@@ -1058,7 +1061,7 @@ bool ValidatePersistedQuoteClaimCandidate(
             authoritative_request.intent.sponsorship_scope ||
         !ValidateQuoteResponseEnvelope(
             response, authoritative_request.intent.genesis_hash,
-            response.quote.created_at, validation_error) ||
+            response.quote.created_at, attempt.SigningOrder(), validation_error) ||
         !attempt.provider_identity_key.IsFullyValid() ||
         GetPaymasterId(attempt.provider_identity_key) !=
             attempt.provider_id ||
@@ -1108,10 +1111,10 @@ bool RecordQuoteEquivocationPairLocked(
         first.quote.created_at <= 0 || second.quote.created_at <= 0 ||
         !ValidateQuoteResponseEnvelope(
             first, authoritative_request.intent.genesis_hash,
-            first.quote.created_at, first_error) ||
+            first.quote.created_at, attempt.SigningOrder(), first_error) ||
         !ValidateQuoteResponseEnvelope(
             second, authoritative_request.intent.genesis_hash,
-            second.quote.created_at, second_error) ||
+            second.quote.created_at, attempt.SigningOrder(), second_error) ||
         std::max(first.quote.created_at, second.quote.created_at) >=
             std::min(first.quote.expires_at, second.quote.expires_at) ||
         first.request_id != session.request_id || second.request_id != session.request_id ||
@@ -1347,6 +1350,7 @@ bool IsBIP86Script(const CScript& script)
 bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
                           PaymentIntent& intent,
                           int64_t now,
+                          CollaborativeSigningOrder order,
                           std::string& error)
 {
     if (bytes.empty() || bytes.size() > MAX_DIRECT_MESSAGE_BYTES) {
@@ -1371,7 +1375,7 @@ bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
         error = "PAYMASTER_INTENT_NONCANONICAL";
         return false;
     }
-    if (intent.version != PaymentIntent::CURRENT_VERSION || intent.genesis_hash.IsNull() ||
+    if (!PaymentIntentMatchesSigningOrder(intent, order) || intent.genesis_hash.IsNull() ||
         intent.provider_id.IsNull() || !IsCanonicalRequestId(intent.request_id) ||
         intent.session_id.IsNull() || intent.client_nonce.IsNull() || intent.offer_id.IsNull() ||
         intent.policy_hash.IsNull() || intent.canonical_request_hash.IsNull() ||

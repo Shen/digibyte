@@ -36,6 +36,7 @@ enum class CollaborativeSignatureStage : uint8_t {
     UNSIGNED,
     USER_SIGNED,
     FULLY_SIGNED,
+    PROVIDER_SIGNED,
 };
 
 struct CollaborativePSBTTemplate {
@@ -101,6 +102,11 @@ uint256 GetProviderAuthorizationManifestId(const ProviderAuthorizationManifest& 
 bool ValidateQuoteAgainstCapacitySnapshot(
     const PaymasterQuote& quote,
     const ValidatedCapacitySnapshot& capacity,
+    std::string& error);
+bool ValidateQuoteAgainstCapacitySnapshot(
+    const PaymasterQuote& quote,
+    const ValidatedCapacitySnapshot& capacity,
+    CollaborativeSigningOrder order,
     std::string& error);
 
 /** Build and self-validate the immutable client authority immediately after

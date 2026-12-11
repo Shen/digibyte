@@ -654,7 +654,8 @@ bool WalletBatch::ErasePaymasterMaintenanceExecution()
 bool WalletBatch::WritePaymasterClientOrder(const DigiDollar::Paymaster::ClientPaymentOrder& order, bool overwrite)
 {
     using namespace DigiDollar::Paymaster;
-    if (order.version != ClientPaymentOrder::CURRENT_VERSION ||
+    if ((order.version != ClientPaymentOrder::CURRENT_VERSION &&
+         order.version != ClientPaymentOrder::PROVIDER_FIRST_VERSION) ||
         !IsCanonicalRequestId(order.request_id) || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull()) return false;
     return WritePaymasterIC(std::make_pair(DBKeys::PAYMASTER_CLIENT_ORDER, order.request_id), order, overwrite);
@@ -668,7 +669,8 @@ DatabaseReadStatus WalletBatch::ReadPaymasterClientOrderWithStatus(
     order = {};
     const auto status = m_batch->ReadWithStatus(std::make_pair(DBKeys::PAYMASTER_CLIENT_ORDER, request_id), order);
     if ((status == DatabaseReadStatus::FOUND || status == DatabaseReadStatus::READ_ERROR) &&
-        order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+        order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION &&
+        order.version != ClientPaymentOrder::PROVIDER_FIRST_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
     if (status != DatabaseReadStatus::FOUND) return status;
     if (order.request_id != request_id || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull() ||
@@ -680,6 +682,65 @@ bool WalletBatch::ErasePaymasterClientOrder(const std::string& request_id)
 {
     return DigiDollar::Paymaster::IsCanonicalRequestId(request_id) &&
         ErasePaymasterIC(std::make_pair(DBKeys::PAYMASTER_CLIENT_ORDER, request_id));
+}
+
+namespace {
+template <typename Message>
+struct StrictPaymasterDirectRecord : Message {
+    template <typename Stream> void Unserialize(Stream& stream)
+    {
+        if (stream.size() > DigiDollar::Paymaster::MAX_DIRECT_MESSAGE_BYTES) {
+            throw std::ios_base::failure("oversized Paymaster Direct record");
+        }
+        Message::Unserialize(stream);
+        if (!stream.empty()) throw std::ios_base::failure("trailing Paymaster Direct record data");
+    }
+};
+} // namespace
+
+bool WalletBatch::WritePaymasterProviderFirstApproval(const DigiDollar::Paymaster::ProviderFirstSignatureRequest& approval)
+{
+    using namespace DigiDollar::Paymaster;
+    return approval.action == ProviderFirstAction::APPROVE &&
+           ValidateProviderFirstSignatureRequestEnvelope(approval, Params().GenesisBlock().GetHash()) &&
+           WritePaymasterIC(std::make_pair(std::string{"pmfirstapproval"}, approval.commit_key), approval, false);
+}
+
+DatabaseReadStatus WalletBatch::ReadPaymasterProviderFirstApproval(
+    const uint256& commit_key, DigiDollar::Paymaster::ProviderFirstSignatureRequest& approval)
+{
+    using namespace DigiDollar::Paymaster;
+    const auto key = std::make_pair(std::string{"pmfirstapproval"}, commit_key);
+    StrictPaymasterDirectRecord<ProviderFirstSignatureRequest> decoded;
+    const auto status = m_batch->ReadWithStatus(key, decoded);
+    approval = std::move(decoded);
+    if (status != DatabaseReadStatus::FOUND) return status;
+    if (approval.version != PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    return approval.commit_key == key.second && approval.action == ProviderFirstAction::APPROVE &&
+           ValidateProviderFirstSignatureRequestEnvelope(approval, Params().GenesisBlock().GetHash())
+        ? DatabaseReadStatus::FOUND : DatabaseReadStatus::READ_ERROR;
+}
+
+bool WalletBatch::WritePaymasterProviderFirstResponse(
+    const uint256& commit_key, const DigiDollar::Paymaster::ProviderFirstSignatureResponse& response)
+{
+    using namespace DigiDollar::Paymaster;
+    return !commit_key.IsNull() &&
+           ValidateProviderFirstSignatureResponseEnvelope(response, Params().GenesisBlock().GetHash(), response.signed_at) &&
+           WritePaymasterIC(std::make_pair(std::string{"pmfirstresponse"}, commit_key), response, false);
+}
+
+DatabaseReadStatus WalletBatch::ReadPaymasterProviderFirstResponse(
+    const uint256& commit_key, DigiDollar::Paymaster::ProviderFirstSignatureResponse& response)
+{
+    using namespace DigiDollar::Paymaster;
+    StrictPaymasterDirectRecord<ProviderFirstSignatureResponse> decoded;
+    const auto status = m_batch->ReadWithStatus(std::make_pair(std::string{"pmfirstresponse"}, commit_key), decoded);
+    response = std::move(decoded);
+    if (status != DatabaseReadStatus::FOUND) return status;
+    if (response.version != PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    return ValidateProviderFirstSignatureResponseEnvelope(response, Params().GenesisBlock().GetHash(), response.signed_at)
+        ? DatabaseReadStatus::FOUND : DatabaseReadStatus::READ_ERROR;
 }
 
 bool WalletBatch::WritePaymasterSession(const DigiDollar::Paymaster::PaymentSession& session, bool overwrite)
@@ -1174,7 +1235,7 @@ bool WalletBatch::ErasePaymasterAlternativeRecoveryRequest(
 
 bool WalletBatch::WritePaymasterAttempt(const DigiDollar::Paymaster::ProviderAttempt& attempt, bool overwrite)
 {
-    if (attempt.version != DigiDollar::Paymaster::ProviderAttempt::CURRENT_VERSION || attempt.attempt_id.IsNull() ||
+    if (!DigiDollar::Paymaster::ProviderAttempt::SupportsVersion(attempt.version) || attempt.attempt_id.IsNull() ||
         attempt.capacity_proof_claim_candidate.size() >
             DigiDollar::Paymaster::MAX_EQUIVOCATION_ARTIFACT_BYTES ||
         attempt.quote_response_claim_candidate.size() >
@@ -1199,10 +1260,14 @@ DatabaseReadStatus WalletBatch::ReadPaymasterAttemptWithStatus(
 {
     using namespace DigiDollar::Paymaster;
     if (attempt_id.IsNull()) return DatabaseReadStatus::READ_ERROR;
-    const DatabaseReadStatus status = ReadPaymasterVersionedRecord(
-        std::make_pair(DBKeys::PAYMASTER_ATTEMPT, attempt_id), attempt);
+    const uint256 key{attempt_id};
+    attempt = {};
+    const DatabaseReadStatus status = m_batch->ReadWithStatus(
+        std::make_pair(DBKeys::PAYMASTER_ATTEMPT, key), attempt);
+    if ((status == DatabaseReadStatus::FOUND || status == DatabaseReadStatus::READ_ERROR) &&
+        !ProviderAttempt::SupportsVersion(attempt.version)) return DatabaseReadStatus::UNSUPPORTED_VERSION;
     if (status != DatabaseReadStatus::FOUND) return status;
-    if (attempt.attempt_id != attempt_id ||
+    if (attempt.attempt_id != key ||
         !CanTransition(attempt.state, attempt.state) ||
         attempt.capacity_proof_claim_candidate.size() >
             MAX_EQUIVOCATION_ARTIFACT_BYTES ||
@@ -1235,7 +1300,11 @@ bool WalletBatch::ErasePaymasterAttempt(const uint256& attempt_id)
     if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) return false;
     const bool own = !PaymasterCheckpointInTransaction(this);
     if (own && !TxnBegin()) return false;
-    if (!ErasePaymasterIC(std::make_pair(DBKeys::PAYMASTER_ATTEMPT, attempt_id))) {
+    if (!ErasePaymasterIC(std::make_pair(DBKeys::PAYMASTER_ATTEMPT, attempt_id)) ||
+        (status == DatabaseReadStatus::FOUND && attempt.version == DigiDollar::Paymaster::ProviderAttempt::PROVIDER_FIRST_VERSION &&
+         !attempt.commit_key.IsNull() &&
+         (!ErasePaymasterIC(std::make_pair(std::string{"pmfirstapproval"}, attempt.commit_key)) ||
+          !ErasePaymasterIC(std::make_pair(std::string{"pmfirstresponse"}, attempt.commit_key))))) {
         if (own) TxnAbort();
         return false;
     }

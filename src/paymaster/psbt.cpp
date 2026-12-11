@@ -79,9 +79,13 @@ bool SameGlobalMap(const PartiallySignedTransaction& lhs,
 
 bool RoleMustBeSigned(InputRole role, CollaborativeSignatureStage stage)
 {
-    if (stage == CollaborativeSignatureStage::FULLY_SIGNED) return true;
-    return stage == CollaborativeSignatureStage::USER_SIGNED &&
-           IsInputOwnedBy(role, SigningParty::USER);
+    switch (stage) {
+    case CollaborativeSignatureStage::UNSIGNED: return false;
+    case CollaborativeSignatureStage::USER_SIGNED: return IsInputOwnedBy(role, SigningParty::USER);
+    case CollaborativeSignatureStage::PROVIDER_SIGNED: return IsInputOwnedBy(role, SigningParty::PROVIDER);
+    case CollaborativeSignatureStage::FULLY_SIGNED: return true;
+    }
+    return false;
 }
 
 template <typename T>
@@ -213,7 +217,7 @@ bool DecodePaymasterAuthorizationArtifacts(
     PaymasterQuoteResponse empty_response;
     response = std::move(empty_response);
     trusted = {};
-    if (attempt.version != ProviderAttempt::CURRENT_VERSION) {
+    if (!ProviderAttempt::SupportsVersion(attempt.version)) {
         error = "PAYMASTER_PROVIDER_AUTHORIZATION_VERSION";
         return false;
     }
@@ -263,9 +267,10 @@ bool DecodePaymasterAuthorizationArtifacts(
     const PaymentIntent& intent = request.intent;
     const PaymasterQuote& quote = response.quote;
     const uint256 intent_hash{GetPaymentIntentHash(intent)};
-    if (!IsSupportedDirectProtocolVersion(request.version) ||
-        !IsSupportedDirectProtocolVersion(response.version) ||
-        intent.version != PaymentIntent::CURRENT_VERSION ||
+    const auto order{attempt.SigningOrder()};
+    if (!DirectVersionMatchesSigningOrder(request.version, order) ||
+        !DirectVersionMatchesSigningOrder(response.version, order) ||
+        !PaymentIntentMatchesSigningOrder(intent, order) ||
         quote.version != PaymasterQuote::CURRENT_VERSION ||
         response.request_id != intent.request_id ||
         response.session_id != intent.session_id ||
@@ -388,6 +393,15 @@ bool ValidateQuoteAgainstCapacitySnapshot(
     const ValidatedCapacitySnapshot& capacity,
     std::string& error)
 {
+    return ValidateQuoteAgainstCapacitySnapshot(quote, capacity, CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidateQuoteAgainstCapacitySnapshot(
+    const PaymasterQuote& quote,
+    const ValidatedCapacitySnapshot& capacity,
+    CollaborativeSigningOrder order,
+    std::string& error)
+{
     if (capacity.version != ValidatedCapacitySnapshot::CURRENT_VERSION) {
         error = "PAYMASTER_CAPACITY_SNAPSHOT_VERSION";
         return false;
@@ -402,7 +416,7 @@ bool ValidateQuoteAgainstCapacitySnapshot(
         error = "PAYMASTER_CAPACITY_SNAPSHOT_ENCODING";
         return false;
     }
-    if (!IsSupportedDirectProtocolVersion(proof.version) ||
+    if (!DirectVersionMatchesSigningOrder(proof.version, order) ||
         SerializeExact(proof) != capacity.capacity_proof ||
         proof.snapshot_id != capacity.snapshot_id ||
         proof.provider_id != capacity.provider_id ||
@@ -601,7 +615,9 @@ bool ValidateClientAuthorizationManifest(
         error = "PAYMASTER_CLIENT_AUTH_BINDING_MISMATCH";
         return false;
     }
-    return ValidateQuoteAgainstCapacitySnapshot(quote, capacity, error) &&
+    const auto order{intent.version == PaymentIntent::PROVIDER_FIRST_VERSION
+                         ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST};
+    return ValidateQuoteAgainstCapacitySnapshot(quote, capacity, order, error) &&
            ValidateRoleLayout(intent, quote, trusted_template, error);
 }
 

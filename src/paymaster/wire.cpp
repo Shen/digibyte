@@ -13,7 +13,10 @@
 
 #include <hash.h>
 #include <paymaster/directory.h>
+#include <streams.h>
+#include <version.h>
 
+#include <algorithm>
 #include <set>
 #include <utility>
 
@@ -35,9 +38,10 @@ bool ValidWindow(int64_t created_at, int64_t expires_at, int64_t now)
            !TimeDeltaExceeds(expires_at, created_at, MAX_DIRECT_MESSAGE_TTL_SECONDS);
 }
 
-bool ValidIntentShape(const PaymentIntent& intent, const uint256& expected_genesis, int64_t now)
+bool ValidIntentShape(const PaymentIntent& intent, const uint256& expected_genesis, int64_t now,
+                      CollaborativeSigningOrder order)
 {
-    if (intent.version != PaymentIntent::CURRENT_VERSION || intent.genesis_hash != expected_genesis ||
+    if (!PaymentIntentMatchesSigningOrder(intent, order) || intent.genesis_hash != expected_genesis ||
         intent.provider_id.IsNull() || !IsCanonicalRequestId(intent.request_id) ||
         intent.session_id.IsNull() || intent.client_nonce.IsNull() || intent.offer_id.IsNull() ||
         intent.policy_hash.IsNull() || intent.canonical_request_hash.IsNull() ||
@@ -99,7 +103,10 @@ uint256 GetCapacityControlHash(const PaymasterCapacityProof& proof,
                                const COutPoint& outpoint,
                                int64_t expires_at)
 {
-    HashWriter hasher = TaggedHash("DigiByte Paymaster Capacity Control v1");
+    const auto tag{proof.version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION
+        ? "DigiByte Paymaster Capacity Control v2"
+        : "DigiByte Paymaster Capacity Control v1"};
+    HashWriter hasher = TaggedHash(tag);
     hasher << proof.genesis_hash << proof.provider_id << proof.request_id
            << proof.session_id << proof.client_nonce << proof.snapshot_id
            << static_cast<uint8_t>(proof.funding_model)
@@ -110,7 +117,10 @@ uint256 GetCapacityControlHash(const PaymasterCapacityProof& proof,
 
 uint256 GetChannelAuthHash(const ChannelChallenge& challenge)
 {
-    HashWriter hasher = TaggedHash("DigiByte Paymaster BIP324 Channel v1");
+    const auto tag{challenge.version == ChannelChallenge::PROVIDER_FIRST_VERSION
+        ? "DigiByte Paymaster BIP324 Channel v2"
+        : "DigiByte Paymaster BIP324 Channel v1"};
+    HashWriter hasher = TaggedHash(tag);
     hasher << challenge;
     return hasher.GetSHA256();
 }
@@ -119,7 +129,8 @@ bool ValidateChannelChallenge(const ChannelChallenge& challenge,
                               const uint256& genesis_hash,
                               const uint256& transport_session_id)
 {
-    return challenge.version == 1 && !genesis_hash.IsNull() &&
+    return (challenge.version == ChannelChallenge::USER_FIRST_VERSION ||
+            challenge.version == ChannelChallenge::PROVIDER_FIRST_VERSION) && !genesis_hash.IsNull() &&
            challenge.genesis_hash == genesis_hash &&
            !challenge.provider_id.IsNull() && !transport_session_id.IsNull() &&
            challenge.transport_session_id == transport_session_id &&
@@ -135,6 +146,170 @@ bool ValidateChannelProof(const ChannelProof& proof,
            GetPaymasterId(proof.identity_key) == expected.provider_id &&
            proof.identity_key.VerifySchnorr(GetChannelAuthHash(expected),
                                             proof.signature);
+}
+
+uint256 GetProviderFirstInputApprovalHash(const ProviderFirstSignatureRequest& request,
+                                         const COutPoint& outpoint)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Approval v1");
+    hasher << request.version << request.genesis_hash << request.provider_id << request.request_id
+           << request.session_id << request.quote_id << request.commit_key << request.quote_hash
+           << request.client_manifest_id << static_cast<uint8_t>(request.action) << outpoint;
+    return hasher.GetSHA256();
+}
+
+uint256 GetProviderFirstAuthorizationId(const ProviderFirstSignatureRequest& request)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Authorization v1");
+    hasher << request;
+    return hasher.GetSHA256();
+}
+
+uint256 GetProviderFirstResponseSignatureHash(const ProviderFirstSignatureResponse& response)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Reply v1");
+    hasher << response.version << response.genesis_hash << response.provider_id << response.request_id
+           << response.session_id << response.authorization_id << response.signed_at << response.provider_psbt;
+    return hasher.GetSHA256();
+}
+
+bool ValidateProviderFirstSignatureRequestEnvelope(const ProviderFirstSignatureRequest& request,
+                                                   const uint256& expected_genesis)
+{
+    return request.version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION &&
+           (request.action == ProviderFirstAction::APPROVE || request.action == ProviderFirstAction::CANCEL) &&
+           !expected_genesis.IsNull() && request.genesis_hash == expected_genesis &&
+           !request.provider_id.IsNull() && IsCanonicalRequestId(request.request_id) &&
+           !request.session_id.IsNull() && !request.quote_id.IsNull() &&
+           !request.commit_key.IsNull() && !request.quote_hash.IsNull() &&
+           !request.client_manifest_id.IsNull() && !request.input_approvals.empty() &&
+           request.input_approvals.size() <= MAX_PAYMENT_INTENT_INPUTS &&
+           std::all_of(request.input_approvals.begin(), request.input_approvals.end(),
+               [](const UserInputControlProof& proof) { return !proof.outpoint.IsNull() && proof.signature.size() == 64; });
+}
+
+bool ValidateProviderFirstSignatureResponseEnvelope(const ProviderFirstSignatureResponse& response,
+                                                    const uint256& expected_genesis,
+                                                    int64_t now)
+{
+    return response.version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION &&
+           !expected_genesis.IsNull() && response.genesis_hash == expected_genesis &&
+           !response.provider_id.IsNull() && IsCanonicalRequestId(response.request_id) &&
+           !response.session_id.IsNull() && !response.authorization_id.IsNull() &&
+           IsValidPaymasterPeerTimestamp(response.signed_at, now) &&
+           !response.provider_psbt.empty() && response.provider_psbt.size() <= MAX_DIRECT_PSBT_BYTES;
+}
+
+static bool MatchesProviderFirstQuote(const ProviderFirstSignatureRequest& request,
+                                      const PaymentIntent& intent, const PaymasterQuote& quote)
+{
+    return ValidateProviderFirstSignatureRequestEnvelope(request, intent.genesis_hash) &&
+           PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::PROVIDER_FIRST) &&
+           quote.version == PaymasterQuote::CURRENT_VERSION &&
+           quote.sponsorship_scope == SponsorshipScope::PUBLIC &&
+           intent.sponsorship_authorization_hash.IsNull() && quote.sponsorship_authorization_hash.IsNull() &&
+           request.genesis_hash == quote.genesis_hash &&
+           request.provider_id == intent.provider_id && request.provider_id == quote.provider_id &&
+           request.request_id == intent.request_id && request.session_id == intent.session_id &&
+           request.quote_id == quote.quote_id &&
+           !quote.template_commitment.IsNull() && quote.intent_hash == GetPaymentIntentHash(intent) &&
+           quote.offer_id == intent.offer_id && quote.policy_hash == intent.policy_hash &&
+           quote.funding_model == intent.funding_model &&
+           request.quote_hash == GetPaymasterQuoteSignatureHash(quote) &&
+           request.commit_key == GetPaymasterCommitKey(quote.provider_id, intent.client_nonce,
+               quote.intent_hash, quote.quote_id, quote.template_commitment);
+}
+
+bool ValidateProviderFirstSignatureRequest(const ProviderFirstSignatureRequest& request,
+                                           const PaymentIntent& intent,
+                                           const PaymasterQuote& quote,
+                                           const std::vector<XOnlyPubKey>& user_output_keys,
+                                           int64_t now, std::string& error)
+{
+    if (!MatchesProviderFirstQuote(request, intent, quote)) {
+        error = "PAYMASTER_PROVIDER_FIRST_QUOTE_MISMATCH";
+        return false;
+    }
+    if (now < quote.created_at || !IsPaymasterAuthorizationCurrent(quote.expires_at, now) ||
+        !IsPaymasterAuthorizationCurrent(intent.expires_at, now)) {
+        error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_EXPIRED";
+        return false;
+    }
+    if (intent.user_dd_inputs.empty() || intent.user_dd_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
+        request.input_approvals.size() != intent.user_dd_inputs.size() ||
+        user_output_keys.size() != intent.user_dd_inputs.size()) {
+        error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_INPUT_COUNT";
+        return false;
+    }
+    std::set<COutPoint> inputs;
+    for (size_t i{0}; i < intent.user_dd_inputs.size(); ++i) {
+        const auto& input = intent.user_dd_inputs[i];
+        const auto& approval = request.input_approvals[i];
+        if (input.IsNull() || !inputs.insert(input).second ||
+            approval.outpoint != input ||
+            !user_output_keys[i].VerifySchnorr(GetProviderFirstInputApprovalHash(request, input),
+                                            approval.signature)) {
+            error = "PAYMASTER_PROVIDER_FIRST_INVALID_INPUT_APPROVAL";
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+
+bool ValidateProviderFirstSignatureResponse(const ProviderFirstSignatureResponse& response,
+                                            const ProviderFirstSignatureRequest& request,
+                                            const PaymentIntent& intent,
+                                            const PaymasterQuote& quote,
+                                            const XOnlyPubKey& provider_identity_key,
+                                            const CollaborativePSBTTemplate& trusted_template,
+                                            int64_t now, std::string& error)
+{
+    if (request.action != ProviderFirstAction::APPROVE ||
+        !MatchesProviderFirstQuote(request, intent, quote) || response.version != request.version ||
+        response.genesis_hash != request.genesis_hash || response.provider_id != request.provider_id ||
+        response.request_id != request.request_id || response.session_id != request.session_id ||
+        response.authorization_id != GetProviderFirstAuthorizationId(request)) {
+        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH";
+        return false;
+    }
+    return ValidateProviderFirstSignatureArtifact(response, intent, quote, provider_identity_key, trusted_template, now, error);
+}
+
+bool ValidateProviderFirstSignatureArtifact(const ProviderFirstSignatureResponse& response,
+                                            const PaymentIntent& intent,
+                                            const PaymasterQuote& quote,
+                                            const XOnlyPubKey& provider_identity_key,
+                                            const CollaborativePSBTTemplate& trusted_template,
+                                            int64_t now, std::string& error)
+{
+    if (!PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::PROVIDER_FIRST) ||
+        response.provider_id != intent.provider_id || response.provider_id != quote.provider_id ||
+        response.provider_id != GetPaymasterId(provider_identity_key) ||
+        response.request_id != intent.request_id || response.session_id != intent.session_id ||
+        quote.genesis_hash != intent.genesis_hash || quote.intent_hash != GetPaymentIntentHash(intent) ||
+        quote.template_commitment != GetCollaborativeTemplateCommitment(intent, quote, trusted_template)) {
+        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH";
+        return false;
+    }
+    if (!ValidateProviderFirstSignatureResponseEnvelope(response, intent.genesis_hash, now) ||
+        response.signed_at < quote.created_at || response.signed_at >= quote.expires_at ||
+        response.signed_at >= intent.expires_at ||
+        !provider_identity_key.VerifySchnorr(GetProviderFirstResponseSignatureHash(response),
+                                             response.identity_signature)) {
+        error = "PAYMASTER_PROVIDER_FIRST_INVALID_RESPONSE";
+        return false;
+    }
+    PartiallySignedTransaction psbt;
+    if (!DecodeRawPSBT(psbt, MakeByteSpan(response.provider_psbt), error)) return false;
+    CDataStream canonical{SER_NETWORK, ::PROTOCOL_VERSION};
+    canonical << psbt;
+    const auto bytes = MakeByteSpan(response.provider_psbt);
+    if (!std::equal(canonical.begin(), canonical.end(), bytes.begin(), bytes.end())) {
+        error = "PAYMASTER_PROVIDER_FIRST_NONCANONICAL_PSBT";
+        return false;
+    }
+    return ValidateCollaborativePSBT(psbt, trusted_template, CollaborativeSignatureStage::PROVIDER_SIGNED, error);
 }
 
 uint256 GetCapacityProofSignatureHash(const PaymasterCapacityProof& proof)
@@ -195,7 +370,17 @@ bool ValidateCapacityRequestEnvelope(const PaymasterCapacityRequest& request,
                                      int64_t now,
                                      std::string& error)
 {
-    if (!IsSupportedDirectProtocolVersion(request.version) || request.genesis_hash != expected_genesis) {
+    return ValidateCapacityRequestEnvelope(request, expected_genesis, now,
+        CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidateCapacityRequestEnvelope(const PaymasterCapacityRequest& request,
+                                     const uint256& expected_genesis,
+                                     int64_t now,
+                                     CollaborativeSigningOrder order,
+                                     std::string& error)
+{
+    if (!DirectVersionMatchesSigningOrder(request.version, order) || request.genesis_hash != expected_genesis) {
         error = "PAYMASTER_WRONG_PROTOCOL_OR_CHAIN";
         return false;
     }
@@ -222,7 +407,17 @@ bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
                                    int64_t now,
                                    std::string& error)
 {
-    if (!IsSupportedDirectProtocolVersion(proof.version) || proof.genesis_hash != expected_genesis ||
+    return ValidateCapacityProofEnvelope(proof, expected_genesis, now,
+        CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
+                                   const uint256& expected_genesis,
+                                   int64_t now,
+                                   CollaborativeSigningOrder order,
+                                   std::string& error)
+{
+    if (!DirectVersionMatchesSigningOrder(proof.version, order) || proof.genesis_hash != expected_genesis ||
         proof.provider_id.IsNull() || !IsCanonicalRequestId(proof.request_id) ||
         proof.session_id.IsNull() || proof.client_nonce.IsNull() ||
         (proof.funding_model != FundingModel::USER_PAID &&
@@ -274,7 +469,17 @@ bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
                                    int64_t now,
                                    std::string& error)
 {
-    if (proof.provider_id != request.provider_id || proof.request_id != request.request_id ||
+    return ValidateCapacityProofEnvelope(proof, request, now, CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
+                                   const PaymasterCapacityRequest& request,
+                                   int64_t now,
+                                   CollaborativeSigningOrder order,
+                                   std::string& error)
+{
+    if ((order == CollaborativeSigningOrder::PROVIDER_FIRST && proof.version != request.version) ||
+        proof.provider_id != request.provider_id || proof.request_id != request.request_id ||
         proof.session_id != request.session_id ||
         proof.client_nonce != request.client_nonce ||
         proof.funding_model != request.funding_model ||
@@ -283,7 +488,7 @@ bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
         error = "PAYMASTER_CAPACITY_BINDING_MISMATCH";
         return false;
     }
-    return ValidateCapacityProofEnvelope(proof, request.genesis_hash, now, error);
+    return ValidateCapacityProofEnvelope(proof, request.genesis_hash, now, order, error);
 }
 
 bool ValidateCapacityProof(const PaymasterCapacityProof& proof,
@@ -294,8 +499,9 @@ bool ValidateCapacityProof(const PaymasterCapacityProof& proof,
                            int64_t now,
                            std::string& error)
 {
-    if (!ValidateCapacityRequestEnvelope(request, expected_genesis, now, error) ||
-        !ValidateCapacityProofEnvelope(proof, request, now, error)) {
+    const auto order{SigningOrderForDirectVersion(request.version)};
+    if (!ValidateCapacityRequestEnvelope(request, expected_genesis, now, order, error) ||
+        !ValidateCapacityProofEnvelope(proof, request, now, order, error)) {
         return false;
     }
     if (!provider_identity_key.IsFullyValid() ||
@@ -375,7 +581,17 @@ bool ValidateQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
                                   int64_t now,
                                   std::string& error)
 {
-    if (!IsSupportedDirectProtocolVersion(request.version) || !ValidIntentShape(request.intent, expected_genesis, now)) {
+    return ValidateQuoteRequestEnvelope(request, expected_genesis, now, CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidateQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
+                                  const uint256& expected_genesis,
+                                  int64_t now,
+                                  CollaborativeSigningOrder order,
+                                  std::string& error)
+{
+    if (!DirectVersionMatchesSigningOrder(request.version, order) ||
+        !ValidIntentShape(request.intent, expected_genesis, now, order)) {
         error = "PAYMASTER_INVALID_QUOTE_REQUEST";
         return false;
     }
@@ -432,8 +648,18 @@ bool ValidateRedactedQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
                                           int64_t now,
                                           std::string& error)
 {
-    if (!IsSupportedDirectProtocolVersion(request.version) ||
-        !ValidIntentShape(request.intent, expected_genesis, now)) {
+    return ValidateRedactedQuoteRequestEnvelope(request, expected_genesis, now,
+        CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidateRedactedQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
+                                          const uint256& expected_genesis,
+                                          int64_t now,
+                                          CollaborativeSigningOrder order,
+                                          std::string& error)
+{
+    if (!DirectVersionMatchesSigningOrder(request.version, order) ||
+        !ValidIntentShape(request.intent, expected_genesis, now, order)) {
         error = "PAYMASTER_INVALID_QUOTE_REQUEST";
         return false;
     }
@@ -450,7 +676,18 @@ bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
                                    int64_t now,
                                    std::string& error)
 {
-    if (!IsSupportedDirectProtocolVersion(response.version) || !IsCanonicalRequestId(response.request_id) ||
+    return ValidateQuoteResponseEnvelope(response, expected_genesis, now, CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
+                                   const uint256& expected_genesis,
+                                   int64_t now,
+                                   CollaborativeSigningOrder order,
+                                   std::string& error)
+{
+    if (!DirectVersionMatchesSigningOrder(response.version, order) ||
+        (order == CollaborativeSigningOrder::PROVIDER_FIRST && response.quote.sponsorship_scope != SponsorshipScope::PUBLIC) ||
+        !IsCanonicalRequestId(response.request_id) ||
         response.session_id.IsNull() || !ValidQuoteShape(response.quote, expected_genesis, now)) {
         error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
         return false;

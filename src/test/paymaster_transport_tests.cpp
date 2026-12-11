@@ -604,6 +604,50 @@ BOOST_FIXTURE_TEST_CASE(channel_authentication_rejects_two_leg_bip324_relay, Bas
     BOOST_CHECK(!ValidateChannelProof(proof, challenge));
 }
 
+BOOST_FIXTURE_TEST_CASE(provider_first_channel_requires_an_active_advertisement_and_exact_proof, BasicTestingSetup)
+{
+    Manager manager{true};
+    CKey key;
+    key.MakeNewKey(true);
+    const XOnlyPubKey identity{key.GetPubKey()};
+    ChannelChallenge challenge;
+    challenge.version = ChannelChallenge::PROVIDER_FIRST_VERSION;
+    challenge.genesis_hash = Params().GenesisBlock().GetHash();
+    challenge.provider_id = GetPaymasterId(identity);
+    challenge.transport_session_id = GetRandHash();
+    challenge.nonce = GetRandHash();
+    BOOST_REQUIRE(manager.StartProvider("provider", challenge.provider_id));
+    BOOST_CHECK(!manager.QueueChannelChallenge(0, challenge, 1000));
+
+    const int64_t now{GetTime()};
+    Announcement announcement;
+    announcement.identity_key = identity;
+    announcement.genesis_hash = challenge.genesis_hash;
+    announcement.sequence = 1;
+    announcement.expires_at = now + 60;
+    BOOST_REQUIRE(manager.GetDirectory().AddValidated(announcement, now));
+    BOOST_CHECK(!manager.QueueChannelChallenge(0, challenge, 1000));
+    announcement.sequence = 2;
+    announcement.capability_flags = ANNOUNCEMENT_CAP_PROVIDER_FIRST;
+    BOOST_REQUIRE(manager.GetDirectory().AddValidated(announcement, now));
+    BOOST_CHECK(!manager.GetDirectory().SupportsProviderFirst(challenge.provider_id, announcement.expires_at));
+    BOOST_REQUIRE(manager.QueueChannelChallenge(0, challenge, 1000));
+    BOOST_REQUIRE_EQUAL(manager.TakeChannelChallenges(challenge.provider_id, 1, 1001).size(), 1);
+    ChannelProof proof{challenge, identity, {}};
+    BOOST_REQUIRE(key.SignSchnorr(GetChannelAuthHash(challenge), proof.signature, nullptr, uint256{}));
+    BOOST_CHECK(ValidateChannelProof(proof, challenge));
+    auto legacy{challenge};
+    legacy.version = ChannelChallenge::USER_FIRST_VERSION;
+    BOOST_CHECK(!ValidateChannelProof(proof, legacy));
+    auto stale_session{challenge};
+    stale_session.transport_session_id = GetRandHash();
+    BOOST_CHECK(!ValidateChannelProof(proof, stale_session));
+    BOOST_REQUIRE(manager.QueueChannelProof(0, proof, 1002));
+    const auto received{manager.TakeChannelProof(0, 1002)};
+    BOOST_REQUIRE(received);
+    BOOST_CHECK(ValidateChannelProof(*received, challenge));
+}
+
 BOOST_FIXTURE_TEST_CASE(channel_auth_queue_bounds_disconnect_and_expiry, BasicTestingSetup)
 {
     Manager manager{true};

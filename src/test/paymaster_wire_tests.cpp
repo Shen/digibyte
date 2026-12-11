@@ -364,6 +364,8 @@ BOOST_AUTO_TEST_CASE(public_wire_interoperability_vectors)
                 ? entry["expected_genesis"].get_str() : genesis)};
             const auto model{entry["funding_model"].get_str() == "sponsored"
                 ? FundingModel::SPONSORED : FundingModel::USER_PAID};
+            const auto order{entry.exists("signing_order") && entry["signing_order"].get_str() == "provider_first"
+                ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST};
             std::string error;
             if (entry["message"].get_str() == "PMQUOTEREQ") {
                 PaymasterQuoteRequest request;
@@ -379,8 +381,8 @@ BOOST_AUTO_TEST_CASE(public_wire_interoperability_vectors)
                 BOOST_CHECK_EQUAL(HexStr(request.intent.recipient_script), entry["recipient_script"].get_str());
                 BOOST_CHECK_EQUAL(request.intent.recipient_amount.value, entry["recipient_cents"].getInt<int64_t>());
                 BOOST_CHECK_EQUAL(GetPaymentIntentHash(request.intent).GetHex(), entry["intent_hash"].get_str());
-                if (ValidateQuoteRequestEnvelope(request, expected_genesis, now, error)) {
-                    BOOST_CHECK_EQUAL(ValidatePaymentIntent(request.intent, expected_genesis, now, {client_key}, error),
+                if (ValidateQuoteRequestEnvelope(request, expected_genesis, now, order, error)) {
+                    BOOST_CHECK_EQUAL(ValidatePaymentIntent(request.intent, expected_genesis, now, {client_key}, order, error),
                                       expected_error.empty());
                 }
                 BOOST_CHECK_EQUAL(error, expected_error);
@@ -404,6 +406,134 @@ BOOST_AUTO_TEST_CASE(public_wire_interoperability_vectors)
             BOOST_CHECK_EQUAL(HexStr(output), hex);
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(provider_first_approval_and_reply_bind_exact_quote_and_roles)
+{
+    constexpr int64_t now{100000};
+    const uint256 genesis{uint256S("30")};
+    CKey client_key, provider_input_key, provider_identity_key;
+    client_key.MakeNewKey(true);
+    provider_input_key.MakeNewKey(true);
+    provider_identity_key.MakeNewKey(true);
+    const XOnlyPubKey identity{provider_identity_key.GetPubKey()};
+    const XOnlyPubKey client_output_key{BIP86OutputKey(client_key)};
+    const XOnlyPubKey provider_output_key{BIP86OutputKey(provider_input_key)};
+    PaymentIntent intent{Intent(genesis, now, SponsorshipScope::PUBLIC)};
+    intent.version = PaymentIntent::PROVIDER_FIRST_VERSION;
+    intent.provider_id = GetPaymasterId(identity);
+    CMutableTransaction user_parent, provider_parent;
+    user_parent.vin.emplace_back(COutPoint{uint256S("41"), 0});
+    user_parent.vout.emplace_back(0, GetScriptForDestination(WitnessV1Taproot{client_output_key}));
+    provider_parent.vin.emplace_back(COutPoint{uint256S("42"), 0});
+    provider_parent.vout.emplace_back(10000, GetScriptForDestination(WitnessV1Taproot{provider_output_key}));
+    const auto user_tx{MakeTransactionRef(std::move(user_parent))};
+    const auto provider_tx{MakeTransactionRef(std::move(provider_parent))};
+    const COutPoint user_outpoint{user_tx->GetHash(), 0};
+    const COutPoint provider_outpoint{provider_tx->GetHash(), 0};
+    intent.user_dd_inputs = {user_outpoint};
+    intent.user_input_proofs = {{user_outpoint, {}}};
+    SignBIP86ControlProof(client_key, GetUserInputControlHash(intent, user_outpoint),
+                          intent.user_input_proofs.front().signature);
+
+    PaymasterQuote quote;
+    quote.genesis_hash = genesis;
+    quote.provider_id = intent.provider_id;
+    quote.quote_id = uint256S("43");
+    quote.intent_hash = GetPaymentIntentHash(intent);
+    quote.offer_id = intent.offer_id;
+    quote.policy_hash = intent.policy_hash;
+    quote.funding_model = intent.funding_model;
+    quote.network_fee = DGBSatoshis{1000};
+    quote.created_at = now;
+    quote.expires_at = now + 20;
+    quote.retry_until = now + 40;
+    quote.unsigned_transaction.vin.emplace_back(user_outpoint);
+    quote.unsigned_transaction.vin.emplace_back(provider_outpoint);
+    quote.unsigned_transaction.vout.emplace_back(0, intent.recipient_script);
+    quote.unsigned_transaction.vout.emplace_back(9000, provider_tx->vout.front().scriptPubKey);
+    quote.unsigned_txid = CTransaction{quote.unsigned_transaction}.GetHash();
+    CollaborativePSBTTemplate trusted;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(CreateCollaborativePSBTTemplate(quote.unsigned_transaction,
+        {{user_outpoint, user_tx, InputRole::USER_DD},
+         {provider_outpoint, provider_tx, InputRole::PROVIDER_DGB}}, trusted, error), error);
+    quote.template_commitment = GetCollaborativeTemplateCommitment(intent, quote, trusted);
+
+    ProviderFirstSignatureRequest request;
+    request.genesis_hash = genesis;
+    request.provider_id = intent.provider_id;
+    request.request_id = intent.request_id;
+    request.session_id = intent.session_id;
+    request.quote_id = quote.quote_id;
+    request.quote_hash = GetPaymasterQuoteSignatureHash(quote);
+    request.commit_key = GetPaymasterCommitKey(quote.provider_id, intent.client_nonce,
+        quote.intent_hash, quote.quote_id, quote.template_commitment);
+    request.client_manifest_id = uint256S("44");
+    request.input_approvals = {{user_outpoint, {}}};
+    SignBIP86ControlProof(client_key, GetProviderFirstInputApprovalHash(request, user_outpoint),
+                          request.input_approvals.front().signature);
+    BOOST_REQUIRE_MESSAGE(ValidateProviderFirstSignatureRequest(request, intent, quote, {client_output_key}, now, error), error);
+    BOOST_CHECK(!ValidateProviderFirstSignatureRequest(request, intent, quote, {client_output_key}, quote.expires_at, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_FIRST_APPROVAL_EXPIRED");
+
+    auto legacy_order{request};
+    legacy_order.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    BOOST_CHECK(!ValidateProviderFirstSignatureRequest(legacy_order, intent, quote, {client_output_key}, now, error));
+    auto changed_quote{quote};
+    ++changed_quote.network_fee.value;
+    BOOST_CHECK(!ValidateProviderFirstSignatureRequest(request, intent, changed_quote, {client_output_key}, now, error));
+    auto changed_approval{request};
+    changed_approval.client_manifest_id = uint256S("45");
+    BOOST_CHECK(!ValidateProviderFirstSignatureRequest(changed_approval, intent, quote, {client_output_key}, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_FIRST_INVALID_INPUT_APPROVAL");
+    changed_approval = request;
+    changed_approval.input_approvals = intent.user_input_proofs;
+    BOOST_CHECK(!ValidateProviderFirstSignatureRequest(changed_approval, intent, quote, {client_output_key}, now, error));
+
+    const auto txdata{PrecomputePSBTData(trusted.psbt)};
+    const auto sign_input = [&](PartiallySignedTransaction& psbt, size_t index, const CKey& key) {
+        ScriptExecutionData execution;
+        execution.m_annex_init = true;
+        execution.m_annex_present = false;
+        uint256 sighash;
+        BOOST_REQUIRE(SignatureHashSchnorr(sighash, execution, CTransaction{*psbt.tx}, index,
+            SIGHASH_DEFAULT, SigVersion::TAPROOT, txdata, MissingDataBehavior::FAIL));
+        psbt.inputs[index].final_script_witness.stack.emplace_back();
+        SignBIP86ControlProof(key, sighash, psbt.inputs[index].final_script_witness.stack.back());
+    };
+    auto provider_signed{trusted.psbt};
+    sign_input(provider_signed, 1, provider_input_key);
+    ProviderFirstSignatureResponse response;
+    response.genesis_hash = request.genesis_hash;
+    response.provider_id = request.provider_id;
+    response.request_id = request.request_id;
+    response.session_id = request.session_id;
+    response.authorization_id = GetProviderFirstAuthorizationId(request);
+    response.signed_at = now + 1;
+    const auto sign_response = [&](const PartiallySignedTransaction& psbt) {
+        CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+        stream << psbt;
+        const auto bytes{MakeUCharSpan(stream)};
+        response.provider_psbt.assign(bytes.begin(), bytes.end());
+        BOOST_REQUIRE(provider_identity_key.SignSchnorr(GetProviderFirstResponseSignatureHash(response),
+            response.identity_signature, nullptr, uint256{}));
+    };
+    sign_response(provider_signed);
+    BOOST_REQUIRE_MESSAGE(ValidateProviderFirstSignatureResponse(response, request, intent, quote,
+        identity, trusted, now + 1, error), error);
+    BOOST_CHECK(ValidateProviderFirstSignatureResponse(response, request, intent, quote,
+        identity, trusted, quote.expires_at + 1, error));
+    changed_approval = request;
+    changed_approval.input_approvals.front().signature.front() ^= 1;
+    BOOST_CHECK(!ValidateProviderFirstSignatureResponse(response, changed_approval, intent, quote,
+        identity, trusted, now + 1, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH");
+    sign_input(provider_signed, 0, client_key);
+    sign_response(provider_signed);
+    BOOST_CHECK(!ValidateProviderFirstSignatureResponse(response, request, intent, quote,
+        identity, trusted, now + 1, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PSBT_UNEXPECTED_SIGNATURE");
 }
 
 BOOST_AUTO_TEST_CASE(direct_arrival_observation_survives_peer_disconnection)
@@ -1589,6 +1719,10 @@ BOOST_AUTO_TEST_CASE(manager_semantic_replay_is_idempotent_for_every_direct_mess
                 message.unsigned_psbt.push_back(0x02);
             } else if constexpr (std::is_same_v<Message, AlternativeRecoverySubmit>) {
                 message.user_psbt.push_back(0x02);
+            } else if constexpr (std::is_same_v<Message, ProviderFirstSignatureRequest>) {
+                message.client_manifest_id = uint256S("56ff");
+            } else if constexpr (std::is_same_v<Message, ProviderFirstSignatureResponse>) {
+                message.provider_psbt.push_back(0x02);
             } else {
                 ++message.result.updated_at;
             }

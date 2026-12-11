@@ -27,11 +27,30 @@ static constexpr size_t MAX_DIRECT_PSBT_BYTES{900 * 1024};
 static constexpr size_t MAX_CAPACITY_DGB_INPUTS{64};
 static constexpr int64_t MAX_DIRECT_MESSAGE_TTL_SECONDS{60};
 
+constexpr bool DirectVersionMatchesSigningOrder(uint16_t version, CollaborativeSigningOrder order)
+{
+    switch (order) {
+    case CollaborativeSigningOrder::USER_FIRST: return IsSupportedDirectProtocolVersion(version);
+    case CollaborativeSigningOrder::PROVIDER_FIRST: return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
+    }
+    return false;
+}
+
+/** Callers using a persisted request check the corresponding intent and
+ * signed response against this mode before they reuse that request. */
+constexpr CollaborativeSigningOrder SigningOrderForDirectVersion(uint16_t version)
+{
+    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION
+        ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
+}
+
 /** No payment identifiers, recipient, amount or inputs are disclosed during
  * channel authentication. The session id comes from the local BIP324 cipher,
  * never from a peer's asserted view of the transport. */
 struct ChannelChallenge {
-    uint16_t version{1};
+    static constexpr uint16_t USER_FIRST_VERSION{1};
+    static constexpr uint16_t PROVIDER_FIRST_VERSION{2};
+    uint16_t version{USER_FIRST_VERSION};
     uint256 genesis_hash;
     PaymasterId provider_id;
     uint256 transport_session_id;
@@ -233,17 +252,123 @@ struct PaymasterResultMessage {
     }
 };
 
+enum class ProviderFirstAction : uint8_t { APPROVE, CANCEL };
+
+/** Approval or cancellation for one provider-first quote. Proofs use BIP86 output keys
+ * and a protocol digest. They contain no transaction witness. */
+struct ProviderFirstSignatureRequest {
+    uint16_t version{PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION};
+    uint256 genesis_hash;
+    PaymasterId provider_id;
+    std::string request_id;
+    uint256 session_id;
+    uint256 quote_id;
+    uint256 commit_key;
+    uint256 quote_hash;
+    uint256 client_manifest_id;
+    ProviderFirstAction action{ProviderFirstAction::APPROVE};
+    std::vector<UserInputControlProof> input_approvals;
+
+    SERIALIZE_METHODS(ProviderFirstSignatureRequest, obj)
+    {
+        READWRITE(obj.version, obj.genesis_hash, obj.provider_id,
+                  LIMITED_STRING(obj.request_id, MAX_REQUEST_ID_LENGTH),
+                  obj.session_id, obj.quote_id, obj.commit_key,
+                  obj.quote_hash, obj.client_manifest_id,
+                  Using<EnumByteFormatter<static_cast<uint8_t>(ProviderFirstAction::CANCEL)>>(obj.action),
+                  Using<BoundedVectorFormatter<MAX_PAYMENT_INTENT_INPUTS>>(obj.input_approvals));
+    }
+};
+
+/** Provider-only witness artifact. The sender must durably record these exact
+ * bytes and retain authority over its inputs before the response can leave
+ * the wallet. */
+struct ProviderFirstSignatureResponse {
+    uint16_t version{PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION};
+    uint256 genesis_hash;
+    PaymasterId provider_id;
+    std::string request_id;
+    uint256 session_id;
+    uint256 authorization_id;
+    int64_t signed_at{0};
+    std::vector<unsigned char> provider_psbt;
+    std::array<unsigned char, 64> identity_signature{};
+
+    SERIALIZE_METHODS(ProviderFirstSignatureResponse, obj)
+    {
+        READWRITE(obj.version, obj.genesis_hash, obj.provider_id,
+                  LIMITED_STRING(obj.request_id, MAX_REQUEST_ID_LENGTH),
+                  obj.session_id, obj.authorization_id, obj.signed_at,
+                  Using<BoundedVectorFormatter<MAX_DIRECT_PSBT_BYTES>>(obj.provider_psbt),
+                  obj.identity_signature);
+    }
+};
+
+uint256 GetProviderFirstInputApprovalHash(const ProviderFirstSignatureRequest& request,
+                                         const COutPoint& outpoint);
+uint256 GetProviderFirstAuthorizationId(const ProviderFirstSignatureRequest& request);
+uint256 GetProviderFirstResponseSignatureHash(const ProviderFirstSignatureResponse& response);
+
+bool ValidateProviderFirstSignatureRequestEnvelope(const ProviderFirstSignatureRequest& request,
+                                                   const uint256& expected_genesis);
+bool ValidateProviderFirstSignatureResponseEnvelope(const ProviderFirstSignatureResponse& response,
+                                                    const uint256& expected_genesis,
+                                                    int64_t now);
+
+/** Validate fresh approval against an already authenticated quote and the
+ * trusted prevout keys in intent order. Use the store's exact replay path
+ * for a response that has already been authorized and durably recorded. */
+bool ValidateProviderFirstSignatureRequest(const ProviderFirstSignatureRequest& request,
+                                           const PaymentIntent& intent,
+                                           const PaymasterQuote& quote,
+                                           const std::vector<XOnlyPubKey>& user_output_keys,
+                                           int64_t now, std::string& error);
+
+/** Validate identity, request binding and the provider-only PSBT stage.
+ * The caller supplies the previously validated quote, request and template. */
+bool ValidateProviderFirstSignatureResponse(const ProviderFirstSignatureResponse& response,
+                                            const ProviderFirstSignatureRequest& request,
+                                            const PaymentIntent& intent,
+                                            const PaymasterQuote& quote,
+                                            const XOnlyPubKey& provider_identity_key,
+                                            const CollaborativePSBTTemplate& trusted_template,
+                                            int64_t now, std::string& error);
+
+/** Recheck a retained response against its authenticated quote. Settlement
+ * uses the signed transaction template even when the approval is unavailable. */
+bool ValidateProviderFirstSignatureArtifact(const ProviderFirstSignatureResponse& response,
+                                            const PaymentIntent& intent,
+                                            const PaymasterQuote& quote,
+                                            const XOnlyPubKey& provider_identity_key,
+                                            const CollaborativePSBTTemplate& trusted_template,
+                                            int64_t now, std::string& error);
+
 bool ValidateCapacityRequestEnvelope(const PaymasterCapacityRequest& request,
                                      const uint256& expected_genesis,
                                      int64_t now,
+                                     std::string& error);
+bool ValidateCapacityRequestEnvelope(const PaymasterCapacityRequest& request,
+                                     const uint256& expected_genesis,
+                                     int64_t now,
+                                     CollaborativeSigningOrder order,
                                      std::string& error);
 bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
                                    const uint256& expected_genesis,
                                    int64_t now,
                                    std::string& error);
 bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
+                                   const uint256& expected_genesis,
+                                   int64_t now,
+                                   CollaborativeSigningOrder order,
+                                   std::string& error);
+bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
                                    const PaymasterCapacityRequest& request,
                                    int64_t now,
+                                   std::string& error);
+bool ValidateCapacityProofEnvelope(const PaymasterCapacityProof& proof,
+                                   const PaymasterCapacityRequest& request,
+                                   int64_t now,
+                                   CollaborativeSigningOrder order,
                                    std::string& error);
 /** Perform complete client-side capacity validation after the cheap network
  * envelope check. This verifies request/chain/nonce/TTL binding, the provider
@@ -260,6 +385,11 @@ bool ValidateQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
                                   const uint256& expected_genesis,
                                   int64_t now,
                                   std::string& error);
+bool ValidateQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
+                                  const uint256& expected_genesis,
+                                  int64_t now,
+                                  CollaborativeSigningOrder order,
+                                  std::string& error);
 /** Validate the canonical secret-free form retained in a wallet. Restricted
  * descriptor and capability fields must have been removed; their binding is
  * retained by intent.sponsorship_authorization_hash. */
@@ -267,9 +397,19 @@ bool ValidateRedactedQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
                                           const uint256& expected_genesis,
                                           int64_t now,
                                           std::string& error);
+bool ValidateRedactedQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
+                                          const uint256& expected_genesis,
+                                          int64_t now,
+                                          CollaborativeSigningOrder order,
+                                          std::string& error);
 bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
                                    const uint256& expected_genesis,
                                    int64_t now,
+                                   std::string& error);
+bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
+                                   const uint256& expected_genesis,
+                                   int64_t now,
+                                   CollaborativeSigningOrder order,
                                    std::string& error);
 bool ValidateSubmitEnvelope(const PaymasterSubmit& submit,
                             const uint256& expected_genesis,

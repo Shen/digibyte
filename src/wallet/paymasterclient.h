@@ -19,6 +19,7 @@ struct ClientPaymentOptions {
     DigiDollar::Paymaster::FeeMode mode{DigiDollar::Paymaster::FeeMode::PAYMASTER};
     DigiDollar::Paymaster::PrivacyProfile privacy{DigiDollar::Paymaster::PrivacyProfile::STANDARD};
     DigiDollar::Paymaster::SelectionMode selection{DigiDollar::Paymaster::SelectionMode::LOWEST_TOTAL_COST};
+    DigiDollar::Paymaster::CollaborativeSigningOrder signing_order{DigiDollar::Paymaster::CollaborativeSigningOrder::USER_FIRST};
     int maximum_attempts{3};
     std::optional<std::vector<unsigned char>> identity_key;
     std::optional<std::vector<unsigned char>> descriptor;

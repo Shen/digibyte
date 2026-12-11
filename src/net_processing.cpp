@@ -4514,45 +4514,71 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
         const uint256 message_id{Hash(msg_type, vRecv)};
         const size_t serialized_size{vRecv.size()};
+        const bool provider_first_channel{peer->m_paymaster_challenge &&
+            peer->m_paymaster_challenge->version == DigiDollar::Paymaster::ChannelChallenge::PROVIDER_FIRST_VERSION};
+        const auto signing_order{provider_first_channel
+            ? DigiDollar::Paymaster::CollaborativeSigningOrder::PROVIDER_FIRST
+            : DigiDollar::Paymaster::CollaborativeSigningOrder::USER_FIRST};
+        const auto matches_channel_provider = [&](const uint256& provider_id) {
+            return !provider_first_channel || provider_id == peer->m_paymaster_challenge->provider_id;
+        };
         std::string error;
         bool valid{false};
         std::optional<DigiDollar::Paymaster::DirectPayload> direct_payload;
         if (msg_type == NetMsgType::PMCAPREQ) {
             DigiDollar::Paymaster::PaymasterCapacityRequest request;
             vRecv >> request;
-            valid = vRecv.empty() && DigiDollar::Paymaster::ValidateCapacityRequestEnvelope(
-                                         request, genesis_hash, now, error);
+            valid = vRecv.empty() && matches_channel_provider(request.provider_id) &&
+                DigiDollar::Paymaster::ValidateCapacityRequestEnvelope(
+                                         request, genesis_hash, now, signing_order, error);
             if (valid) direct_payload.emplace(std::move(request));
         } else if (msg_type == NetMsgType::PMCAPRESP) {
             DigiDollar::Paymaster::PaymasterCapacityProof proof;
             vRecv >> proof;
-            valid = vRecv.empty() && DigiDollar::Paymaster::ValidateCapacityProofEnvelope(
-                                         proof, genesis_hash, now, error);
+            valid = vRecv.empty() && matches_channel_provider(proof.provider_id) &&
+                DigiDollar::Paymaster::ValidateCapacityProofEnvelope(
+                                         proof, genesis_hash, now, signing_order, error);
             if (valid) direct_payload.emplace(std::move(proof));
         } else if (msg_type == NetMsgType::PMQUOTEREQ) {
             DigiDollar::Paymaster::PaymasterQuoteRequest request;
             vRecv >> request;
-            valid = vRecv.empty() && DigiDollar::Paymaster::ValidateQuoteRequestEnvelope(
-                                         request, genesis_hash, now, error);
+            valid = vRecv.empty() && matches_channel_provider(request.intent.provider_id) &&
+                DigiDollar::Paymaster::ValidateQuoteRequestEnvelope(
+                                         request, genesis_hash, now, signing_order, error);
             if (valid) direct_payload.emplace(std::move(request));
         } else if (msg_type == NetMsgType::PMQUOTERESP) {
             DigiDollar::Paymaster::PaymasterQuoteResponse response;
             vRecv >> response;
-            valid = vRecv.empty() && DigiDollar::Paymaster::ValidateQuoteResponseEnvelope(
-                                         response, genesis_hash, now, error);
+            valid = vRecv.empty() && matches_channel_provider(response.quote.provider_id) &&
+                DigiDollar::Paymaster::ValidateQuoteResponseEnvelope(
+                                         response, genesis_hash, now, signing_order, error);
             if (valid) direct_payload.emplace(std::move(response));
         } else if (msg_type == NetMsgType::PMSUBMIT) {
-            DigiDollar::Paymaster::PaymasterSubmit submit;
-            vRecv >> submit;
-            valid = vRecv.empty() && DigiDollar::Paymaster::ValidateSubmitEnvelope(
-                                         submit, genesis_hash, error);
-            if (valid) direct_payload.emplace(std::move(submit));
+            if (provider_first_channel) {
+                DigiDollar::Paymaster::ProviderFirstSignatureRequest request;
+                vRecv >> request;
+                valid = vRecv.empty() && matches_channel_provider(request.provider_id) &&
+                    DigiDollar::Paymaster::ValidateProviderFirstSignatureRequestEnvelope(request, genesis_hash);
+                if (valid) direct_payload.emplace(std::move(request));
+            } else {
+                DigiDollar::Paymaster::PaymasterSubmit submit;
+                vRecv >> submit;
+                valid = vRecv.empty() && DigiDollar::Paymaster::ValidateSubmitEnvelope(submit, genesis_hash, error);
+                if (valid) direct_payload.emplace(std::move(submit));
+            }
         } else if (msg_type == NetMsgType::PMRESULT) {
-            DigiDollar::Paymaster::PaymasterResultMessage result;
-            vRecv >> result;
-            valid = vRecv.empty() && DigiDollar::Paymaster::ValidateResultMessageEnvelope(
-                                         result, genesis_hash, now, error);
-            if (valid) direct_payload.emplace(std::move(result));
+            if (provider_first_channel) {
+                DigiDollar::Paymaster::ProviderFirstSignatureResponse response;
+                vRecv >> response;
+                valid = vRecv.empty() && matches_channel_provider(response.provider_id) &&
+                    DigiDollar::Paymaster::ValidateProviderFirstSignatureResponseEnvelope(response, genesis_hash, now);
+                if (valid) direct_payload.emplace(std::move(response));
+            } else {
+                DigiDollar::Paymaster::PaymasterResultMessage result;
+                vRecv >> result;
+                valid = vRecv.empty() && DigiDollar::Paymaster::ValidateResultMessageEnvelope(result, genesis_hash, now, error);
+                if (valid) direct_payload.emplace(std::move(result));
+            }
         } else if (msg_type == NetMsgType::PMRECOVERYREQ) {
             DigiDollar::Paymaster::AlternativeRecoveryRequest recovery;
             vRecv >> recovery;
@@ -4583,6 +4609,13 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             if (valid) direct_payload.emplace(std::move(recovery));
         }
         if (!valid || !direct_payload) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        const bool provider_first_message{std::visit([](const auto& payload) {
+            return payload.version == DigiDollar::Paymaster::PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
+        }, *direct_payload)};
+        if (provider_first_message != provider_first_channel) {
             pfrom.fDisconnect = true;
             return;
         }
@@ -7581,6 +7614,13 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                     return true;
                 }
                 DigiDollar::Paymaster::ChannelChallenge challenge;
+                if (lease->key.purpose == DigiDollar::Paymaster::DirectPurpose::PROVIDER_FIRST_PAYMENT) {
+                    if (!m_opts.paymaster->GetDirectory().SupportsProviderFirst(lease->key.provider_id, GetTime())) {
+                        pto->fDisconnect = true;
+                        return true;
+                    }
+                    challenge.version = DigiDollar::Paymaster::ChannelChallenge::PROVIDER_FIRST_VERSION;
+                }
                 challenge.genesis_hash = m_chainparams.GenesisBlock().GetHash();
                 challenge.provider_id = lease->key.provider_id;
                 challenge.transport_session_id = *transport.session_id;
@@ -7595,8 +7635,15 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         }
         auto outbound = m_opts.paymaster->TakeOutboundDirectMessages(
             pto->GetId(), /*maximum=*/2, GetTime());
+        const bool provider_first_channel{peer->m_paymaster_challenge &&
+            peer->m_paymaster_challenge->version == DigiDollar::Paymaster::ChannelChallenge::PROVIDER_FIRST_VERSION};
         for (auto& message : outbound) {
             std::visit([&](const auto& payload) {
+                if ((payload.version == DigiDollar::Paymaster::PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION) !=
+                    provider_first_channel) {
+                    pto->fDisconnect = true;
+                    return;
+                }
                 using Payload = std::decay_t<decltype(payload)>;
                 if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterCapacityRequest>) {
                     m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMCAPREQ, payload));
@@ -7606,9 +7653,11 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                     m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMQUOTEREQ, payload));
                 } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterQuoteResponse>) {
                     m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMQUOTERESP, payload));
-                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterSubmit>) {
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterSubmit> ||
+                                     std::is_same_v<Payload, DigiDollar::Paymaster::ProviderFirstSignatureRequest>) {
                     m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMSUBMIT, payload));
-                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterResultMessage>) {
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterResultMessage> ||
+                                     std::is_same_v<Payload, DigiDollar::Paymaster::ProviderFirstSignatureResponse>) {
                     m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRESULT, payload));
                 } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::AlternativeRecoveryRequest>) {
                     m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRECOVERYREQ, payload));
@@ -7620,6 +7669,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                     m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRECOVERYRESULT, payload));
                 }
             }, message.payload);
+            if (pto->fDisconnect) return true;
         }
         MaybeSendPing(*pto, *peer, GetTime<std::chrono::microseconds>());
         return true;

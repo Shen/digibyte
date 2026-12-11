@@ -180,12 +180,37 @@ bool SignCollaborativePSBTForParty(
     int64_t valid_until,
     std::string& error)
 {
+    return SignCollaborativePSBTForParty(wallet, psbt, trusted_template, party,
+        DigiDollar::Paymaster::CollaborativeSigningOrder::USER_FIRST, valid_until, error);
+}
+
+bool SignCollaborativePSBTForParty(
+    CWallet& wallet,
+    PartiallySignedTransaction& psbt,
+    const DigiDollar::Paymaster::CollaborativePSBTTemplate& trusted_template,
+    DigiDollar::Paymaster::SigningParty party,
+    DigiDollar::Paymaster::CollaborativeSigningOrder order,
+    int64_t valid_until,
+    std::string& error)
+{
     using namespace DigiDollar::Paymaster;
+    if (order != CollaborativeSigningOrder::USER_FIRST &&
+        order != CollaborativeSigningOrder::PROVIDER_FIRST) {
+        error = "PAYMASTER_INVALID_SIGNING_ORDER";
+        return false;
+    }
+    if (party != SigningParty::USER && party != SigningParty::PROVIDER) {
+        error = "PAYMASTER_INVALID_SIGNING_PARTY";
+        return false;
+    }
     LOCK(wallet.cs_wallet);
     if (party == SigningParty::PROVIDER &&
         !CheckPaymasterProviderRestoreGuard(wallet, error)) return false;
-    const CollaborativeSignatureStage before = party == SigningParty::USER ? CollaborativeSignatureStage::UNSIGNED : CollaborativeSignatureStage::USER_SIGNED;
-    const CollaborativeSignatureStage after = party == SigningParty::USER ? CollaborativeSignatureStage::USER_SIGNED : CollaborativeSignatureStage::FULLY_SIGNED;
+    const bool user_first{order == CollaborativeSigningOrder::USER_FIRST};
+    const bool first_to_sign{(party == SigningParty::USER) == user_first};
+    const auto first_signature_stage{user_first ? CollaborativeSignatureStage::USER_SIGNED : CollaborativeSignatureStage::PROVIDER_SIGNED};
+    const auto before{first_to_sign ? CollaborativeSignatureStage::UNSIGNED : first_signature_stage};
+    const auto after{first_to_sign ? first_signature_stage : CollaborativeSignatureStage::FULLY_SIGNED};
     if (!ValidateCollaborativePSBT(psbt, trusted_template, before, error)) return false;
     if (wallet.IsLocked()) {
         error = "PAYMASTER_WALLET_LOCKED";
@@ -246,9 +271,25 @@ bool SignPaymentIntentInputs(
     std::vector<XOnlyPubKey>& output_keys,
     std::string& error)
 {
+    return SignPaymentIntentInputs(wallet, intent, now,
+        DigiDollar::Paymaster::CollaborativeSigningOrder::USER_FIRST, output_keys, error);
+}
+
+bool SignPaymentIntentInputs(
+    CWallet& wallet,
+    DigiDollar::Paymaster::PaymentIntent& intent,
+    int64_t now,
+    DigiDollar::Paymaster::CollaborativeSigningOrder order,
+    std::vector<XOnlyPubKey>& output_keys,
+    std::string& error)
+{
     using namespace DigiDollar::Paymaster;
     error.clear();
     output_keys.clear();
+    if (!PaymentIntentMatchesSigningOrder(intent, order)) {
+        error = "PAYMASTER_INVALID_SIGNING_ORDER";
+        return false;
+    }
     if (wallet.IsLocked()) {
         error = "PAYMASTER_WALLET_LOCKED";
         return false;
@@ -284,7 +325,7 @@ bool SignPaymentIntentInputs(
     PaymentIntent signed_intent{intent};
     signed_intent.user_input_proofs = proofs;
     if (!ValidatePaymentIntent(signed_intent, signed_intent.genesis_hash, now,
-                               resolved_output_keys, error)) {
+                               resolved_output_keys, order, error)) {
         return false;
     }
     intent.user_input_proofs = std::move(proofs);

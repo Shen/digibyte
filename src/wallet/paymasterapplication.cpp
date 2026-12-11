@@ -2964,7 +2964,7 @@ bool ObservePaymasterPoolSuccessorReconfirmation(CWallet& wallet, const CTransac
 namespace wallet {
 bool PreparePaymasterConflictPool(CWallet& wallet, WalletBatch& batch,
     const CTransaction& original, const std::vector<COutPoint>& sources, const uint256& owner,
-    int64_t now, bool pending_native, std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& pool, std::string& error)
+    int64_t now, bool allow_uncommitted, std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& pool, std::string& error)
 {
     using namespace DigiDollar::Paymaster;
     AssertLockHeld(wallet.cs_wallet);
@@ -2981,7 +2981,7 @@ bool PreparePaymasterConflictPool(CWallet& wallet, WalletBatch& batch,
         if (ReadProviderPoolDisposition(batch, original_pool, source, entry) != DatabaseReadStatus::FOUND ||
             !settled.emplace(source, entry).second ||
             (!entry.reservation_id.IsNull() && entry.reservation_id != owner) ||
-            (!pending_native && entry.state != PoolEntryState::COMMITTED && entry.state != PoolEntryState::SPENT &&
+            (!allow_uncommitted && entry.state != PoolEntryState::COMMITTED && entry.state != PoolEntryState::SPENT &&
              entry.state != PoolEntryState::INVALIDATED && entry.state != PoolEntryState::RELEASED)) return fail();
         if (entry.state == PoolEntryState::RELEASED) {
             // A proven-invalid ancestor may already have retired this unborn

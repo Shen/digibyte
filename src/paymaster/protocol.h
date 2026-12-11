@@ -64,6 +64,7 @@ struct UserInputControlProof {
 
 struct PaymentIntent {
     static constexpr uint16_t CURRENT_VERSION{2};
+    static constexpr uint16_t PROVIDER_FIRST_VERSION{3};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -106,6 +107,17 @@ struct PaymentIntent {
                   Using<EnumByteFormatter<static_cast<uint8_t>(SelectionMode::PRIVACY_WEIGHTED)>>(obj.selection_mode));
     }
 };
+
+constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, CollaborativeSigningOrder order)
+{
+    switch (order) {
+    case CollaborativeSigningOrder::USER_FIRST: return intent.version == PaymentIntent::CURRENT_VERSION;
+    case CollaborativeSigningOrder::PROVIDER_FIRST:
+        return intent.version == PaymentIntent::PROVIDER_FIRST_VERSION &&
+               intent.sponsorship_scope == SponsorshipScope::PUBLIC;
+    }
+    return false;
+}
 
 struct VerifiedDGBInput {
     COutPoint outpoint;
@@ -287,6 +299,12 @@ bool ValidatePaymentIntent(const PaymentIntent& intent,
                            const uint256& expected_genesis,
                            int64_t now,
                            const std::vector<XOnlyPubKey>& user_output_keys,
+                           std::string& error);
+bool ValidatePaymentIntent(const PaymentIntent& intent,
+                           const uint256& expected_genesis,
+                           int64_t now,
+                           const std::vector<XOnlyPubKey>& user_output_keys,
+                           CollaborativeSigningOrder order,
                            std::string& error);
 bool ValidatePaymasterQuote(const PaymasterQuote& quote,
                             const PaymentIntent& intent,

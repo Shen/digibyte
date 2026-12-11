@@ -1331,6 +1331,122 @@ ProviderProcessingResult ProcessProviderPaymentSubmit(
     }
     return result;
 }
+ProviderProcessingResult ProcessProviderFirstSignatureSubmit(
+    const ProviderSubmitProcessingContext& processing, const DirectMessage& direct,
+    const ProviderFirstSignatureRequest& approval)
+{
+    CWallet& wallet{*processing.wallet};
+    Manager& manager{*processing.context.paymaster};
+    ProviderInboundMessageGuard message_guard{manager, direct};
+    PaymasterStore store{wallet};
+    const uint256 genesis{Params().GenesisBlock().GetHash()};
+    std::string error;
+    std::vector<unsigned char> response_bytes;
+    const bool cancel{approval.action == ProviderFirstAction::CANCEL};
+    if (!store.CommitProviderFirstSignature(approval, nullptr, genesis, GetTime(), response_bytes, error)) {
+        if (error == "PAYMASTER_INVALID_PROVIDER_FIRST_APPROVAL" ||
+            error == "PAYMASTER_PROVIDER_FIRST_QUOTE_MISMATCH" ||
+            error == "PAYMASTER_PROVIDER_FIRST_APPROVAL_EXPIRED" ||
+            error == "PAYMASTER_PROVIDER_FIRST_APPROVAL_INPUT_COUNT" ||
+            error == "PAYMASTER_PROVIDER_FIRST_INVALID_INPUT_APPROVAL" ||
+            error == "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH" ||
+            (cancel && error == "PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST")) {
+            return RejectProviderMessage(manager, direct, error, "provider_first_signature");
+        }
+        if (error != "PAYMASTER_PROVIDER_FIRST_SIGNATURE_REQUIRED") {
+            throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        node::NodeContext* node = wallet.chain().context();
+        if (!node || !node->chainman ||
+            !ProviderTxIndexIsReady(wallet, processing.mode != ExecutionMode::AUTOMATIC)) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_REQUIRES_READY_TXINDEX");
+        }
+        PaymentSession session;
+        ProviderAttempt attempt;
+        CollaborativePSBTTemplate trusted;
+        PaymasterQuoteRequest request;
+        PaymasterQuoteResponse quote;
+        if (!store.GetSessionByRequestId(approval.request_id, session) || session.attempt_ids.size() != 1 ||
+            !store.GetAttempt(session.attempt_ids.front(), attempt) ||
+            !DecodePaymasterAuthorizationArtifacts(attempt, request, quote, trusted, error)) {
+            throw ApplicationError(ErrorKind::WALLET,
+                error.empty() ? "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT" : error);
+        }
+        LOCK(wallet.cs_wallet);
+        LOCK(cs_main);
+        if (!TemplateInputsAvailable(wallet, *trusted.psbt.tx)) {
+            return RejectProviderMessage(manager, direct, "PAYMASTER_TEMPLATE_INPUT_UNAVAILABLE", "provider_first_signature");
+        }
+        const int64_t signing_time{GetTime()};
+        // Run the durable gate again under the signing lock. A replay can
+        // arrive during the chain check and must win over any fresh signature.
+        if (!store.CommitProviderFirstSignature(approval, nullptr, genesis, signing_time, response_bytes, error)) {
+            if (error != "PAYMASTER_PROVIDER_FIRST_SIGNATURE_REQUIRED") throw ApplicationError(ErrorKind::WALLET, error);
+            WalletBatch batch{wallet.GetDatabase()};
+            ProviderIdentityRecord identity;
+            CKey identity_key;
+            PaymasterCapacityRequest capacity_request;
+            PaymasterCapacityProof capacity_proof;
+            uint256 capacity_request_hash;
+            if (!GetPaymasterIdentityKey(wallet, identity_key, identity, error) ||
+                !paymaster_store::internal::ReadProviderCapacityRequestForContinuation(batch, identity, genesis,
+                    attempt.provider_id, session.request_id, session.session_id, attempt.client_nonce, signing_time,
+                    capacity_request, capacity_proof, capacity_request_hash, error) ||
+                !ValidateCapacityProofAgainstChainstate(capacity_proof, capacity_request,
+                    identity.identity_key, *node->chainman, signing_time, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+            auto provider_inputs{attempt.provider_manifest.provider_carrier_inputs};
+            provider_inputs.insert(provider_inputs.end(), attempt.provider_manifest.provider_dgb_inputs.begin(),
+                                   attempt.provider_manifest.provider_dgb_inputs.end());
+            const int64_t deadline{std::min({quote.quote.expires_at, request.intent.expires_at, capacity_proof.expires_at})};
+            auto signed_psbt{trusted.psbt};
+            if (!CheckPaymasterMaintenanceInputsAvailable(wallet, provider_inputs, error) ||
+                !SignCollaborativePSBTForParty(wallet, signed_psbt, trusted, SigningParty::PROVIDER,
+                    CollaborativeSigningOrder::PROVIDER_FIRST, deadline - 1, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+            ProviderFirstSignatureResponse candidate;
+            candidate.genesis_hash = genesis;
+            candidate.provider_id = approval.provider_id;
+            candidate.request_id = approval.request_id;
+            candidate.session_id = approval.session_id;
+            candidate.authorization_id = GetProviderFirstAuthorizationId(approval);
+            candidate.signed_at = GetTime();
+            candidate.provider_psbt = SerializePSBT(signed_psbt);
+            if (!identity_key.SignSchnorr(GetProviderFirstResponseSignatureHash(candidate),
+                    candidate.identity_signature, nullptr, GetRandHash())) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_FIRST_RESPONSE_SIGNING");
+            }
+            if (!store.CommitProviderFirstSignature(approval, &candidate, genesis, GetTime(), response_bytes, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+        }
+    }
+
+    ProviderProcessingResult result;
+    result.disposition = ProviderProcessingDisposition::PROCESSED;
+    result.message_type = cancel ? "provider_first_cancel" : "provider_first_signature";
+    result.request_id = approval.request_id;
+    result.session_id = approval.session_id;
+    result.provider_id = approval.provider_id;
+    result.quote_id = approval.quote_id;
+    result.commit_key = approval.commit_key;
+    if (cancel) {
+        result.queued = false;
+        return result;
+    }
+    SpanReader stream{::PROTOCOL_VERSION, response_bytes};
+    ProviderFirstSignatureResponse response;
+    stream >> response;
+    result.queued = manager.QueueOutboundDirectMessage(direct.peer_id, Hash(response_bytes), response_bytes.size(),
+        DirectPayload{std::move(response)}, GetTime());
+    if (node::NodeContext* node = wallet.chain().context(); *result.queued && node && node->connman) {
+        node->connman->WakeMessageHandler();
+    }
+    return result;
+}
+
 } // namespace
 
 ProviderProcessingResult ProcessPaymasterSubmits(WalletContext& context, CWallet& target, ExecutionMode mode)
@@ -1386,6 +1502,9 @@ ProviderProcessingResult ProcessPaymasterSubmits(WalletContext& context, CWallet
         context, wallet, mode, service_txindex_mode, now, work_guard};
     if (std::holds_alternative<AlternativeRecoverySubmit>(messages.front().payload)) {
         return ProcessProviderRecoverySubmit(processing, messages.front());
+    }
+    if (const auto* approval = std::get_if<ProviderFirstSignatureRequest>(&messages.front().payload)) {
+        return ProcessProviderFirstSignatureSubmit(processing, messages.front(), *approval);
     }
     return ProcessProviderPaymentSubmit(processing, messages.front());
 }
@@ -1540,6 +1659,7 @@ ProviderReplayLookup LoadProviderRequestReplay(
 
         PaymasterQuoteRequest persisted_request;
         PaymasterQuoteResponse response;
+        const auto order{persisted_attempt.SigningOrder()};
         try {
             CDataStream request_stream{persisted_attempt.quote_request, SER_NETWORK,
                                        ::PROTOCOL_VERSION};
@@ -1548,8 +1668,8 @@ ProviderReplayLookup LoadProviderRequestReplay(
             stream >> response;
             if (!request_stream.empty() ||
                 SerializeRedactedQuoteRequest(persisted_request) != persisted_attempt.quote_request ||
-                !IsSupportedDirectProtocolVersion(persisted_request.version) ||
-                !IsSupportedDirectProtocolVersion(response.version) ||
+                !DirectVersionMatchesSigningOrder(persisted_request.version, order) ||
+                !DirectVersionMatchesSigningOrder(response.version, order) ||
                 !stream.empty() || SerializeQuoteResponse(response) !=
                                        persisted_attempt.signed_quote) {
                 throw std::ios_base::failure("non-canonical persisted quote");
@@ -1565,7 +1685,7 @@ ProviderReplayLookup LoadProviderRequestReplay(
             response.quote.template_commitment !=
                 persisted_attempt.template_commitment ||
             !ValidateQuoteResponseEnvelope(response, Params().GenesisBlock().GetHash(),
-                response.quote.created_at, error) ||
+                response.quote.created_at, order, error) ||
             !persisted_attempt.provider_identity_key.IsFullyValid() ||
             GetPaymasterId(persisted_attempt.provider_identity_key) !=
                 persisted_attempt.provider_id ||
@@ -1665,7 +1785,7 @@ ProviderProcessingResult ProcessProviderCapacityRequest(
     if (!capacity_request || !ValidateCapacityRequestEnvelope(
                                  *capacity_request,
                                  Params().GenesisBlock().GetHash(),
-                                 now, error)) {
+                                 now, SigningOrderForDirectVersion(capacity_request->version), error)) {
         if (!AcknowledgeRejectedDirectMessage(
                 *context.paymaster, direct, error)) {
             throw ApplicationError(ErrorKind::WALLET, error);
@@ -2221,9 +2341,10 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
                            "PAYMASTER_REQUEST_QUEUE_CORRUPT");
     }
 
+    const auto order{SigningOrderForDirectVersion(quote_request->version)};
     if (!CheckNewSponsorshipScope(quote_request->intent.sponsorship_scope, error) ||
         !ValidateQuoteRequestEnvelope(*quote_request, Params().GenesisBlock().GetHash(),
-                                      now, error)) {
+                                      now, order, error)) {
         if (!AcknowledgeRejectedDirectMessage(
                 *context.paymaster, direct, error)) {
             throw ApplicationError(ErrorKind::WALLET, error);
@@ -2472,6 +2593,7 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     response.session_id = quote_request->intent.session_id;
     response.quote = built.quote;
     ProviderAttempt attempt;
+    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) attempt.version = ProviderAttempt::PROVIDER_FIRST_VERSION;
     do {
         attempt.attempt_id = GetRandHash();
     } while (attempt.attempt_id.IsNull());

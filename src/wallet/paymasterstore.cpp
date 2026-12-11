@@ -282,7 +282,7 @@ bool ValidateProviderUnsignedAttempt(WalletBatch& batch, const PaymentSession& s
     const ProviderAttempt& attempt, std::string& error)
 {
     ProviderIdentityRecord identity;
-    if (!session.provider_side || attempt.version != ProviderAttempt::CURRENT_VERSION ||
+    if (!session.provider_side || !ProviderAttempt::SupportsVersion(attempt.version) ||
         attempt.session_id != session.session_id ||
         std::find(session.attempt_ids.begin(), session.attempt_ids.end(), attempt.attempt_id) == session.attempt_ids.end() ||
         !session.final_txid.IsNull() || !session.recovery_txid.IsNull() ||

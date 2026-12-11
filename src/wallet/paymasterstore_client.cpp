@@ -562,8 +562,8 @@ bool PaymasterStore::PreparePaymentIntent(const std::string& request_id,
 {
     error.clear();
     PaymentIntent intent;
-    if (!DecodeUnsignedIntent(attempt.unsigned_intent, intent, now, error)) return false;
-    if (attempt.version != ProviderAttempt::CURRENT_VERSION || attempt.attempt_id.IsNull() ||
+    if (!DecodeUnsignedIntent(attempt.unsigned_intent, intent, now, attempt.SigningOrder(), error)) return false;
+    if (!ProviderAttempt::SupportsVersion(attempt.version) || attempt.attempt_id.IsNull() ||
         attempt.provider_id != intent.provider_id || attempt.state != AttemptState::CANDIDATE ||
         attempt.created_at <= 0 || attempt.created_at > now ||
         attempt.updated_at != attempt.created_at || attempt.client_nonce != intent.client_nonce ||
@@ -594,7 +594,8 @@ bool PaymasterStore::PreparePaymentIntent(const std::string& request_id,
         error = "PAYMASTER_SESSION_NOT_FOUND";
         return false;
     }
-    if (intent.request_id != request_id || intent.session_id != session.session_id ||
+    if (session.provider_side ||
+        intent.request_id != request_id || intent.session_id != session.session_id ||
         intent.canonical_request_hash != session.canonical_request_hash ||
         intent.requested_fee_mode != session.fee_mode_requested ||
         intent.privacy_profile != attempt.privacy_profile ||
@@ -603,10 +604,20 @@ bool PaymasterStore::PreparePaymentIntent(const std::string& request_id,
         return false;
     }
     attempt.session_id = session.session_id;
+    ClientPaymentOrder order;
+    const auto status{batch.ReadPaymasterClientOrderWithStatus(request_id, order)};
+    if ((status == DatabaseReadStatus::FOUND &&
+         (order.SigningOrder() != attempt.SigningOrder() ||
+          !ValidateClientPaymentOrder(order, session, &intent, Params().GenesisBlock().GetHash(), error))) ||
+        (status != DatabaseReadStatus::FOUND &&
+         (status != DatabaseReadStatus::NOT_FOUND || attempt.version == ProviderAttempt::PROVIDER_FIRST_VERSION))) {
+        if (error.empty()) error = "PAYMASTER_PERSISTED_CLIENT_ORDER_CONFLICT";
+        return false;
+    }
 
     ProviderAttempt existing_attempt;
     if (batch.ReadPaymasterAttempt(attempt.attempt_id, existing_attempt)) {
-        if (existing_attempt.session_id == attempt.session_id &&
+        if (existing_attempt.version == attempt.version && existing_attempt.session_id == attempt.session_id &&
             existing_attempt.provider_id == attempt.provider_id &&
             existing_attempt.client_nonce == attempt.client_nonce &&
             existing_attempt.unsigned_intent == attempt.unsigned_intent &&
@@ -707,7 +718,8 @@ bool PaymasterStore::PrepareCapacityRequest(
     const auto canonical_bytes = MakeUCharSpan(canonical);
     if (!std::equal(canonical_bytes.begin(), canonical_bytes.end(),
                     capacity_request.begin(), capacity_request.end()) ||
-        !ValidateCapacityRequestEnvelope(decoded, decoded.genesis_hash, now, error)) {
+        !ValidateCapacityRequestEnvelope(decoded, decoded.genesis_hash, now,
+                                         SigningOrderForDirectVersion(decoded.version), error)) {
         if (error.empty()) error = "PAYMASTER_CAPACITY_REQUEST_NONCANONICAL";
         return false;
     }
@@ -724,12 +736,13 @@ bool PaymasterStore::PrepareCapacityRequest(
     }
     PaymentIntent intent;
     std::string intent_error;
-    if (!DecodeUnsignedIntent(attempt.unsigned_intent, intent, attempt.created_at,
+    if (!DecodeUnsignedIntent(attempt.unsigned_intent, intent, attempt.created_at, attempt.SigningOrder(),
                               intent_error)) {
         error = "PAYMASTER_PERSISTED_INTENT_CORRUPT";
         return false;
     }
     if (attempt.state != AttemptState::CANDIDATE || !attempt.quote_request.empty() ||
+        !DirectVersionMatchesSigningOrder(decoded.version, attempt.SigningOrder()) ||
         !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() ||
         !attempt.capacity_snapshot.snapshot_id.IsNull() ||
         decoded.request_id != request_id || decoded.session_id != session.session_id ||
@@ -806,7 +819,7 @@ bool PaymasterStore::CommitValidatedCapacitySnapshot(
     const auto proof_bytes = MakeUCharSpan(canonical_proof);
     if (!std::equal(proof_bytes.begin(), proof_bytes.end(),
                     snapshot.capacity_proof.begin(), snapshot.capacity_proof.end()) ||
-        !ValidateCapacityProofEnvelope(proof, capacity_request, now, error) ||
+        !ValidateCapacityProofEnvelope(proof, capacity_request, now, attempt.SigningOrder(), error) ||
         !attempt.provider_identity_key.IsFullyValid() ||
         GetPaymasterId(attempt.provider_identity_key) != proof.provider_id ||
         !attempt.provider_identity_key.VerifySchnorr(
@@ -1052,7 +1065,7 @@ bool PaymasterStore::StageCapacityProofClaimCandidate(
     }
     if (!DecodeCanonicalCapacityProof(capacity_proof, proof) ||
         !ValidateCapacityProofEnvelope(
-            proof, request, proof.created_at, validation_error) ||
+            proof, request, proof.created_at, attempt.SigningOrder(), validation_error) ||
         !attempt.provider_identity_key.VerifySchnorr(
             GetCapacityProofSignatureHash(proof), proof.identity_signature)) {
         error = "PAYMASTER_INVALID_CAPACITY_CLAIM_CANDIDATE";
@@ -1078,14 +1091,13 @@ bool PaymasterStore::StageCapacityProofClaimCandidate(
     }
 
     if (!ValidateCapacityRequestEnvelope(
-            request, request.genesis_hash, observed_at, validation_error) ||
+            request, request.genesis_hash, observed_at, attempt.SigningOrder(), validation_error) ||
         !ValidateCapacityProofEnvelope(
-            proof, request, observed_at, validation_error)) {
+            proof, request, observed_at, attempt.SigningOrder(), validation_error)) {
         error = "PAYMASTER_INVALID_CAPACITY_CLAIM_CANDIDATE";
         return false;
     }
 
-    attempt.version = ProviderAttempt::CURRENT_VERSION;
     attempt.capacity_proof_claim_candidate = capacity_proof;
     if (!batch.TxnBegin()) {
         error = "PAYMASTER_DATABASE_BEGIN";
@@ -1312,6 +1324,7 @@ ProviderCapacityProofStatus PaymasterStore::GetProviderCapacityProofWithStatus(
     proof = {};
     if (now <= 0 || request.created_at <= 0 ||
         !ValidateCapacityRequestEnvelope(request, request.genesis_hash, request.created_at,
+                                         SigningOrderForDirectVersion(request.version),
                                          error)) {
         if (error.empty()) error = "PAYMASTER_INVALID_CAPACITY_REQUEST";
         return ProviderCapacityProofStatus::READ_ERROR;
@@ -1377,7 +1390,8 @@ bool PaymasterStore::FinalizePaymentIntent(const std::string& request_id,
     const auto canonical_bytes = MakeUCharSpan(canonical);
     if (!std::equal(canonical_bytes.begin(), canonical_bytes.end(),
                     quote_request.begin(), quote_request.end()) ||
-        !ValidateRedactedQuoteRequestEnvelope(request, request.intent.genesis_hash, now, error)) {
+        !ValidateRedactedQuoteRequestEnvelope(request, request.intent.genesis_hash, now,
+                                              SigningOrderForDirectVersion(request.version), error)) {
         if (error.empty()) error = "PAYMASTER_QUOTE_REQUEST_NONCANONICAL";
         return false;
     }
@@ -1386,7 +1400,7 @@ bool PaymasterStore::FinalizePaymentIntent(const std::string& request_id,
     WalletBatch batch{m_wallet.GetDatabase()};
     PaymentSession session;
     ProviderAttempt attempt;
-    if (!batch.ReadPaymasterSession(request_id, session) ||
+    if (!batch.ReadPaymasterSession(request_id, session) || session.provider_side ||
         !batch.ReadPaymasterAttempt(attempt_id, attempt) ||
         attempt.session_id != session.session_id) {
         error = "PAYMASTER_ATTEMPT_NOT_FOUND";
@@ -1394,7 +1408,7 @@ bool PaymasterStore::FinalizePaymentIntent(const std::string& request_id,
     }
     PaymentIntent draft;
     std::string draft_error;
-    if (!DecodeUnsignedIntent(attempt.unsigned_intent, draft, attempt.created_at, draft_error)) {
+    if (!DecodeUnsignedIntent(attempt.unsigned_intent, draft, attempt.created_at, attempt.SigningOrder(), draft_error)) {
         error = "PAYMASTER_PERSISTED_INTENT_CORRUPT";
         return false;
     }
@@ -1406,7 +1420,8 @@ bool PaymasterStore::FinalizePaymentIntent(const std::string& request_id,
         error = "PAYMASTER_CAPACITY_PROOF_REQUIRED";
         return false;
     }
-    if (request.intent.request_id != request_id || request.intent.session_id != session.session_id ||
+    if (!DirectVersionMatchesSigningOrder(request.version, attempt.SigningOrder()) ||
+        request.intent.request_id != request_id || request.intent.session_id != session.session_id ||
         request.intent.canonical_request_hash != session.canonical_request_hash ||
         request.intent.requested_fee_mode != session.fee_mode_requested ||
         request.intent.privacy_profile != attempt.privacy_profile ||

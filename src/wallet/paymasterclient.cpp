@@ -66,6 +66,9 @@ uint256 CanonicalClientRequestHash(
     std::optional<RestrictedServiceDescriptor> descriptor;
     std::optional<SponsorshipCapability> capability;
     if (input.identity_key || input.descriptor || input.capability) {
+        if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+            throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_SIGNING_ORDER");
+        }
         if (!input.identity_key || !input.descriptor || !input.capability || input.identity_key->size() != 32) {
             throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_RESTRICTED_IDENTITY");
         }
@@ -84,11 +87,12 @@ uint256 CanonicalClientRequestHash(
         }
     }
     const CDigiDollarAddress address{input.address};
-    return CanonicalClientRequestHash(
+    const auto hash{CanonicalClientRequestHash(
         input.request_id, GetScriptForDestination(address.GetDigiDollarDestination()),
         order_amount, DDCents{input.fee_cap}, inputs, input.mode,
         input.privacy, input.selection, input.maximum_attempts,
-        input.subtract_fee, input.send_all, identity_key, descriptor, capability);
+        input.subtract_fee, input.send_all, identity_key, descriptor, capability)};
+    return input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST ? ProviderFirstClientRequestHash(hash) : hash;
 }
 
 std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
@@ -97,6 +101,7 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
 {
     if (input.identity_key || input.descriptor || input.capability) return std::nullopt;
     ClientPaymentOrder order;
+    if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
     order.genesis_hash = Params().GenesisBlock().GetHash();
     order.request_id = input.request_id;
     order.canonical_request_hash = CanonicalClientRequestHash(input, amount, inputs);
@@ -270,6 +275,9 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
     if (input.send_all && !input.subtract_fee)
         throw ApplicationError(ErrorKind::INVALID_INPUT, "send_all_spendable_dd requires subtract_paymaster_fee_from_amount");
     const bool restricted = input.identity_key || input.descriptor || input.capability;
+    if (restricted && input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_SIGNING_ORDER");
+    }
     if (restricted && !(input.identity_key && input.descriptor && input.capability))
         throw ApplicationError(ErrorKind::INVALID_INPUT,
             "provider_identity_key, restricted_service_descriptor, and sponsorship_capability must be supplied together");
@@ -476,7 +484,8 @@ bool TryCommitClientQuoteResponse(
             if (direct) rejected_quote_error = response_error.empty() ? "PAYMASTER_INVALID_QUOTE_RESPONSE" : response_error;
             continue;
         }
-        const bool capacity_matches = ValidateQuoteAgainstCapacitySnapshot(response->quote, attempt.capacity_snapshot, response_error);
+        const bool capacity_matches = ValidateQuoteAgainstCapacitySnapshot(response->quote, attempt.capacity_snapshot,
+                                                                           attempt.SigningOrder(), response_error);
         const bool template_matches = capacity_matches && BuildTrustedQuoteTemplate(wallet, quote_request.intent,
             response->quote, Params(), *node.chainman, trusted, response_error);
         const bool remote_conflict = (!capacity_matches && response_error == "PAYMASTER_CAPACITY_QUOTE_MISMATCH") ||
@@ -527,7 +536,7 @@ bool TryCommitClientQuoteResponse(
             throw ApplicationError(ErrorKind::WALLET, error);
         }
         quote_received = true;
-        node.connman->ReleasePaymasterConnection(PaymentChannelKey(wallet, session, provider_id));
+        node.connman->ReleasePaymasterConnection(PaymentChannelKey(wallet, session, provider_id, attempt.SigningOrder()));
         if (!DrainClientAttemptEquivocations(
                 manager, store, session, attempt,
                 error)) {
@@ -876,6 +885,9 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
         DDCents{fee_cap}, requested_inputs, requested_mode, privacy, selection,
         maximum_attempts, subtract_fee, send_all, restricted_identity_key,
         restricted_descriptor, restricted_capability);
+    if (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash);
+    }
     if (have_durable_session && IsTerminal(durable_session.state)) {
         if (durable_session.canonical_request_hash !=
                 canonical_request_hash ||
@@ -925,6 +937,8 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
         const auto candidate_it = std::find_if(candidates.begin(), candidates.end(),
                                                [&](const OfferCandidate& entry) {
                                                    return entry.provider_id == provider_id &&
+                                                          (operation.input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST ||
+                                                           context.paymaster->GetDirectory().SupportsProviderFirst(entry.provider_id, now)) &&
                                                           IsEndpointAllowedForPrivacyProfile(entry.endpoint, privacy, Params().GetChainType() == ChainType::REGTEST) &&
                                                           (!requested_offer || entry.terms.offer_id == *requested_offer);
                                                });
@@ -1042,7 +1056,9 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
             }
             if (existing.state != AttemptState::REJECTED &&
                 existing.state != AttemptState::QUOTE_EXPIRED) {
-                if (existing_intent.canonical_request_hash != canonical_request_hash ||
+                if (existing.SigningOrder() != input.signing_order ||
+                    !PaymentIntentMatchesSigningOrder(existing_intent, input.signing_order) ||
+                    existing_intent.canonical_request_hash != canonical_request_hash ||
                     existing_intent.requested_fee_mode != requested_mode ||
                     existing_intent.privacy_profile != privacy ||
                     existing_intent.selection_mode != selection ||
@@ -1076,7 +1092,7 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
     if (joined) return joined;
     if (input.retry_transport) {
         if (const auto* node = wallet->chain().context(); node && node->connman) {
-            node->connman->RetryPaymasterConnection(PaymentChannelKey(*wallet, session, provider_id));
+            node->connman->RetryPaymasterConnection(PaymentChannelKey(*wallet, session, provider_id, input.signing_order));
         }
     }
     if (!resume_attempt) {
@@ -1087,7 +1103,7 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
         auto* transport_node = wallet->chain().context();
         if (!transport_node || !transport_node->connman) throw ApplicationError(ErrorKind::INTERNAL, "Node context unavailable");
         const auto transport = transport_node->connman->RequestPaymasterConnection(
-            PaymentChannelKey(*wallet, session, provider_id), candidate.endpoint, privacy == PrivacyProfile::HIGH);
+            PaymentChannelKey(*wallet, session, provider_id, input.signing_order), candidate.endpoint, privacy == PrivacyProfile::HIGH);
         // Another caller can finish preparation while transport is acquired.
         // Re-read and join before selecting inputs, allocating change or nonce.
         LOCK(wallet->cs_wallet);
@@ -1173,9 +1189,10 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
         parameters.expires_at = std::min(
             SaturatingAddSeconds(now, DEFAULT_QUOTE_TTL_SECONDS),
             candidate.announcement_expires_at);
-        auto unsigned_intent = BuildUnsignedPaymentIntent(candidate, parameters, now, error);
+        auto unsigned_intent = BuildUnsignedPaymentIntent(candidate, parameters, now, input.signing_order, error);
         if (!unsigned_intent) throw ApplicationError(ErrorKind::WALLET, error);
         intent = std::move(*unsigned_intent);
+        if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) attempt.version = ProviderAttempt::PROVIDER_FIRST_VERSION;
         do {
             attempt.attempt_id = GetRandHash();
         } while (attempt.attempt_id.IsNull());
@@ -1222,6 +1239,9 @@ std::optional<PaymentResult> AdvanceClientQuoteCapacity(ClientQuoteOperation& op
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_ATTEMPT_DATABASE_READ");
         if (IsTerminal(session.state)) return CaptureSessionPayment(session, &store);
         if (attempt.capacity_request.empty()) {
+            if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+                capacity_request.version = PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
+            }
             capacity_request.genesis_hash = Params().GenesisBlock().GetHash();
             capacity_request.provider_id = provider_id;
             capacity_request.request_id = request_id;
@@ -1269,7 +1289,7 @@ std::optional<PaymentResult> AdvanceClientQuoteCapacity(ClientQuoteOperation& op
 
     if (capacity_request.expires_at <= now && attempt.capacity_snapshot.snapshot_id.IsNull()) {
         RecordUnavailableClientProvider(store, session, attempt, now);
-        node->connman->ReleasePaymasterConnection(PaymentChannelKey(*wallet, session, provider_id));
+        node->connman->ReleasePaymasterConnection(PaymentChannelKey(*wallet, session, provider_id, attempt.SigningOrder()));
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_CAPACITY_REQUEST_EXPIRED");
     }
     PaymasterCapacityProof capacity_proof;
@@ -1285,7 +1305,7 @@ std::optional<PaymentResult> AdvanceClientQuoteCapacity(ClientQuoteOperation& op
     }
     if (!capacity_ready) {
         const auto transport = node->connman->RequestPaymasterConnection(
-            PaymentChannelKey(*wallet, session, provider_id), candidate.endpoint, privacy == PrivacyProfile::HIGH);
+            PaymentChannelKey(*wallet, session, provider_id, attempt.SigningOrder()), candidate.endpoint, privacy == PrivacyProfile::HIGH);
         const NodeId peer_id = transport.lease && transport.state == DirectState::READY ? transport.lease->peer_id.load() : -1;
         bool capacity_queued{false};
         bool capacity_connection_pending{transport.Pending()};
@@ -1382,7 +1402,7 @@ ClientQuoteRequest PrepareClientQuoteRequest(ClientQuoteOperation& operation)
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
             std::vector<XOnlyPubKey> output_keys;
-            if (!SignPaymentIntentInputs(*wallet, intent, now, output_keys, error)) {
+            if (!SignPaymentIntentInputs(*wallet, intent, now, attempt.SigningOrder(), output_keys, error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
             std::vector<std::vector<unsigned char>> signatures;
@@ -1391,7 +1411,7 @@ ClientQuoteRequest PrepareClientQuoteRequest(ClientQuoteOperation& operation)
             intent.user_input_proofs.clear();
             auto finalized = FinalizeQuoteRequest(
                 intent, output_keys, signatures, restricted_descriptor,
-                restricted_capability, now, error);
+                restricted_capability, now, attempt.SigningOrder(), error);
             if (!finalized) throw ApplicationError(ErrorKind::WALLET, error);
             quote_request = std::move(*finalized);
             request_bytes = SerializeQuoteRequest(quote_request);
@@ -1419,7 +1439,7 @@ ClientQuoteRequest PrepareClientQuoteRequest(ClientQuoteOperation& operation)
                                "PAYMASTER_QUOTE_REQUEST_EXPIRED");
         }
         if (!ValidateQuoteRequestEnvelope(quote_request, Params().GenesisBlock().GetHash(),
-                                          now, error)) {
+                                          now, attempt.SigningOrder(), error)) {
             throw ApplicationError(ErrorKind::INVALID_INPUT, error);
         }
         request_bytes = SerializeQuoteRequest(quote_request);
@@ -1467,7 +1487,7 @@ void ExchangeClientQuoteRequest(ClientQuoteOperation& operation, const ClientQuo
         NodeId peer_id{-1};
         if (!quote_received && attempt.state == AttemptState::CANDIDATE) {
             const auto transport = node->connman->RequestPaymasterConnection(
-                PaymentChannelKey(*wallet, session, provider_id), candidate.endpoint, privacy == PrivacyProfile::HIGH);
+                PaymentChannelKey(*wallet, session, provider_id, attempt.SigningOrder()), candidate.endpoint, privacy == PrivacyProfile::HIGH);
             peer_id = transport.lease && transport.state == DirectState::READY ? transport.lease->peer_id.load() : -1;
             if (peer_id == -1) {
                 connection_pending = transport.Pending();
@@ -1525,6 +1545,120 @@ void ValidateAutomaticPaymentPreparation(AutomaticPaymentOperation& operation)
     if (!CheckPaymasterPrivacyReadiness(input.privacy, context, readiness_error))
         throw ApplicationError(ErrorKind::GENERAL, readiness_error);
     operation.now = GetTime();
+}
+
+static PaymentResult ExchangeProviderFirstAuthorization(
+    WalletContext& context, CWallet& wallet, const PaymentSession& session, const ProviderAttempt& attempt,
+    const uint256& manifest_id, bool retry_transport)
+{
+    PaymasterStore store{wallet};
+    PaymentIntent intent;
+    PaymasterQuote quote;
+    CollaborativePSBTTemplate trusted;
+    ProviderFirstSignatureRequest approval;
+    ProviderFirstSignatureResponse saved;
+    std::string error;
+    const int64_t now{GetTime()};
+    {
+        LOCK(wallet.cs_wallet);
+        WalletBatch batch{wallet.GetDatabase()};
+        if (!LoadAttemptAuthorizationArtifacts(attempt, intent, quote, trusted, error) ||
+            !ValidateClientAuthorizationOwnership(wallet, attempt.client_manifest, error)) {
+            throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        const auto status{batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, approval)};
+        if (status == DatabaseReadStatus::NOT_FOUND) {
+            if (attempt.client_manifest.manifest_id != manifest_id) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH");
+            }
+            if (wallet.IsLocked()) return CaptureClientPaymentOutcome(wallet, session.request_id);
+            approval.genesis_hash = intent.genesis_hash;
+            approval.provider_id = attempt.provider_id;
+            approval.request_id = session.request_id;
+            approval.session_id = session.session_id;
+            approval.quote_id = attempt.quote_id;
+            approval.commit_key = attempt.commit_key;
+            approval.quote_hash = GetPaymasterQuoteSignatureHash(quote);
+            approval.client_manifest_id = manifest_id;
+            for (size_t i{0}; i < trusted.input_roles.size(); ++i) {
+                if (trusted.input_roles[i] != InputRole::USER_DD) continue;
+                const auto& input = trusted.psbt.tx->vin[i].prevout;
+                CTxOut prevout;
+                Bip86ControlSignature control;
+                if (!trusted.psbt.GetInputUTXO(prevout, i) ||
+                    SignPaymasterBip86Control(wallet, input, prevout.scriptPubKey,
+                        GetProviderFirstInputApprovalHash(approval, input), control) != Bip86ControlSigningError::NONE) {
+                    throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_FIRST_APPROVAL_SIGNING_FAILED");
+                }
+                approval.input_approvals.push_back({input, std::move(control.signature)});
+            }
+        } else if (status != DatabaseReadStatus::FOUND) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT");
+        }
+        if (!store.AcceptClientAuthorization(session.request_id, attempt.attempt_id, manifest_id,
+                                             GetTime(), &approval, error)) {
+            throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        const auto response_status{batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, saved)};
+        if (response_status == DatabaseReadStatus::FOUND) {
+            if (!store.StoreClientProviderFirstResponse(attempt.attempt_id, saved, now, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+            PaymentResult result = CaptureClientPaymentOutcome(wallet, session.request_id);
+            result.processed = true;
+            return result;
+        }
+        if (response_status != DatabaseReadStatus::NOT_FOUND) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_FIRST_RESPONSE_CONFLICT");
+        }
+    }
+
+    Manager& manager{*context.paymaster};
+    const auto responses = manager.LeaseProviderFirstSignatureResponses(
+        session.request_id, session.session_id, attempt.provider_id, MAX_DIRECT_INBOX_MESSAGES_PER_SESSION);
+    auto* node = wallet.chain().context();
+    if (!node || !node->connman) throw ApplicationError(ErrorKind::INTERNAL, "Node context unavailable");
+    const DirectKey key{PaymentChannelKey(wallet, session, attempt.provider_id, attempt.SigningOrder())};
+    for (const DirectMessage& message : responses.Messages()) {
+        const auto* response{std::get_if<ProviderFirstSignatureResponse>(&message.payload)};
+        if (!response || !ValidateProviderFirstSignatureResponse(
+                *response, approval, intent, quote, attempt.provider_identity_key, trusted, now, error)) {
+            if (!AcknowledgeRejectedDirectMessage(manager, message, error)) throw ApplicationError(ErrorKind::WALLET, error);
+            continue;
+        }
+        if (!store.StoreClientProviderFirstResponse(attempt.attempt_id, *response, now, error)) {
+            throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        if (!manager.AcknowledgeDirectMessagesIfPresent({message.message_id})) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DIRECT_INBOX_ACK_CONFLICT");
+        }
+        node->connman->ReleasePaymasterConnection(key);
+        PaymentResult result = CaptureClientPaymentOutcome(wallet, session.request_id);
+        result.processed = true;
+        return result;
+    }
+
+    if (retry_transport) node->connman->RetryPaymasterConnection(key);
+    const auto connection{node->connman->RequestPaymasterConnection(
+        key, LookupNumeric(attempt.provider_endpoint), attempt.privacy_profile == PrivacyProfile::HIGH)};
+    PaymentResult result = CaptureClientPaymentOutcome(wallet, session.request_id);
+    result.processed = false;
+    result.queued = false;
+    result.connection_pending = connection.Pending();
+    result.transport = CapturePaymasterTransport(*node->connman, connection.state);
+    if (connection.Pending()) return result;
+    if (connection.state != DirectState::READY || !connection.lease || connection.lease->peer_id.load() < 0) {
+        throw ApplicationError(ErrorKind::NODE_CAPACITY, PaymasterTransportError(connection.state));
+    }
+    CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+    stream << approval;
+    if (!manager.QueueOutboundDirectMessage(connection.lease->peer_id.load(), Hash(MakeUCharSpan(stream)),
+                                            stream.size(), DirectPayload{approval}, GetTime())) {
+        throw ApplicationError(ErrorKind::NODE_CAPACITY, "PAYMASTER_DIRECT_QUEUE_FULL");
+    }
+    node->connman->WakeMessageHandler();
+    result.queued = true;
+    return result;
 }
 
 std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPaymentOperation& operation)
@@ -1588,6 +1722,10 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
                     ErrorKind::WALLET,
                     "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH");
             }
+            if (durable_attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+                return ExchangeProviderFirstAuthorization(context, *wallet, durable_session, durable_attempt,
+                    *supplied_authorization_commitment, input.retry_transport);
+            }
 
             // A provider can commit and broadcast the exact transaction
             // between two client polls. Consume and validate that signed
@@ -1623,7 +1761,7 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
             if (input.retry_transport) {
                 if (const auto* node = wallet->chain().context(); node && node->connman) {
                     node->connman->RetryPaymasterConnection(
-                        PaymentChannelKey(*wallet, durable_session, durable_attempt.provider_id));
+                        PaymentChannelKey(*wallet, durable_session, durable_attempt.provider_id, durable_attempt.SigningOrder()));
                 }
             }
             PaymentResult authorization = AuthorizePaymasterPSBT(context, *wallet,
@@ -1818,7 +1956,9 @@ std::optional<PaymentResult> ResumeAutomaticPaymentSelection(AutomaticPaymentOpe
                     SpanReader stream{::PROTOCOL_VERSION, persisted_attempt.unsigned_intent};
                     stream >> persisted_intent;
                     if (!stream.empty()) throw std::ios_base::failure("trailing intent data");
-                    if (persisted_intent.user_dd_inputs != persisted_session.user_inputs) {
+                    if (persisted_attempt.SigningOrder() != input.signing_order ||
+                        !PaymentIntentMatchesSigningOrder(persisted_intent, input.signing_order) ||
+                        persisted_intent.user_dd_inputs != persisted_session.user_inputs) {
                         throw std::ios_base::failure("input binding mismatch");
                     }
                 } catch (const std::ios_base::failure&) {
@@ -1913,7 +2053,9 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
     if (candidates.empty() && !fee_error.empty()) throw ApplicationError(ErrorKind::WALLET, fee_error);
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                     [&](const OfferCandidate& candidate) {
-                                        return !IsEndpointAllowedForPrivacyProfile(candidate.endpoint, privacy,
+                                        return (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST &&
+                                                !context.paymaster->GetDirectory().SupportsProviderFirst(candidate.provider_id, now)) ||
+                                               !IsEndpointAllowedForPrivacyProfile(candidate.endpoint, privacy,
                                             Params().GetChainType() == ChainType::REGTEST);
                                     }),
                      candidates.end());
@@ -2025,6 +2167,15 @@ PaymentResult AuthorizeAutomaticPaymentQuote(AutomaticPaymentOperation& operatio
     // A high-level call can never silently turn a freshly received quote into
     // a USER signature. The caller must round-trip the exact manifest hash.
     if (!supplied_authorization_commitment) return quote_result;
+
+    if (authorization_attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        PaymentSession session;
+        if (!store.GetSessionByRequestId(request_id, session)) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_NOT_FOUND");
+        }
+        return ExchangeProviderFirstAuthorization(context, *wallet, session, authorization_attempt,
+            *supplied_authorization_commitment, operation.input.retry_transport);
+    }
 
     PaymentResult authorization;
     try {

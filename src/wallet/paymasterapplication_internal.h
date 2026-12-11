@@ -151,6 +151,10 @@ struct ProviderCommitRecoveryResult {
 DigiDollar::Paymaster::DirectKey PaymentChannelKey(
     const CWallet& wallet, const DigiDollar::Paymaster::PaymentSession& session,
     const DigiDollar::Paymaster::PaymasterId& provider);
+DigiDollar::Paymaster::DirectKey PaymentChannelKey(
+    const CWallet& wallet, const DigiDollar::Paymaster::PaymentSession& session,
+    const DigiDollar::Paymaster::PaymasterId& provider,
+    DigiDollar::Paymaster::CollaborativeSigningOrder order);
 DigiDollar::Paymaster::DirectKey RecoveryChannelKey(
     const CWallet& wallet, const DigiDollar::Paymaster::AlternativeRecoveryRecord& recovery);
 /** Transport only: call after canonical client closure; no financial release. */

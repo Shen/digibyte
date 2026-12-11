@@ -514,7 +514,8 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
                                const uint256& genesis_hash = {},
                                int64_t intent_ttl = 30,
                                int64_t quote_ttl = 30,
-                               int64_t capacity_ttl = 0)
+                               int64_t capacity_ttl = 0,
+                               bool provider_first = false)
 {
     fixture.attempt = ProviderAttempt{};
     fixture.pool_entry = ProviderPoolEntry{};
@@ -582,6 +583,7 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
     }
 
     PaymentIntent& intent = fixture.request.intent;
+    if (provider_first) intent.version = PaymentIntent::PROVIDER_FIRST_VERSION;
     intent.genesis_hash = genesis_hash.IsNull() ? SecurityTestId(seed, 3) : genesis_hash;
     intent.provider_id = environment.identity.provider_id;
     intent.request_id = request_id;
@@ -601,7 +603,7 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
         {fixture.transaction.vin[0].prevout,
          std::vector<unsigned char>(64, 1)}};
 
-    fixture.request.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    fixture.request.version = provider_first ? PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION : DigiDollar::Paymaster::PROTOCOL_VERSION;
     PaymasterQuote& quote = fixture.response.quote;
     quote.genesis_hash = intent.genesis_hash;
     quote.provider_id = intent.provider_id;
@@ -636,11 +638,12 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
         return false;
     }
 
-    fixture.response.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    fixture.response.version = fixture.request.version;
     fixture.response.request_id = request_id;
     fixture.response.session_id = intent.session_id;
 
     ProviderAttempt& attempt = fixture.attempt;
+    if (provider_first) attempt.version = ProviderAttempt::PROVIDER_FIRST_VERSION;
     attempt.session_id = intent.session_id;
     attempt.attempt_id = SecurityTestId(seed, 8);
     attempt.provider_id = intent.provider_id;
@@ -689,6 +692,7 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
     fixture.pool_entry.reservation_id = intent.client_nonce;
     fixture.pool_entry.updated_at = now - 1;
 
+    fixture.capacity_request.version = fixture.request.version;
     fixture.capacity_request.genesis_hash = intent.genesis_hash;
     fixture.capacity_request.provider_id = intent.provider_id;
     fixture.capacity_request.request_id = intent.request_id;
@@ -700,6 +704,7 @@ bool BuildProviderQuoteFixture(ProviderSecurityEnvironment& environment,
     fixture.capacity_request.created_at = now - 2;
     fixture.capacity_request.expires_at = capacity_ttl > 0 ? now - 2 + capacity_ttl : quote.expires_at;
 
+    fixture.capacity_proof.version = fixture.capacity_request.version;
     fixture.capacity_proof.genesis_hash = intent.genesis_hash;
     fixture.capacity_proof.provider_id = intent.provider_id;
     fixture.capacity_proof.request_id = intent.request_id;
@@ -4107,6 +4112,400 @@ BOOST_AUTO_TEST_CASE(provider_first_acceptance_obeys_exclusive_capacity_deadline
         else BOOST_CHECK(PaymasterStore{copy}.AcceptUserAuthorization(request_id, user_signed.attempt_id,
             Hash(user_signed.user_signed_psbt), fixture.capacity_proof.expires_at + 1, error));
     }
+}
+
+BOOST_AUTO_TEST_CASE(provider_first_signature_commit_replays_exact_bytes_and_holds_capacity)
+{
+    const int64_t now{GetTime()};
+    const std::string request_id{"550e8400-e29b-41d4-a716-446655441208"};
+    const uint256 genesis{Params().GenesisBlock().GetHash()};
+    auto environment = MakeProviderEnvironment(now, 2000);
+    ProviderQuoteFixture fixture;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, request_id, uint256S("1208"), now,
+        fixture, error, nullptr, {}, DGBSatoshis{500}, 5500, genesis, 60, 60, 60,
+        /*provider_first=*/true), error);
+    BOOST_REQUIRE(PersistProviderQuoteEnvironment(m_wallet, environment, {fixture.pool_entry}));
+    BOOST_REQUIRE_MESSAGE(AddTaprootSigningKey(m_wallet, environment.identity_key, error), error);
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_REQUIRE(m_wallet.AddToWallet(MakeTransactionRef(CMutableTransaction{
+            fixture.response.quote.reserved_dgb_inputs.front().creating_tx}), TxStateInactive{}));
+    }
+
+    PaymasterStore store{m_wallet};
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderQuote(fixture.attempt, genesis, now, error), error);
+    CollaborativePSBTTemplate trusted;
+    PaymasterQuoteRequest persisted_request;
+    PaymasterQuoteResponse persisted_quote;
+    BOOST_REQUIRE_MESSAGE(DecodePaymasterAuthorizationArtifacts(fixture.attempt, persisted_request,
+        persisted_quote, trusted, error), error);
+    ProviderFirstSignatureRequest approval;
+    approval.genesis_hash = genesis;
+    approval.provider_id = fixture.attempt.provider_id;
+    approval.request_id = request_id;
+    approval.session_id = fixture.attempt.session_id;
+    approval.quote_id = fixture.attempt.quote_id;
+    approval.commit_key = fixture.attempt.commit_key;
+    approval.quote_hash = GetPaymasterQuoteSignatureHash(persisted_quote.quote);
+    approval.client_manifest_id = uint256S("1209");
+    const COutPoint user_input{persisted_request.intent.user_dd_inputs.front()};
+    approval.input_approvals = {{user_input, std::vector<unsigned char>(64)}};
+    const uint256 empty_merkle_root;
+    BOOST_REQUIRE(fixture.user_key.SignSchnorr(GetProviderFirstInputApprovalHash(approval, user_input),
+        approval.input_approvals.front().signature, &empty_merkle_root, uint256{}));
+
+    auto provider_signed{trusted.psbt};
+    BOOST_REQUIRE_MESSAGE(SignCollaborativePSBTForParty(m_wallet, provider_signed, trusted,
+        SigningParty::PROVIDER, CollaborativeSigningOrder::PROVIDER_FIRST, now + 59, error), error);
+    ProviderFirstSignatureResponse candidate;
+    candidate.genesis_hash = genesis;
+    candidate.provider_id = approval.provider_id;
+    candidate.request_id = request_id;
+    candidate.session_id = approval.session_id;
+    candidate.authorization_id = GetProviderFirstAuthorizationId(approval);
+    candidate.provider_psbt = SerializePaymasterSecurityObject(provider_signed);
+    candidate.signed_at = now + 1;
+    BOOST_REQUIRE(environment.identity_key.SignSchnorr(GetProviderFirstResponseSignatureHash(candidate),
+        candidate.identity_signature, nullptr, uint256{}));
+
+    auto& database = GetMockableDatabase(m_wallet);
+    const auto before = database.m_records;
+    std::vector<unsigned char> reply;
+    auto cancellation{approval};
+    cancellation.action = ProviderFirstAction::CANCEL;
+    BOOST_REQUIRE(fixture.user_key.SignSchnorr(GetProviderFirstInputApprovalHash(cancellation, user_input),
+        cancellation.input_approvals.front().signature, &empty_merkle_root, uint256{}));
+    BOOST_CHECK(!store.CommitProviderFirstSignature(approval, nullptr, genesis, now + 1, reply, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_FIRST_SIGNATURE_REQUIRED");
+    BOOST_CHECK(reply.empty());
+    database.m_fail_commit = true;
+    BOOST_CHECK(!store.CommitProviderFirstSignature(approval, &candidate, genesis, now + 1, reply, error));
+    database.m_fail_commit = false;
+    BOOST_CHECK(reply.empty());
+    BOOST_CHECK(database.m_records == before);
+
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderFirstSignature(approval, &candidate, genesis, now + 1, reply, error), error);
+    BOOST_CHECK(reply == SerializePaymasterSecurityObject(candidate));
+    const auto signed_state = database.m_records;
+    wallet::CWallet old_backup{m_node.chain.get(), "provider-first-stale", std::make_unique<MockableDatabase>(before)};
+    BOOST_CHECK(!PaymasterStore{old_backup}.CommitProviderFirstSignature(approval, &candidate,
+        genesis, now + 2, reply, error));
+    BOOST_CHECK(reply.empty());
+
+    wallet::CWallet restarted{m_node.chain.get(), "provider-first-restart", std::make_unique<MockableDatabase>(signed_state)};
+    PaymasterStore replay{restarted};
+    const auto late{fixture.attempt.retry_until + 1};
+    BOOST_REQUIRE_MESSAGE(replay.CommitProviderFirstSignature(approval, nullptr, genesis, late, reply, error), error);
+    BOOST_CHECK(reply == SerializePaymasterSecurityObject(candidate));
+    auto other_approval{approval};
+    other_approval.client_manifest_id = uint256S("1210");
+    BOOST_CHECK(!replay.CommitProviderFirstSignature(other_approval, nullptr, genesis, late, reply, error));
+    BOOST_CHECK(reply.empty());
+    BOOST_CHECK(!replay.CommitProviderFirstSignature(cancellation, nullptr, genesis, late, reply, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST");
+    ProviderAttempt attempted_closure;
+    BOOST_CHECK(!replay.CancelProviderQuote(fixture.attempt.attempt_id, late, attempted_closure, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST");
+    size_t expired{0};
+    BOOST_REQUIRE_MESSAGE(replay.ExpireProviderQuotes(late, expired, error), error);
+    BOOST_CHECK_EQUAL(expired, 0U);
+    ProviderBudgetLedger ledger;
+    std::vector<ProviderPoolEntry> pool;
+    BOOST_REQUIRE(ReadProviderSecurityState(restarted, ledger, pool));
+    const auto* reservation = FindBudgetReservation(ledger, fixture.attempt.commit_key);
+    BOOST_REQUIRE(reservation);
+    BOOST_CHECK(reservation->state == BudgetReservationState::RESERVED);
+    BOOST_REQUIRE_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(pool.front().reservation_id == fixture.attempt.commit_key);
+    BOOST_CHECK(GetMockableDatabase(restarted).m_records == signed_state);
+}
+
+BOOST_AUTO_TEST_CASE(provider_first_authenticated_cancel_preserves_live_capacity)
+{
+    const int64_t now{GetTime()};
+    const std::string request_id{"550e8400-e29b-41d4-a716-446655441211"};
+    const uint256 genesis{Params().GenesisBlock().GetHash()};
+    auto environment = MakeProviderEnvironment(now, 2000);
+    ProviderQuoteFixture fixture;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, request_id, uint256S("1211"), now,
+        fixture, error, nullptr, {}, DGBSatoshis{500}, 5500, genesis, 60, 60, 60,
+        /*provider_first=*/true), error);
+    BOOST_REQUIRE(PersistProviderQuoteEnvironment(m_wallet, environment, {fixture.pool_entry}));
+    PaymasterStore store{m_wallet};
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderQuote(fixture.attempt, genesis, now, error), error);
+
+    ProviderFirstSignatureRequest request;
+    request.genesis_hash = genesis;
+    request.provider_id = fixture.attempt.provider_id;
+    request.request_id = request_id;
+    request.session_id = fixture.attempt.session_id;
+    request.quote_id = fixture.attempt.quote_id;
+    request.commit_key = fixture.attempt.commit_key;
+    request.quote_hash = GetPaymasterQuoteSignatureHash(fixture.response.quote);
+    request.client_manifest_id = uint256S("1212");
+    const COutPoint user_input{fixture.request.intent.user_dd_inputs.front()};
+    request.input_approvals = {{user_input, std::vector<unsigned char>(64)}};
+    const uint256 empty_merkle_root;
+    const auto sign_control = [&] {
+        return fixture.user_key.SignSchnorr(GetProviderFirstInputApprovalHash(request, user_input),
+            request.input_approvals.front().signature, &empty_merkle_root, uint256{});
+    };
+    BOOST_REQUIRE(sign_control());
+    request.action = ProviderFirstAction::CANCEL;
+    std::vector<unsigned char> reply;
+    BOOST_CHECK(!store.CommitProviderFirstSignature(request, nullptr, genesis, now + 1, reply, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_FIRST_INVALID_INPUT_APPROVAL");
+    BOOST_CHECK(reply.empty());
+    BOOST_REQUIRE(sign_control());
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderFirstSignature(request, nullptr, genesis, now + 1, reply, error), error);
+    BOOST_CHECK(reply.empty());
+    ProviderAttempt closed;
+    BOOST_REQUIRE(store.GetAttempt(fixture.attempt.attempt_id, closed));
+    BOOST_CHECK(closed.state == AttemptState::REJECTED);
+    BOOST_CHECK(closed.provider_signed_result.empty());
+    ProviderBudgetLedger ledger;
+    std::vector<ProviderPoolEntry> pool;
+    BOOST_REQUIRE(ReadProviderSecurityState(m_wallet, ledger, pool));
+    const auto* reservation = FindBudgetReservation(ledger, fixture.attempt.commit_key);
+    BOOST_REQUIRE(reservation);
+    BOOST_CHECK(reservation->state == BudgetReservationState::RELEASED);
+    BOOST_REQUIRE_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(pool.front().reservation_id == fixture.attempt.commit_key);
+}
+
+BOOST_AUTO_TEST_CASE(provider_first_client_persists_approval_and_response_without_user_witness)
+{
+    const int64_t now{GetTime()};
+    const std::string request_id{"550e8400-e29b-41d4-a716-446655441213"};
+    const uint256 genesis{Params().GenesisBlock().GetHash()};
+    auto environment = MakeProviderEnvironment(now, 2000);
+    ProviderQuoteFixture fixture;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, request_id, uint256S("1213"), now,
+        fixture, error, nullptr, {}, DGBSatoshis{500}, 5500, genesis, 60, 60, 60,
+        /*provider_first=*/true), error);
+    auto& attempt{fixture.attempt};
+    const auto& intent{fixture.request.intent};
+    const auto& quote{fixture.response.quote};
+    attempt.provider_manifest = {};
+    attempt.provider_netgroup_bucket.SetNull();
+    attempt.capacity_request = SerializePaymasterSecurityObject(fixture.capacity_request);
+    auto& capacity{attempt.capacity_snapshot};
+    capacity.snapshot_id = fixture.capacity_proof.snapshot_id;
+    capacity.resource_commitment = GetCapacityResourceCommitment(fixture.capacity_proof);
+    capacity.session_id = attempt.session_id;
+    capacity.attempt_id = attempt.attempt_id;
+    capacity.provider_id = attempt.provider_id;
+    capacity.client_nonce = attempt.client_nonce;
+    capacity.request_hash = Hash(attempt.capacity_request);
+    capacity.capacity_proof = SerializePaymasterSecurityObject(fixture.capacity_proof);
+    capacity.created_at = fixture.capacity_proof.created_at;
+    capacity.expires_at = fixture.capacity_proof.expires_at;
+    capacity.validated_at = now;
+    capacity.funding_model = intent.funding_model;
+
+    CollaborativePSBTTemplate trusted;
+    PaymasterQuoteRequest persisted_request;
+    PaymasterQuoteResponse persisted_quote;
+    BOOST_REQUIRE_MESSAGE(DecodePaymasterAuthorizationArtifacts(attempt, persisted_request,
+        persisted_quote, trusted, error), error);
+    BOOST_REQUIRE_MESSAGE(BuildClientAuthorizationManifest(intent, quote, capacity, trusted, DDCents{0},
+        attempt.client_manifest, error), error);
+
+    PaymentSession session;
+    session.request_id = request_id;
+    session.session_id = attempt.session_id;
+    session.canonical_request_hash = intent.canonical_request_hash;
+    session.user_inputs = intent.user_dd_inputs;
+    session.attempt_ids = {attempt.attempt_id};
+    session.state = SessionState::AWAITING_USER_SIGNATURE;
+    session.fee_mode_requested = session.fee_mode_used = FeeMode::PAYMASTER;
+    session.created_at = session.updated_at = now;
+    {
+        LOCK(m_wallet.cs_wallet);
+        WalletBatch batch{m_wallet.GetDatabase()};
+        BOOST_REQUIRE(batch.WritePaymasterAttempt(attempt));
+        BOOST_REQUIRE(batch.WritePaymasterSession(session));
+        BOOST_REQUIRE(batch.WritePaymasterSessionId(session.session_id, request_id, false));
+        InputReservation reservation;
+        reservation.outpoint = session.user_inputs.front();
+        reservation.request_id = request_id;
+        reservation.session_id = session.session_id;
+        reservation.created_at = now;
+        BOOST_REQUIRE(batch.WritePaymasterReservation(reservation));
+    }
+
+    ProviderFirstSignatureRequest approval;
+    approval.genesis_hash = genesis;
+    approval.provider_id = attempt.provider_id;
+    approval.request_id = request_id;
+    approval.session_id = attempt.session_id;
+    approval.quote_id = attempt.quote_id;
+    approval.commit_key = attempt.commit_key;
+    approval.quote_hash = GetPaymasterQuoteSignatureHash(quote);
+    approval.client_manifest_id = attempt.client_manifest.manifest_id;
+    const auto& input{session.user_inputs.front()};
+    const uint256 empty_merkle_root;
+    approval.input_approvals = {{input, std::vector<unsigned char>(64)}};
+    BOOST_REQUIRE(fixture.user_key.SignSchnorr(GetProviderFirstInputApprovalHash(approval, input),
+        approval.input_approvals.front().signature, &empty_merkle_root, uint256{}));
+
+    PaymasterStore store{m_wallet};
+    auto& database = GetMockableDatabase(m_wallet);
+    const auto before = database.m_records;
+    database.m_fail_commit = true;
+    BOOST_CHECK(!store.AcceptClientAuthorization(request_id, attempt.attempt_id, approval.client_manifest_id, now,
+                                                &approval, error));
+    database.m_fail_commit = false;
+    BOOST_CHECK(database.m_records == before);
+    BOOST_REQUIRE_MESSAGE(store.AcceptClientAuthorization(request_id, attempt.attempt_id, approval.client_manifest_id, now,
+                                                           &approval, error), error);
+    BOOST_REQUIRE_MESSAGE(AddTaprootSigningKey(m_wallet, environment.identity_key, error), error);
+    auto psbt{trusted.psbt};
+    BOOST_REQUIRE_MESSAGE(SignCollaborativePSBTForParty(m_wallet, psbt, trusted, SigningParty::PROVIDER,
+        CollaborativeSigningOrder::PROVIDER_FIRST, now + 55, error), error);
+    ProviderFirstSignatureResponse response;
+    response.genesis_hash = genesis;
+    response.provider_id = approval.provider_id;
+    response.request_id = request_id;
+    response.session_id = approval.session_id;
+    response.authorization_id = GetProviderFirstAuthorizationId(approval);
+    response.provider_psbt = SerializePaymasterSecurityObject(psbt);
+    response.signed_at = now + 1;
+    BOOST_REQUIRE(environment.identity_key.SignSchnorr(GetProviderFirstResponseSignatureHash(response),
+        response.identity_signature, nullptr, uint256{}));
+    BOOST_REQUIRE_MESSAGE(store.StoreClientProviderFirstResponse(attempt.attempt_id, response, now + 1, error), error);
+    auto changed{response};
+    changed.authorization_id = uint256S("1214");
+    BOOST_CHECK(!store.StoreClientProviderFirstResponse(attempt.attempt_id, changed, now + 1, error));
+
+    wallet::CWallet reopened{m_node.chain.get(), "provider-first-client-reopen", std::make_unique<MockableDatabase>(database.m_records)};
+    WalletBatch batch{reopened.GetDatabase()};
+    ProviderFirstSignatureRequest saved_approval;
+    ProviderFirstSignatureResponse saved_response;
+    ProviderAttempt saved_attempt;
+    BOOST_REQUIRE(batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, saved_approval) == DatabaseReadStatus::FOUND);
+    BOOST_REQUIRE(batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, saved_response) == DatabaseReadStatus::FOUND);
+    BOOST_REQUIRE(batch.ReadPaymasterAttempt(attempt.attempt_id, saved_attempt));
+    BOOST_CHECK(SerializePaymasterSecurityObject(saved_approval) == SerializePaymasterSecurityObject(approval));
+    BOOST_CHECK(SerializePaymasterSecurityObject(saved_response) == SerializePaymasterSecurityObject(response));
+    BOOST_CHECK(saved_attempt.user_signed_psbt.empty());
+    BOOST_CHECK(saved_attempt.final_transaction.empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(provider_first_mature_conflict_releases_only_exact_reservation, TestChain100Setup)
+{
+    const int64_t now{GetTime()};
+    const std::string request_id{"550e8400-e29b-41d4-a716-446655441215"};
+    const uint256 genesis{Params().GenesisBlock().GetHash()};
+    auto environment = MakeProviderEnvironment(now, 2000);
+    wallet::CWallet provider{m_node.chain.get(), "provider-first-conflict", CreateMockableWalletDatabase()};
+    BOOST_REQUIRE(provider.LoadWallet() == DBErrors::LOAD_OK);
+    auto funding = CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 1, coinbaseKey,
+        environment.identity.identity_script, COIN, false);
+    const auto funding_block = CreateAndProcessBlock({funding}, CScript() << OP_TRUE);
+    const auto funding_tx = funding_block.vtx.at(1);
+    const VerifiedDGBInput provider_input{COutPoint{funding_tx->GetHash(), 0}, funding, DGBSatoshis{COIN}};
+    ProviderQuoteFixture fixture;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, request_id, uint256S("1215"), now,
+        fixture, error, &provider_input, {}, DGBSatoshis{500}, COIN + 3500, genesis, 60, 60, 60,
+        /*provider_first=*/true), error);
+    BOOST_REQUIRE(PersistProviderQuoteEnvironment(provider, environment, {fixture.pool_entry}));
+    BOOST_REQUIRE_MESSAGE(AddTaprootSigningKey(provider, environment.identity_key, error), error);
+    WITH_LOCK(provider.cs_wallet, BOOST_REQUIRE(provider.AddToWallet(funding_tx, TxStateInactive{})));
+    PaymasterStore store{provider};
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderQuote(fixture.attempt, genesis, now, error), error);
+    ProviderFirstSignatureRequest approval;
+    approval.genesis_hash = genesis;
+    approval.provider_id = fixture.attempt.provider_id;
+    approval.request_id = request_id;
+    approval.session_id = fixture.attempt.session_id;
+    approval.quote_id = fixture.attempt.quote_id;
+    approval.commit_key = fixture.attempt.commit_key;
+    approval.quote_hash = GetPaymasterQuoteSignatureHash(fixture.response.quote);
+    approval.client_manifest_id = uint256S("1216");
+    const auto& input{fixture.request.intent.user_dd_inputs.front()};
+    approval.input_approvals = {{input, std::vector<unsigned char>(64)}};
+    const uint256 empty_merkle_root;
+    BOOST_REQUIRE(fixture.user_key.SignSchnorr(GetProviderFirstInputApprovalHash(approval, input),
+        approval.input_approvals.front().signature, &empty_merkle_root, uint256{}));
+
+    CollaborativePSBTTemplate trusted;
+    PaymasterQuoteRequest persisted_request;
+    PaymasterQuoteResponse persisted_quote;
+    BOOST_REQUIRE_MESSAGE(DecodePaymasterAuthorizationArtifacts(fixture.attempt, persisted_request,
+        persisted_quote, trusted, error), error);
+    auto psbt{trusted.psbt};
+    BOOST_REQUIRE_MESSAGE(SignCollaborativePSBTForParty(provider, psbt, trusted, SigningParty::PROVIDER,
+        CollaborativeSigningOrder::PROVIDER_FIRST, now + 55, error), error);
+    ProviderFirstSignatureResponse candidate;
+    candidate.genesis_hash = genesis;
+    candidate.provider_id = approval.provider_id;
+    candidate.request_id = request_id;
+    candidate.session_id = approval.session_id;
+    candidate.authorization_id = GetProviderFirstAuthorizationId(approval);
+    candidate.provider_psbt = SerializePaymasterSecurityObject(psbt);
+    candidate.signed_at = now + 1;
+    BOOST_REQUIRE(environment.identity_key.SignSchnorr(GetProviderFirstResponseSignatureHash(candidate),
+        candidate.identity_signature, nullptr, uint256{}));
+    std::vector<unsigned char> reply;
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderFirstSignature(approval, &candidate, genesis, now + 1, reply, error), error);
+    ProviderAttempt exposed;
+    BOOST_REQUIRE(store.GetAttempt(fixture.attempt.attempt_id, exposed));
+    CMutableTransaction original;
+    uint256 authority;
+    BOOST_REQUIRE_MESSAGE(paymaster_store::internal::LoadProviderFirstSignedTemplate(exposed, now + 1, original,
+        authority, error), error);
+
+    CMutableTransaction winner;
+    winner.vin.emplace_back(provider_input.outpoint);
+    winner.vout.emplace_back(COIN / 2, CScript() << OP_TRUE);
+    WITH_LOCK(provider.cs_wallet, BOOST_REQUIRE(provider.SignTransaction(winner)));
+    const auto winning_block = CreateAndProcessBlock({winner}, CScript() << OP_TRUE);
+    ProviderConflictClosure evidence;
+    evidence.genesis_hash = genesis;
+    evidence.provider_id = exposed.provider_id;
+    evidence.authority_hash = authority;
+    evidence.closed_at = now + 3;
+    BOOST_REQUIRE(BuildPaymasterConflictInclusion(winning_block, CTransaction{original}, evidence));
+    const auto update_tip = [&] {
+        SyncWithValidationInterfaceQueue();
+        LOCK(provider.cs_wallet);
+        LOCK(cs_main);
+        const auto* tip = m_node.chainman->ActiveChain().Tip();
+        provider.SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
+    };
+    update_tip();
+    BOOST_CHECK(!VerifyPaymasterInputConflict(provider, CTransaction{original}, exposed.provider_id,
+        authority, evidence, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED");
+    for (int i{1}; i < DEFAULT_REORG_SAFETY_DEPTH; ++i) CreateAndProcessBlock({}, CScript() << OP_TRUE);
+    update_tip();
+    const auto proof{VerifyPaymasterInputConflict(provider, CTransaction{original}, exposed.provider_id,
+        authority, evidence, error)};
+    BOOST_REQUIRE_MESSAGE(proof, error);
+    auto& database = GetMockableDatabase(provider);
+    const auto before = database.m_records;
+    database.m_fail_commit = true;
+    BOOST_CHECK(!store.SettleProviderFirstConflict(exposed.attempt_id, *proof, now + 3, error));
+    database.m_fail_commit = false;
+    BOOST_CHECK(database.m_records == before);
+    BOOST_REQUIRE_MESSAGE(store.SettleProviderFirstConflict(exposed.attempt_id, *proof, now + 3, error), error);
+    PaymentSession closed;
+    BOOST_REQUIRE(store.GetSessionByRequestId(request_id, closed));
+    BOOST_CHECK(closed.state == SessionState::CONFLICTED);
+    ProviderBudgetLedger ledger;
+    std::vector<ProviderPoolEntry> pool;
+    BOOST_REQUIRE(ReadProviderSecurityState(provider, ledger, pool));
+    const auto* reservation = FindBudgetReservation(ledger, exposed.commit_key);
+    BOOST_REQUIRE(reservation);
+    BOOST_CHECK(reservation->state == BudgetReservationState::SPENT);
+    BOOST_REQUIRE_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(pool.front().state == PoolEntryState::SPENT);
+    BOOST_CHECK(pool.front().reservation_id.IsNull());
 }
 
 BOOST_AUTO_TEST_CASE(

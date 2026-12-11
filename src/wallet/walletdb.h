@@ -39,6 +39,8 @@ namespace DigiDollar::Paymaster {
 struct ProviderFinanceMetadata;
 struct ProviderFinanceQuery;
 struct ProviderFinanceReport;
+struct ProviderFirstSignatureRequest;
+struct ProviderFirstSignatureResponse;
 } // namespace DigiDollar::Paymaster
 
 namespace wallet {
@@ -523,6 +525,13 @@ public:
     DatabaseReadStatus ReadPaymasterClientOrderWithStatus(
         const std::string& request_id, DigiDollar::Paymaster::ClientPaymentOrder& order);
     bool ErasePaymasterClientOrder(const std::string& request_id);
+    bool WritePaymasterProviderFirstApproval(const DigiDollar::Paymaster::ProviderFirstSignatureRequest& approval);
+    DatabaseReadStatus ReadPaymasterProviderFirstApproval(
+        const uint256& commit_key, DigiDollar::Paymaster::ProviderFirstSignatureRequest& approval);
+    bool WritePaymasterProviderFirstResponse(
+        const uint256& commit_key, const DigiDollar::Paymaster::ProviderFirstSignatureResponse& response);
+    DatabaseReadStatus ReadPaymasterProviderFirstResponse(
+        const uint256& commit_key, DigiDollar::Paymaster::ProviderFirstSignatureResponse& response);
     bool WritePaymasterRecovery(const DigiDollar::Paymaster::SelfRecoveryRecord& recovery, bool overwrite = false);
     DatabaseReadStatus ReadPaymasterRecoveryWithStatus(
         const std::string& request_id,

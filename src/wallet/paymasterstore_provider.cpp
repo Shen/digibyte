@@ -314,7 +314,7 @@ bool PaymasterStore::CommitProviderQuote(
                     attempt.quote_request.begin(), attempt.quote_request.end()) ||
         !std::equal(response_bytes.begin(), response_bytes.end(),
                     attempt.signed_quote.begin(), attempt.signed_quote.end()) ||
-        attempt.version != ProviderAttempt::CURRENT_VERSION ||
+        !ProviderAttempt::SupportsVersion(attempt.version) ||
         attempt.state != AttemptState::QUOTED || attempt.attempt_id.IsNull() ||
         attempt.created_at <= 0 || attempt.updated_at < attempt.created_at ||
         attempt.quote_expires_at <= attempt.created_at ||
@@ -379,11 +379,12 @@ bool PaymasterStore::CommitProviderQuote(
     }
     const int64_t effective_now =
         std::max(now, budget_ledger.accounting_time_high_water);
+    const auto order{attempt.SigningOrder()};
     if (effective_now <= 0 ||
         !ValidateRedactedQuoteRequestEnvelope(
-            request, expected_genesis, effective_now, error) ||
+            request, expected_genesis, effective_now, order, error) ||
         !ValidateQuoteResponseEnvelope(
-            response, expected_genesis, effective_now, error)) {
+            response, expected_genesis, effective_now, order, error)) {
         if (error.empty()) error = "PAYMASTER_INVALID_PROVIDER_QUOTE";
         return false;
     }
@@ -413,6 +414,7 @@ bool PaymasterStore::CommitProviderQuote(
             request.intent.request_id, request.intent.session_id,
             request.intent.client_nonce, effective_now, capacity_request,
             capacity_proof, capacity_request_hash, error) ||
+        !DirectVersionMatchesSigningOrder(capacity_request.version, order) ||
         capacity_request.funding_model != request.intent.funding_model ||
         capacity_request.requires_carrier !=
             response.quote.reserved_carrier.has_value()) {
@@ -691,6 +693,12 @@ bool PaymasterStore::UpdateAttempt(const std::string& request_id, const Provider
     if (!batch.ReadPaymasterSession(request_id, session) ||
         !batch.ReadPaymasterAttempt(update.attempt_id, current) || current.session_id != session.session_id) {
         error = "PAYMASTER_ATTEMPT_NOT_FOUND";
+        return false;
+    }
+    if (current.version != ProviderAttempt::CURRENT_VERSION &&
+        (current.version != ProviderAttempt::PROVIDER_FIRST_VERSION || session.provider_side ||
+         local_client_signing || (update.state != AttemptState::QUOTED && update.state != AttemptState::REJECTED))) {
+        error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
         return false;
     }
     const bool final_artifact_known = AttemptHasReached(current.state, AttemptState::FINAL_COMMITTED) ||
@@ -1123,11 +1131,44 @@ bool PaymasterStore::UpdateAttempt(const std::string& request_id, const Provider
     return CommitWithPaymasterAuthorizationProtection(m_wallet, batch, wallet_authorization_risk, error);
 }
 
+static bool ValidateProviderFirstApprovalAgainstTemplate(
+    const ProviderFirstSignatureRequest& approval, const PaymentIntent& intent, const PaymasterQuote& quote,
+    const CollaborativePSBTTemplate& trusted, int64_t now, std::string& error)
+{
+    std::vector<XOnlyPubKey> user_keys;
+    for (size_t i{0}; i < trusted.input_roles.size(); ++i) {
+        if (trusted.input_roles[i] != InputRole::USER_DD) continue;
+        CTxOut prevout;
+        int witness_version{-1};
+        std::vector<unsigned char> program;
+        if (!trusted.psbt.GetInputUTXO(prevout, i) ||
+            !prevout.scriptPubKey.IsWitnessProgram(witness_version, program) ||
+            witness_version != 1 || program.size() != 32 || user_keys.size() >= intent.user_dd_inputs.size() ||
+            trusted.psbt.tx->vin[i].prevout != intent.user_dd_inputs[user_keys.size()]) {
+            error = "PAYMASTER_PROVIDER_FIRST_USER_PREVOUT";
+            return false;
+        }
+        user_keys.emplace_back(program);
+    }
+    return ValidateProviderFirstSignatureRequest(approval, intent, quote, user_keys, now, error);
+}
+
 bool PaymasterStore::AcceptClientAuthorization(
     const std::string& request_id,
     const uint256& attempt_id,
     const uint256& manifest_id,
     int64_t now,
+    std::string& error)
+{
+    return AcceptClientAuthorization(request_id, attempt_id, manifest_id, now, nullptr, error);
+}
+
+bool PaymasterStore::AcceptClientAuthorization(
+    const std::string& request_id,
+    const uint256& attempt_id,
+    const uint256& manifest_id,
+    int64_t now,
+    const ProviderFirstSignatureRequest* approval,
     std::string& error)
 {
     error.clear();
@@ -1176,7 +1217,13 @@ bool PaymasterStore::AcceptClientAuthorization(
         error = "PAYMASTER_CLIENT_AUTHORIZATION_NOT_AWAITING_ACCEPTANCE";
         return false;
     }
-    if (attempt.version != ProviderAttempt::CURRENT_VERSION) {
+    if (attempt.version != (approval ? ProviderAttempt::PROVIDER_FIRST_VERSION : ProviderAttempt::CURRENT_VERSION)) {
+        error = "PAYMASTER_CLIENT_AUTHORIZATION_NOT_AWAITING_ACCEPTANCE";
+        return false;
+    }
+    if (approval && (IsTerminal(session.state) || attempt.state != AttemptState::QUOTED ||
+                     !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() ||
+                     !attempt.final_txid.IsNull())) {
         error = "PAYMASTER_CLIENT_AUTHORIZATION_NOT_AWAITING_ACCEPTANCE";
         return false;
     }
@@ -1202,23 +1249,42 @@ bool PaymasterStore::AcceptClientAuthorization(
         error = "PAYMASTER_CLIENT_AUTHORIZATION_EXPIRED";
         return false;
     }
+    PaymasterQuoteRequest quote_request;
+    PaymasterQuoteResponse quote_response;
+    CollaborativePSBTTemplate trusted;
     if (!ValidateQuotedTemplate(attempt, error) ||
-        !ValidateAttemptAuthorizationManifest(
-            attempt, /*provider_side=*/false, error)) {
+        !LoadAttemptAuthorizationArtifacts(attempt, quote_request, quote_response, trusted, error) ||
+        !ValidateClientAuthorizationManifest(attempt.client_manifest, quote_request.intent, quote_response.quote,
+                                             attempt.capacity_snapshot, trusted, error)) {
         if (error.empty()) error = "PAYMASTER_CLIENT_AUTHORIZATION_INVALID";
         return false;
     }
 
-    PaymasterQuoteResponse quote_response;
-    try {
-        SpanReader quote_stream{::PROTOCOL_VERSION, attempt.signed_quote};
-        quote_stream >> quote_response;
-        if (!quote_stream.empty()) {
-            throw std::ios_base::failure("trailing paymaster quote data");
+    if (approval) {
+        ProviderFirstSignatureRequest saved;
+        const auto status{batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, saved)};
+        if (approval->action != ProviderFirstAction::APPROVE || approval->client_manifest_id != manifest_id ||
+            (already_accepted && (status != DatabaseReadStatus::FOUND || CanonicalBytes(saved) != CanonicalBytes(*approval))) ||
+            (!already_accepted && status != DatabaseReadStatus::NOT_FOUND) ||
+            !ValidateProviderFirstApprovalAgainstTemplate(*approval, quote_request.intent, quote_response.quote,
+                                                         trusted, effective_now, error)) {
+            if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
+            return false;
         }
-    } catch (const std::ios_base::failure&) {
-        error = "PAYMASTER_QUOTE_ENCODING";
-        return false;
+        if (session.user_inputs != quote_request.intent.user_dd_inputs) {
+            error = "PAYMASTER_CLIENT_ORDER_BINDING_MISMATCH";
+            return false;
+        }
+        for (const COutPoint& input : session.user_inputs) {
+            InputReservation reservation;
+            if (batch.ReadPaymasterReservationWithStatus(input, reservation) != DatabaseReadStatus::FOUND ||
+                reservation.session_id != session.session_id || reservation.request_id != session.request_id ||
+                reservation.role != ReservationRole::USER_DD || reservation.authorization_may_exist ||
+                m_wallet.IsManuallyLockedCoin(input)) {
+                error = "PAYMASTER_PROVIDER_FIRST_CLIENT_RESERVATION_CONFLICT";
+                return false;
+            }
+        }
     }
 
     // A pre-existing accepted authorization may finish/recover. An old quote
@@ -1292,13 +1358,61 @@ bool PaymasterStore::AcceptClientAuthorization(
     }
     if ((!already_accepted &&
          (!batch.WritePaymasterAttempt(attempt) ||
-          !batch.WritePaymasterSession(session))) ||
+          !batch.WritePaymasterSession(session) ||
+          (approval && !batch.WritePaymasterProviderFirstApproval(*approval)))) ||
         (client_fee_changed &&
          !batch.WritePaymasterClientFeeLedger(client_fee_ledger))) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     }
     if (!batch.TxnCommit()) {
         error = "PAYMASTER_DATABASE_COMMIT";
+        return false;
+    }
+    return true;
+}
+
+bool PaymasterStore::StoreClientProviderFirstResponse(
+    const uint256& attempt_id, const ProviderFirstSignatureResponse& response, int64_t now, std::string& error)
+{
+    error.clear();
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    ProviderAttempt attempt;
+    ProviderFirstSignatureRequest approval;
+    if (batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
+        attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION || attempt.state != AttemptState::QUOTED ||
+        !GetSessionBySessionId(attempt.session_id, session) || session.provider_side || IsTerminal(session.state) ||
+        std::count(session.attempt_ids.begin(), session.attempt_ids.end(), attempt_id) != 1 ||
+        batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, approval) != DatabaseReadStatus::FOUND ||
+        approval.client_manifest_id != attempt.accepted_client_manifest_id || attempt.client_manifest_accepted_at <= 0 ||
+        !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() || !attempt.final_txid.IsNull()) {
+        error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
+        return false;
+    }
+    PaymasterQuoteRequest quote_request;
+    PaymasterQuoteResponse quote_response;
+    CollaborativePSBTTemplate trusted;
+    if (!LoadAttemptAuthorizationArtifacts(attempt, quote_request, quote_response, trusted, error) ||
+        !ValidateClientAuthorizationManifest(attempt.client_manifest, quote_request.intent, quote_response.quote,
+                                             attempt.capacity_snapshot, trusted, error) ||
+        response.signed_at >= attempt.capacity_snapshot.expires_at ||
+        !ValidateProviderFirstApprovalAgainstTemplate(approval, quote_request.intent, quote_response.quote,
+                                                      trusted, attempt.client_manifest_accepted_at, error) ||
+        !ValidateProviderFirstSignatureResponse(response, approval, quote_request.intent, quote_response.quote,
+                                               attempt.provider_identity_key, trusted, now, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_INVALID_RESPONSE";
+        return false;
+    }
+    ProviderFirstSignatureResponse saved;
+    const auto status{batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, saved)};
+    if (status == DatabaseReadStatus::FOUND && CanonicalBytes(saved) == CanonicalBytes(response)) return true;
+    if (status != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_CONFLICT";
+        return false;
+    }
+    if (!batch.WritePaymasterProviderFirstResponse(attempt.commit_key, response)) {
+        error = "PAYMASTER_DATABASE_WRITE";
         return false;
     }
     return true;
@@ -1499,6 +1613,137 @@ bool PaymasterStore::GetAttemptByTemplateCommitment(const uint256& template_comm
     return batch.ReadPaymasterTemplate(template_commitment, attempt_id) &&
            batch.ReadPaymasterAttempt(attempt_id, attempt) &&
            attempt.template_commitment == template_commitment;
+}
+
+bool PaymasterStore::CommitProviderFirstSignature(
+    const ProviderFirstSignatureRequest& approval, const ProviderFirstSignatureResponse* candidate,
+    const uint256& expected_genesis, int64_t now,
+    std::vector<unsigned char>& durable_response, std::string& error)
+{
+    durable_response.clear();
+    error.clear();
+    const bool cancel{approval.action == ProviderFirstAction::CANCEL};
+    if (now <= 0 || (cancel && candidate) ||
+        !ValidateProviderFirstSignatureRequestEnvelope(approval, expected_genesis)) {
+        error = "PAYMASTER_INVALID_PROVIDER_FIRST_APPROVAL";
+        return false;
+    }
+
+    LOCK(m_wallet.cs_wallet);
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    ProviderAttempt attempt;
+    if (batch.ReadPaymasterSessionWithStatus(approval.request_id, session) != DatabaseReadStatus::FOUND ||
+        !session.provider_side || session.state != SessionState::INPUTS_RESERVED ||
+        session.session_id != approval.session_id || session.attempt_ids.size() != 1 ||
+        batch.ReadPaymasterAttemptWithStatus(session.attempt_ids.front(), attempt) != DatabaseReadStatus::FOUND ||
+        attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION || attempt.state != AttemptState::QUOTED ||
+        attempt.session_id != session.session_id || attempt.commit_key != approval.commit_key ||
+        attempt.provider_id != approval.provider_id || !attempt.user_signed_psbt.empty() ||
+        !attempt.final_transaction.empty() || !attempt.final_txid.IsNull() || now < attempt.updated_at) {
+        error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+        return false;
+    }
+
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    CollaborativePSBTTemplate trusted;
+    if (!LoadAttemptAuthorizationArtifacts(attempt, request, quote, trusted, error) ||
+        Hash(attempt.quote_request) != session.canonical_request_hash ||
+        !ValidateProviderAuthorizationManifest(attempt.provider_manifest, request.intent, quote.quote, trusted, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+        return false;
+    }
+    const bool retained{attempt.provider_signed_at != 0 || !attempt.provider_signed_result.empty()};
+    if (retained && cancel) {
+        error = "PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST";
+        return false;
+    }
+    if (!ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED,
+            /*allow_historical_policy=*/retained || cancel, error)) return false;
+
+    if (retained) {
+        ProviderFirstSignatureResponse saved;
+        try {
+            SpanReader stream{::PROTOCOL_VERSION, attempt.provider_signed_result};
+            stream >> saved;
+            if (!stream.empty() || CanonicalBytes(saved) != attempt.provider_signed_result ||
+                saved.signed_at != attempt.provider_signed_at) {
+                throw std::ios_base::failure("noncanonical provider-first response");
+            }
+        } catch (const std::ios_base::failure&) {
+            error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_ENCODING";
+            return false;
+        }
+        if (!ValidateProviderFirstSignatureResponse(saved, approval, request.intent, quote.quote,
+                attempt.provider_identity_key, trusted, now, error)) return false;
+        durable_response = std::move(attempt.provider_signed_result);
+        return true;
+    }
+
+    ProviderBudgetLedger ledger;
+    if (!batch.ReadPaymasterProviderBudgetLedger(ledger) || !ValidateProviderBudgetLedger(ledger, error)) {
+        if (error.empty()) error = "PAYMASTER_INVALID_PROVIDER_BUDGET_STATE";
+        return false;
+    }
+    const int64_t effective_now{std::max(now, ledger.accounting_time_high_water)};
+    if (!ValidateProviderFirstApprovalAgainstTemplate(approval, request.intent, quote.quote, trusted, effective_now, error)) return false;
+    if (cancel) {
+        return CloseProviderAttempt(attempt.attempt_id, ProviderClosure::CANCEL, effective_now, std::nullopt, attempt, error);
+    }
+
+    ProviderIdentityRecord identity;
+    ProviderSettings settings;
+    ProviderPolicy advertised_policy;
+    std::vector<ProviderPoolEntry> pool;
+    if (!batch.ReadPaymasterIdentity(identity) || identity.provider_id != attempt.provider_id ||
+        identity.identity_key != attempt.provider_identity_key ||
+        !batch.ReadPaymasterSettings(settings) || !settings.enabled ||
+        !batch.ReadPaymasterPolicy(advertised_policy) || settings.policy_hash != GetProviderPolicyHash(advertised_policy) ||
+        request.intent.policy_hash != settings.policy_hash ||
+        !batch.ReadPaymasterProviderPool(pool) || !ValidateProviderPoolEntries(pool, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_NOT_READY";
+        return false;
+    }
+    PaymasterCapacityRequest capacity_request;
+    PaymasterCapacityProof capacity_proof;
+    uint256 capacity_request_hash;
+    if (!ReadProviderCapacityRequestForContinuation(batch, identity, expected_genesis, attempt.provider_id,
+            session.request_id, session.session_id, attempt.client_nonce, effective_now,
+            capacity_request, capacity_proof, capacity_request_hash, error) ||
+        capacity_request.version != PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION ||
+        capacity_request.funding_model != request.intent.funding_model ||
+        capacity_request.requires_carrier != quote.quote.reserved_carrier.has_value() ||
+        !ValidateProviderCapacityAdmissionForCommit(ledger, capacity_request, capacity_request_hash,
+            Hash(attempt.quote_request), attempt.commit_key, attempt.provider_netgroup_bucket,
+            CapacityAdmissionState::PROMOTED, effective_now, error) ||
+        !ValidateQuoteCapacityResources(capacity_proof, quote.quote, attempt.provider_manifest, pool,
+            attempt.client_nonce, attempt.commit_key, error) ||
+        !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error) ||
+        !RequireNoProviderSignatureEvidence(batch, attempt.commit_key, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_CAPACITY_CONFLICT";
+        return false;
+    }
+    if (!candidate) {
+        error = "PAYMASTER_PROVIDER_FIRST_SIGNATURE_REQUIRED";
+        return false;
+    }
+    if (candidate->signed_at > now || candidate->signed_at >= capacity_proof.expires_at ||
+        !ValidateProviderFirstSignatureResponse(*candidate, approval, request.intent, quote.quote,
+            attempt.provider_identity_key, trusted, effective_now, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_INVALID_RESPONSE";
+        return false;
+    }
+
+    attempt.provider_signed_at = candidate->signed_at;
+    attempt.provider_signed_result = CanonicalBytes(*candidate);
+    attempt.updated_at = effective_now;
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterAttempt(attempt)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, /*authorization_may_exist=*/true, error)) return false;
+    durable_response = std::move(attempt.provider_signed_result);
+    return true;
 }
 
 bool PaymasterStore::GetAttemptByUnsignedTxid(const uint256& unsigned_txid,
@@ -1930,6 +2175,8 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
             }
             if (attempt.state != AttemptState::QUOTED && attempt.state != AttemptState::USER_SIGNED &&
                 attempt.state != AttemptState::USER_PSBT_ACCEPTED) continue;
+            if (attempt.version == ProviderAttempt::PROVIDER_FIRST_VERSION &&
+                (attempt.provider_signed_at != 0 || !attempt.provider_signed_result.empty())) continue;
             const int64_t deadline = attempt.state == AttemptState::USER_PSBT_ACCEPTED
                 ? attempt.retry_until : attempt.quote_expires_at;
             if (deadline <= 0 || now <= deadline) continue;
@@ -2044,6 +2291,7 @@ bool PaymasterStore::ExpireProviderCapacityReservations(
         if (GetPersistedCapacityRequestHash(proof) != request_hash ||
             proof.genesis_hash != Params().GenesisBlock().GetHash() ||
             !ValidateCapacityProofEnvelope(proof, request, proof.expires_at - 1,
+                                           SigningOrderForDirectVersion(request.version),
                                            validation_error) ||
             proof.provider_id != identity.provider_id ||
             !identity.identity_key.VerifySchnorr(GetCapacityProofSignatureHash(proof),
@@ -2475,7 +2723,7 @@ bool PaymasterStore::RecordQuoteEquivocation(
         !ValidateQuoteResponseEnvelope(
             persisted_response,
             authoritative_request.intent.genesis_hash,
-            persisted_response.quote.created_at, validation_error) ||
+            persisted_response.quote.created_at, attempt.SigningOrder(), validation_error) ||
         !attempt.provider_identity_key.VerifySchnorr(
             GetPaymasterQuoteSignatureHash(persisted_response.quote),
             persisted_response.quote.identity_signature)) {
@@ -2596,7 +2844,7 @@ bool PaymasterStore::StageQuoteResponseClaimCandidate(
         GetPaymasterId(attempt.provider_identity_key) != attempt.provider_id ||
         !ValidateQuoteResponseEnvelope(
             response, authoritative_request.intent.genesis_hash,
-            response.quote.created_at,
+            response.quote.created_at, attempt.SigningOrder(),
             validation_error) ||
         !attempt.provider_identity_key.VerifySchnorr(
             GetPaymasterQuoteSignatureHash(response.quote),
@@ -2625,12 +2873,11 @@ bool PaymasterStore::StageQuoteResponseClaimCandidate(
 
     if (!ValidateQuoteResponseEnvelope(
             response, authoritative_request.intent.genesis_hash, observed_at,
-            validation_error)) {
+            attempt.SigningOrder(), validation_error)) {
         error = "PAYMASTER_INVALID_QUOTE_CLAIM_CANDIDATE";
         return false;
     }
 
-    attempt.version = ProviderAttempt::CURRENT_VERSION;
     attempt.quote_response_claim_candidate = signed_quote;
     if (!batch.TxnBegin()) {
         error = "PAYMASTER_DATABASE_BEGIN";

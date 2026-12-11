@@ -1281,6 +1281,113 @@ bool PaymasterStore::SettleProviderConflict(const ProviderCommitRecord& candidat
     return true;
 }
 
+bool paymaster_store::internal::LoadProviderFirstSignedTemplate(
+    const ProviderAttempt& attempt, int64_t now, CMutableTransaction& transaction, uint256& authority, std::string& error)
+{
+    error.clear();
+    authority.SetNull();
+    if (attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION || attempt.state != AttemptState::QUOTED ||
+        attempt.provider_signed_at <= 0 || attempt.provider_signed_at > attempt.updated_at ||
+        !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() || !attempt.final_txid.IsNull()) {
+        error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+        return false;
+    }
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    CollaborativePSBTTemplate trusted;
+    if (!LoadAttemptAuthorizationArtifacts(attempt, request, quote, trusted, error) ||
+        !ValidateProviderAuthorizationManifest(attempt.provider_manifest, request.intent, quote.quote, trusted, error)) return false;
+
+    ProviderFirstSignatureResponse saved;
+    try {
+        SpanReader stream{::PROTOCOL_VERSION, attempt.provider_signed_result};
+        stream >> saved;
+        if (!stream.empty() || CanonicalBytes(saved) != attempt.provider_signed_result ||
+            saved.signed_at != attempt.provider_signed_at) throw std::ios_base::failure("invalid provider-first response");
+    } catch (const std::ios_base::failure&) {
+        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_ENCODING";
+        return false;
+    }
+    if (!ValidateProviderFirstSignatureArtifact(saved, request.intent, quote.quote,
+                                               attempt.provider_identity_key, trusted, now, error)) return false;
+    transaction = *trusted.psbt.tx;
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Exposure v1");
+    hasher << attempt.attempt_id << attempt.commit_key << Hash(attempt.provider_signed_result);
+    authority = hasher.GetSHA256();
+    return true;
+}
+
+bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
+    const PaymasterInputConflictProof& proof, int64_t now, std::string& error)
+{
+    LOCK(m_wallet.cs_wallet);
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    WalletBatch batch{m_wallet.GetDatabase()};
+    ProviderAttempt attempt;
+    PaymentSession session;
+    ProviderIdentityRecord identity;
+    if (batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
+        !GetSessionBySessionId(attempt.session_id, session) || !session.provider_side ||
+        session.state != SessionState::INPUTS_RESERVED || session.attempt_ids != std::vector<uint256>{attempt_id} ||
+        !session.final_txid.IsNull() || !session.recovery_txid.IsNull() ||
+        session.canonical_request_hash != Hash(attempt.quote_request) ||
+        batch.ReadPaymasterIdentityWithStatus(identity) != DatabaseReadStatus::FOUND ||
+        identity.provider_id != attempt.provider_id || identity.identity_key != attempt.provider_identity_key) {
+        error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+        return false;
+    }
+    CMutableTransaction original;
+    uint256 authority;
+    if (!LoadProviderFirstSignedTemplate(attempt, now, original, authority, error) ||
+        !ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED, true, error)) return false;
+
+    const auto sources = [&] {
+        auto inputs = attempt.provider_manifest.provider_carrier_inputs;
+        inputs.insert(inputs.end(), attempt.provider_manifest.provider_dgb_inputs.begin(),
+                      attempt.provider_manifest.provider_dgb_inputs.end());
+        return inputs;
+    }();
+    ProviderBudgetLedger ledger;
+    std::vector<ProviderPoolEntry> pool;
+    if (!batch.ReadPaymasterProviderBudgetLedger(ledger) || !batch.ReadPaymasterProviderPool(pool) ||
+        !ValidateProviderPoolEntries(pool, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_CAPACITY_CONFLICT";
+        return false;
+    }
+    std::set<COutPoint> expected{sources.begin(), sources.end()};
+    for (const ProviderPoolEntry& entry : pool) {
+        if (entry.reservation_id != attempt.commit_key) continue;
+        if (entry.purpose != PoolPurpose::OPERATIONAL || entry.state != PoolEntryState::RESERVED ||
+            expected.erase(entry.outpoint) != 1) {
+            error = "PAYMASTER_PROVIDER_FIRST_CAPACITY_CONFLICT";
+            return false;
+        }
+    }
+    if (!expected.empty()) {
+        error = "PAYMASTER_PROVIDER_FIRST_CAPACITY_CONFLICT";
+        return false;
+    }
+    LOCK(cs_main);
+    const CTransaction transaction{original};
+    if (!proof.Recheck(m_wallet, transaction, attempt.provider_id, authority, error) ||
+        !PreparePaymasterConflictPool(m_wallet, batch, transaction, sources, attempt.commit_key, now,
+                                     /*allow_uncommitted=*/true, pool, error) ||
+        !SpendProviderBudget(ledger, attempt.commit_key, now, error)) return false;
+    if (!ApplyState(attempt, AttemptState::CONFLICTED, StateRule::PROVIDER_FIRST_CONFLICT) ||
+        !ApplyState(session, SessionState::CONFLICTED, StateRule::PROVIDER_FIRST_CONFLICT)) {
+        error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+        return false;
+    }
+    attempt.updated_at = std::max(attempt.updated_at, now);
+    session.updated_at = std::max(session.updated_at, now);
+    session.pending_phase = PendingPhase::NONE;
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterConflictClosure(proof.Record()) || !batch.WritePaymasterProviderPool(pool) ||
+        !batch.WritePaymasterProviderBudgetLedger(ledger) || !batch.WritePaymasterAttempt(attempt) ||
+        !batch.WritePaymasterSession(session)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    return CommitWithPaymasterAuthorizationProtection(m_wallet, batch, true, error);
+}
+
 bool PaymasterStore::PruneSession(const std::string& request_id, std::string& error,
                                  int64_t unsigned_expiry_time, bool& pruned,
                                  const AlternativeRecoveryRecord* observed_recovery,

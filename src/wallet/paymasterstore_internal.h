@@ -470,7 +470,10 @@ bool RestoreClientRecoveryFeeReservations(WalletBatch& batch,
 bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
                           PaymentIntent& intent,
                           int64_t now,
+                          CollaborativeSigningOrder order,
                           std::string& error);
+bool LoadProviderFirstSignedTemplate(const ProviderAttempt& attempt, int64_t now,
+                                    CMutableTransaction& transaction, uint256& authority, std::string& error);
 
 } // namespace wallet::paymaster_store::internal
 

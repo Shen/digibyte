@@ -33,6 +33,10 @@ uint256 CanonicalClientRequestHash(
     const std::optional<RestrictedServiceDescriptor>& descriptor,
     const std::optional<SponsorshipCapability>& capability);
 
+/** Bind the public order to provider-first signing without changing legacy
+ * request identities. */
+uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash);
+
 /** Replay metadata describes existing authority; it grants no acceptance,
  * signature, refreshed deadline or provider selection. */
 bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
@@ -105,6 +109,12 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     const PaymentIntentParameters& parameters,
     int64_t now,
     std::string& error);
+std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
+    const OfferCandidate& offer,
+    const PaymentIntentParameters& parameters,
+    int64_t now,
+    CollaborativeSigningOrder order,
+    std::string& error);
 
 /** Attach externally produced input-control signatures and validate the exact
  * request envelope. Private keys never cross this API boundary. */
@@ -115,6 +125,15 @@ std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
     std::optional<RestrictedServiceDescriptor> restricted_descriptor,
     std::optional<SponsorshipCapability> restricted_capability,
     int64_t now,
+    std::string& error);
+std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
+    PaymentIntent intent,
+    const std::vector<XOnlyPubKey>& user_output_keys,
+    const std::vector<std::vector<unsigned char>>& input_signatures,
+    std::optional<RestrictedServiceDescriptor> restricted_descriptor,
+    std::optional<SponsorshipCapability> restricted_capability,
+    int64_t now,
+    CollaborativeSigningOrder order,
     std::string& error);
 
 /** Validate all response bindings before any quote is persisted or shown to

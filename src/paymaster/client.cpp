@@ -52,12 +52,21 @@ uint256 CanonicalClientRequestHash(
     return hasher.GetSHA256();
 }
 
+uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Client Order v1");
+    hasher << public_request_hash;
+    return hasher.GetSHA256();
+}
+
 bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const PaymentSession& session, const PaymentIntent* intent,
     const uint256& expected_genesis, std::string& error)
 {
     error.clear();
-    if ((order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) || session.provider_side ||
+    const bool provider_first{order.version == ClientPaymentOrder::PROVIDER_FIRST_VERSION};
+    if ((!provider_first && order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) ||
+        session.provider_side ||
         order.preferred_provider.IsNull() != order.preferred_offer.IsNull() ||
         order.genesis_hash != expected_genesis ||
         order.request_id != session.request_id || !IsCanonicalRequestId(order.request_id) ||
@@ -84,11 +93,13 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     }
     // The existing hash implementation remains the sole definition of material
     // request identity. Replay metadata must prove it describes that same order.
-    if (CanonicalClientRequestHash(order.request_id, order.recipient_script,
+    const uint256 public_request_hash{CanonicalClientRequestHash(order.request_id, order.recipient_script,
             order.requested_amount, order.maximum_service_fee, order.user_inputs,
             order.fee_mode, order.privacy, order.selection, order.maximum_attempts,
-            order.subtract_fee, order.send_all, std::nullopt, std::nullopt, std::nullopt) != session.canonical_request_hash ||
-        (intent && (intent->version != PaymentIntent::CURRENT_VERSION || intent->genesis_hash != expected_genesis ||
+            order.subtract_fee, order.send_all, std::nullopt, std::nullopt, std::nullopt)};
+    const auto signing_order{provider_first ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST};
+    if ((provider_first ? ProviderFirstClientRequestHash(public_request_hash) : public_request_hash) != session.canonical_request_hash ||
+        (intent && (!PaymentIntentMatchesSigningOrder(*intent, signing_order) || intent->genesis_hash != expected_genesis ||
             intent->session_id != session.session_id ||
             intent->request_id != session.request_id ||
             intent->canonical_request_hash != session.canonical_request_hash ||
@@ -156,6 +167,16 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     int64_t now,
     std::string& error)
 {
+    return BuildUnsignedPaymentIntent(offer, parameters, now, CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
+    const OfferCandidate& offer,
+    const PaymentIntentParameters& parameters,
+    int64_t now,
+    CollaborativeSigningOrder order,
+    std::string& error)
+{
     const OfferTerms& terms = offer.terms;
     const auto expected_fee = ComputePaymasterFee(
         offer.payment, terms.fee_rate_bps,
@@ -196,6 +217,9 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     }
 
     PaymentIntent intent;
+    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        intent.version = PaymentIntent::PROVIDER_FIRST_VERSION;
+    }
     intent.genesis_hash = parameters.genesis_hash;
     intent.provider_id = offer.provider_id;
     intent.request_id = parameters.request_id;
@@ -212,6 +236,10 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     intent.offer_id = terms.offer_id;
     intent.funding_model = terms.funding_model;
     intent.sponsorship_scope = terms.scope;
+    if (!PaymentIntentMatchesSigningOrder(intent, order)) {
+        error = "PAYMASTER_INVALID_SIGNING_ORDER";
+        return std::nullopt;
+    }
     intent.policy_hash = terms.policy_hash;
     intent.sponsorship_authorization_hash = parameters.sponsorship_authorization_hash;
     intent.expires_at = parameters.expires_at;
@@ -228,6 +256,21 @@ std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
     int64_t now,
     std::string& error)
 {
+    return FinalizeQuoteRequest(std::move(intent), user_output_keys, input_signatures,
+        std::move(restricted_descriptor), std::move(restricted_capability), now,
+        CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
+    PaymentIntent intent,
+    const std::vector<XOnlyPubKey>& user_output_keys,
+    const std::vector<std::vector<unsigned char>>& input_signatures,
+    std::optional<RestrictedServiceDescriptor> restricted_descriptor,
+    std::optional<SponsorshipCapability> restricted_capability,
+    int64_t now,
+    CollaborativeSigningOrder order,
+    std::string& error)
+{
     if (input_signatures.size() != intent.user_dd_inputs.size()) {
         error = "PAYMASTER_INVALID_INTENT_SIGNATURE_COUNT";
         return std::nullopt;
@@ -238,14 +281,15 @@ std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
         intent.user_input_proofs.push_back(
             UserInputControlProof{intent.user_dd_inputs[index], input_signatures[index]});
     }
-    if (!ValidatePaymentIntent(intent, intent.genesis_hash, now, user_output_keys, error)) {
+    if (!ValidatePaymentIntent(intent, intent.genesis_hash, now, user_output_keys, order, error)) {
         return std::nullopt;
     }
     PaymasterQuoteRequest request;
+    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) request.version = PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
     request.intent = std::move(intent);
     request.restricted_descriptor = std::move(restricted_descriptor);
     request.restricted_capability = std::move(restricted_capability);
-    if (!ValidateQuoteRequestEnvelope(request, request.intent.genesis_hash, now, error)) {
+    if (!ValidateQuoteRequestEnvelope(request, request.intent.genesis_hash, now, order, error)) {
         return std::nullopt;
     }
     error.clear();
@@ -261,7 +305,14 @@ bool ValidateQuoteResponseForRequest(
     int64_t now,
     std::string& error)
 {
-    if (!ValidateQuoteResponseEnvelope(response, request.intent.genesis_hash, now, error)) return false;
+    const auto order{request.version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION
+        ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST};
+    if ((order == CollaborativeSigningOrder::USER_FIRST && !IsSupportedDirectProtocolVersion(request.version)) ||
+        !PaymentIntentMatchesSigningOrder(request.intent, order)) {
+        error = "PAYMASTER_INVALID_SIGNING_ORDER";
+        return false;
+    }
+    if (!ValidateQuoteResponseEnvelope(response, request.intent.genesis_hash, now, order, error)) return false;
     if (response.request_id != request.intent.request_id ||
         response.session_id != request.intent.session_id) {
         error = "PAYMASTER_QUOTE_RESPONSE_SESSION_MISMATCH";

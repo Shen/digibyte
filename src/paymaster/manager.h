@@ -105,7 +105,9 @@ using DirectPayload = std::variant<PaymasterCapacityRequest,
                                    AlternativeRecoveryRequest,
                                    AlternativeRecoveryResponse,
                                    AlternativeRecoverySubmit,
-                                   AlternativeRecoveryResultMessage>;
+                                   AlternativeRecoveryResultMessage,
+                                   ProviderFirstSignatureRequest,
+                                   ProviderFirstSignatureResponse>;
 
 enum class DirectEnqueueResult : uint8_t {
     ACCEPTED,
@@ -434,6 +436,8 @@ public:
      * even if a local failure retains the message. Call under the provider work guard;
      * observation-only callers use the stable type-specific leases above/below. */
     DirectMessageLease LeaseProviderSubmit(const PaymasterId& provider_id);
+    DirectMessageLease LeaseProviderFirstSignatureResponses(const std::string& request_id,
+        const uint256& session_id, const PaymasterId& provider_id, size_t maximum);
     std::vector<DirectMessage> TakeResults(const std::string& request_id,
                                            const uint256& session_id,
                                            const PaymasterId& provider_id,
@@ -680,7 +684,7 @@ private:
     // Ephemeral dispatch cursors, bounded by queued providers/groups and pruned
     // before selection. Separate types cannot reset each other's fair rotation.
     // Never authorizes, acknowledges or persists a payment.
-    std::map<PaymasterId, ProviderDispatchCursor<2>> m_submit_dispatch_cursors GUARDED_BY(m_direct_mutex);
+    std::map<PaymasterId, ProviderDispatchCursor<3>> m_submit_dispatch_cursors GUARDED_BY(m_direct_mutex);
     std::map<PaymasterId, ProviderDispatchCursor<3>> m_request_dispatch_cursors GUARDED_BY(m_direct_mutex);
 };
 

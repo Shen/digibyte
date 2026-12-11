@@ -73,12 +73,30 @@ bool SignCollaborativePSBTForParty(
     int64_t valid_until,
     std::string& error);
 
+/** Sign one role in the specified order. The caller must establish the order
+ * from trusted authority and commit any new witnesses before exposing them. */
+bool SignCollaborativePSBTForParty(
+    CWallet& wallet,
+    PartiallySignedTransaction& psbt,
+    const DigiDollar::Paymaster::CollaborativePSBTTemplate& trusted_template,
+    DigiDollar::Paymaster::SigningParty party,
+    DigiDollar::Paymaster::CollaborativeSigningOrder order,
+    int64_t valid_until,
+    std::string& error);
+
 /** Resolve each USER_DD prevout to its wallet-owned BIP86 key and attach a
  * domain-separated control proof. No partial proof set is returned on error. */
 bool SignPaymentIntentInputs(
     CWallet& wallet,
     DigiDollar::Paymaster::PaymentIntent& intent,
     int64_t now,
+    std::vector<XOnlyPubKey>& output_keys,
+    std::string& error);
+bool SignPaymentIntentInputs(
+    CWallet& wallet,
+    DigiDollar::Paymaster::PaymentIntent& intent,
+    int64_t now,
+    DigiDollar::Paymaster::CollaborativeSigningOrder order,
     std::vector<XOnlyPubKey>& output_keys,
     std::string& error);
 

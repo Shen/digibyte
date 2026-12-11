@@ -3,6 +3,43 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Provider-first approval and signature retention (2026-12-11)
+
+A focused Windows x64 Release rebuild and relink passed 130 cases with 20,734
+assertions. Three additional cases passed with 326 assertions and covered
+concurrent quote admission, contention for one pool slot, and mature
+active-chain conflict evidence. The provider tests covered failed commits, exact replay after
+restart, refusal of an older backup, authenticated cancellation before
+signature exposure, and settlement after an active-chain input conflict
+reaches the safety depth. The client test verified durable approval and
+provider response bytes across reopen with the client transaction witness
+still absent. The native and Python vector readers passed 14 fixed cases,
+including V7 paid and public-sponsored requests and two downgrade cases.
+The relinked daemon ran the existing paid and sponsored descriptor privacy
+tests and descriptor failover test on the legacy payment path.
+
+The provider-first capability remains disabled pending accounting for
+confirmed provider-first payments and an activated end-to-end Regtest.
+Logs are in `.ai/paymaster-plan-baseline/`.
+
+## Role-restricted signing in either sequence (2026-12-10)
+
+A targeted Windows x64 Release rebuild of the Paymaster PSBT validator, wallet
+signer and two PSBT test translation units passed 14 cases with 1,367
+assertions. The wallet test covers producing a provider-only PSBT, rejecting a
+wrong first signer and a corrupt provider witness, and retaining the exact
+provider witness through client signing. A daemon relinked with the two
+changed production objects passed both descriptor public-data comparisons
+and the descriptor failover test on the existing payment path.
+
+A subsequent focused Windows x64 Release build passed 121 client, wire and
+transport cases with 19,637 assertions. They cover a proof bound to the Direct
+channel and signing order, the V3 order hash, the V7 approval bound to the exact
+quote, and rejection of a reply that carries a client witness. The mode still
+requires the live provider worker and its durable response and replay transition.
+The relinked daemon passed both descriptor public-data comparisons and the
+descriptor failover test using the legacy payment path.
+
 ## Wire and public-data baseline (2026-12-10)
 
 The Windows x64 Release baseline uses product source at `0a2960cfba`. A targeted

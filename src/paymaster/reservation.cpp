@@ -245,6 +245,8 @@ bool StateRuleAllows(StateRule rule, SessionState from, SessionState to)
         return to == SessionState::INPUTS_RESERVED && CanReturnUnsignedToReservation(from);
     case StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE:
         return from == SessionState::PENDING_PROVIDER && to == SessionState::FAILED;
+    case StateRule::PROVIDER_FIRST_CONFLICT:
+        return from == SessionState::INPUTS_RESERVED && to == SessionState::CONFLICTED;
     }
     return false;
 }
@@ -262,12 +264,15 @@ bool StateRuleAllows(StateRule rule, AttemptState from, AttemptState to)
     case StateRule::RETURN_TO_RESERVATION: return false;
     case StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE:
         return from == AttemptState::USER_SIGNED && to == AttemptState::REJECTED;
+    case StateRule::PROVIDER_FIRST_CONFLICT:
+        return from == AttemptState::QUOTED && to == AttemptState::CONFLICTED;
     }
     return false;
 }
 
 bool ApplyState(PaymentSession& session, SessionState to, StateRule rule)
 {
+    if (rule == StateRule::PROVIDER_FIRST_CONFLICT && !session.provider_side) return false;
     if (rule == StateRule::CLIENT_LOCAL_SIGNATURE_CLOSURE &&
         (session.provider_side || session.pending_phase != PendingPhase::CLIENT_SIGNATURE_LOCAL)) return false;
     if (!StateRuleAllows(rule, session.state, to)) return false;
@@ -277,6 +282,7 @@ bool ApplyState(PaymentSession& session, SessionState to, StateRule rule)
 
 bool ApplyState(ProviderAttempt& attempt, AttemptState to, StateRule rule)
 {
+    if (rule == StateRule::PROVIDER_FIRST_CONFLICT && attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION) return false;
     if (!StateRuleAllows(rule, attempt.state, to)) return false;
     attempt.state = to;
     return true;

@@ -161,7 +161,7 @@ bool DecodeStoredCapacityResponse(
     }
     if (CanonicalBytes(proof) != response ||
         !ValidateProviderIdentityRecord(identity) ||
-        !ValidateCapacityProofEnvelope(proof, request, now, error) ||
+        !ValidateCapacityProofEnvelope(proof, request, now, SigningOrderForDirectVersion(request.version), error) ||
         proof.genesis_hash != expected_genesis || proof.provider_id != identity.provider_id ||
         !identity.identity_key.VerifySchnorr(GetCapacityProofSignatureHash(proof),
                                              proof.identity_signature)) {
@@ -1366,7 +1366,8 @@ bool BuildPaymasterCapacityProof(CWallet& wallet,
         error = "PAYMASTER_INVALID_CAPACITY_PARAMETERS";
         return false;
     }
-    if (!ValidateCapacityRequestEnvelope(request, expected_genesis, now, error)) return false;
+    const auto order{SigningOrderForDirectVersion(request.version)};
+    if (!ValidateCapacityRequestEnvelope(request, expected_genesis, now, order, error)) return false;
     if (selected_entries.empty() || selected_entries.size() > MAX_CAPACITY_DGB_INPUTS + 1 ||
         !ValidateProviderPoolEntries(selected_entries, error)) {
         if (error.empty()) error = "PAYMASTER_INVALID_CAPACITY_SLOT";
@@ -1510,7 +1511,7 @@ bool BuildPaymasterCapacityProof(CWallet& wallet,
         error = "PAYMASTER_CAPACITY_IDENTITY_SIGNING_FAILED";
         return false;
     }
-    if (!ValidateCapacityProofEnvelope(proof, request, now, error)) return false;
+    if (!ValidateCapacityProofEnvelope(proof, request, now, order, error)) return false;
     error.clear();
     return true;
 }
@@ -1533,7 +1534,8 @@ bool ReserveAndBuildPaymasterCapacityProof(
     proof = {};
     reserved.clear();
     if (tip_height < 0 || minimum_confirmations <= 0 || now <= 0 ||
-        !ValidateCapacityRequestEnvelope(request, expected_genesis, now, error)) {
+        !ValidateCapacityRequestEnvelope(request, expected_genesis, now,
+                                         SigningOrderForDirectVersion(request.version), error)) {
         if (error.empty()) error = "PAYMASTER_INVALID_CAPACITY_RESERVATION";
         return false;
     }

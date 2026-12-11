@@ -24,6 +24,7 @@
 #include <wallet/paymasterpsbt.h>
 #include <wallet/paymastersessionindex.h>
 #include <wallet/paymasterstore.h>
+#include <wallet/paymasterstore_internal.h>
 #include <wallet/transaction.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
@@ -926,6 +927,19 @@ static bool SettleDefeatedProviderSignedAttempt(
 {
     settled = false;
     PaymasterStore store{wallet};
+    if (attempt.version == ProviderAttempt::PROVIDER_FIRST_VERSION) {
+        CMutableTransaction original;
+        uint256 authority;
+        if (!paymaster_store::internal::LoadProviderFirstSignedTemplate(attempt, now, original, authority, error)) return false;
+        const auto proof = ObservePaymasterInputConflict(wallet, CTransaction{original}, attempt.provider_id,
+                                                       authority, now, error);
+        if (!proof) {
+            if (error == "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED") error.clear();
+            return error.empty();
+        }
+        settled = store.SettleProviderFirstConflict(attempt.attempt_id, *proof, now, error);
+        return settled;
+    }
     PaymentSession session;
     PaymasterResult signed_result;
     ProviderCommitRecord candidate;

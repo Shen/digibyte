@@ -829,7 +829,10 @@ bool PaymasterStore::ListProviderSignedAttemptsWithoutCommitPage(
                 // unusable and is skipped fail-closed.
                 continue;
             }
-            if (attempt.state != AttemptState::PROVIDER_SIGNED) continue;
+            const bool provider_first_conflict{scan == PaymasterScan::PROVIDER_SIGNED_CONFLICTS &&
+                attempt.version == ProviderAttempt::PROVIDER_FIRST_VERSION && attempt.state == AttemptState::QUOTED &&
+                (attempt.provider_signed_at != 0 || !attempt.provider_signed_result.empty())};
+            if (attempt.state != AttemptState::PROVIDER_SIGNED && !provider_first_conflict) continue;
             ProviderCommitRecord commit;
             const DatabaseReadStatus commit_status{
                 batch.ReadPaymasterProviderCommitWithStatus(

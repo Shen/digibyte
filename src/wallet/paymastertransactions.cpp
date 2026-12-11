@@ -222,8 +222,17 @@ DigiDollar::Paymaster::DirectKey PaymentChannelKey(
     const CWallet& wallet, const DigiDollar::Paymaster::PaymentSession& session,
     const DigiDollar::Paymaster::PaymasterId& provider)
 {
+    return PaymentChannelKey(wallet, session, provider, CollaborativeSigningOrder::USER_FIRST);
+}
+
+DigiDollar::Paymaster::DirectKey PaymentChannelKey(
+    const CWallet& wallet, const DigiDollar::Paymaster::PaymentSession& session,
+    const DigiDollar::Paymaster::PaymasterId& provider, CollaborativeSigningOrder order)
+{
+    const auto purpose{order == CollaborativeSigningOrder::PROVIDER_FIRST
+        ? DirectPurpose::PROVIDER_FIRST_PAYMENT : DirectPurpose::PAYMENT};
     return {wallet.m_paymaster_transport_owner.GetHex(),
-            session.session_id.GetHex() + ":" + provider.GetHex(), false, provider};
+            session.session_id.GetHex() + ":" + provider.GetHex(), false, provider, purpose};
 }
 
 DigiDollar::Paymaster::DirectKey RecoveryChannelKey(

@@ -68,6 +68,15 @@ static constexpr uint16_t PROTOCOL_VERSION{6};
  * Discovery announcements and direct-channel negotiation still require V6.
  */
 static constexpr uint16_t LEGACY_DIRECT_PROTOCOL_VERSION{5};
+/** Provider-first messages bind a different authorization sequence. Legacy
+ * Direct handlers must never accept this version for financial messages. */
+static constexpr uint16_t PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION{7};
+
+enum class CollaborativeSigningOrder : uint8_t {
+    USER_FIRST,
+    PROVIDER_FIRST,
+};
+
 /** Canonical UUID length; bound decoding before any string allocation. */
 static constexpr size_t MAX_REQUEST_ID_LENGTH{36};
 
@@ -85,6 +94,8 @@ static constexpr uint32_t CAP_DIRECT_CONNECTION{1U << 0};
  * changes transport negotiation only; retained V5/V6 financial artifacts keep
  * their original serialization and signature hashes. */
 static constexpr uint32_t CAP_CHANNEL_AUTH{1U << 1};
+/** Provider-first capability in signed Announcement::capability_flags. */
+static constexpr uint32_t ANNOUNCEMENT_CAP_PROVIDER_FIRST{1U << 0};
 static constexpr uint32_t MAX_RATE_BPS{10000};
 static constexpr int64_t MAX_DD_OUTPUT_CENTS{10000000};
 static constexpr int64_t ANNOUNCEMENT_TTL_SECONDS{600};

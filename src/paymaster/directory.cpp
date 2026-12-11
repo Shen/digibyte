@@ -206,6 +206,14 @@ bool Directory::Contains(const PaymasterId& provider_id) const
     return m_announcements.count(provider_id) != 0;
 }
 
+bool Directory::SupportsProviderFirst(const PaymasterId& provider_id, int64_t now) const
+{
+    LOCK(m_mutex);
+    const auto entry = m_announcements.find(provider_id);
+    return entry != m_announcements.end() && entry->second.expires_at > now &&
+           (entry->second.capability_flags & ANNOUNCEMENT_CAP_PROVIDER_FIRST) != 0;
+}
+
 bool Directory::HasAdmissionOutpointConflict(const Announcement& announcement,
                                              const PaymasterId& provider_id,
                                              int64_t now) const

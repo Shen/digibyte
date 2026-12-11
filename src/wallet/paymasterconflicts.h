@@ -51,10 +51,12 @@ bool ReadSettledPaymasterConflict(CWallet& wallet, WalletBatch& batch, const uin
     const uint256& provider, const uint256& authority, bool& settled, std::string& error,
     std::optional<PaymasterInputConflictProof>* snapshot = nullptr);
 /** Prepare an accounting after-image without writes. Settled sources remain
- * present until their new dispositions commit, including at a full pool. */
+ * present until their new dispositions commit, including at a full pool.
+ * The caller must independently verify the exact reservation before allowing
+ * uncommitted inputs. */
 bool PreparePaymasterConflictPool(CWallet& wallet, WalletBatch& batch,
     const CTransaction& original, const std::vector<COutPoint>& sources, const uint256& owner,
-    int64_t now, bool pending_native, std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& pool,
+    int64_t now, bool allow_uncommitted, std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& pool,
     std::string& error);
 bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& closed, std::string& error);
 /** Close provider-signed attempts without a ProviderCommit whose exact final

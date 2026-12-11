@@ -127,6 +127,8 @@ public:
     bool AcceptsSequence(const PaymasterId& provider_id, uint64_t sequence) const;
     /** Whether an announcement for this identity is currently stored. */
     bool Contains(const PaymasterId& provider_id) const;
+    /** Read the capability only from an active, validated announcement. */
+    bool SupportsProviderFirst(const PaymasterId& provider_id, int64_t now) const;
     /** Cheap admission-outpoint conflict precheck before chainstate proof
      * validation. AddValidated repeats it atomically with insertion. */
     bool AcceptsAdmissionOutpoints(const Announcement& announcement, int64_t now) const;

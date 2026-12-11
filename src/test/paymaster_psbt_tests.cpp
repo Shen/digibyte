@@ -202,6 +202,15 @@ BOOST_FIXTURE_TEST_CASE(final_witness_requires_default_sighash_independently_of_
                 BOOST_CHECK_EQUAL(ValidateFinalCollaborativeTransaction(final, transaction.GetHash(),
                     transaction.GetWitnessHash(), trusted, error), expected);
                 if (!expected) BOOST_CHECK_EQUAL(error, "PAYMASTER_PSBT_SIGHASH");
+
+                auto provider_only = trusted.psbt;
+                provider_only.inputs[1].final_script_witness = final.vin[1].scriptWitness;
+                provider_only.inputs[1].sighash_type.reset();
+                const bool valid_provider_only = changed_input == 0 || expected;
+                BOOST_CHECK_EQUAL(ValidateCollaborativePSBT(provider_only, trusted,
+                    CollaborativeSignatureStage::PROVIDER_SIGNED, error), valid_provider_only);
+                if (!valid_provider_only) BOOST_CHECK_EQUAL(error, "PAYMASTER_PSBT_SIGHASH");
+
                 for (const bool explicit_sighash : {true, false}) {
                     auto candidate = trusted.psbt;
                     for (size_t index = 0; index < candidate.inputs.size(); ++index) {

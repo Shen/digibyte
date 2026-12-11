@@ -25,6 +25,8 @@
 
 namespace DigiDollar::Paymaster {
 class ExactFinalTransactionProof;
+struct ProviderFirstSignatureRequest;
+struct ProviderFirstSignatureResponse;
 }
 
 namespace wallet {
@@ -421,6 +423,15 @@ public:
                                    const uint256& manifest_id,
                                    int64_t now,
                                    std::string& error);
+    bool AcceptClientAuthorization(const std::string& request_id,
+                                   const uint256& attempt_id,
+                                   const uint256& manifest_id,
+                                   int64_t now,
+                                   const DigiDollar::Paymaster::ProviderFirstSignatureRequest* approval,
+                                   std::string& error);
+    bool StoreClientProviderFirstResponse(
+        const uint256& attempt_id, const DigiDollar::Paymaster::ProviderFirstSignatureResponse& response,
+        int64_t now, std::string& error);
     bool GetAttempt(const uint256& attempt_id,
                     DigiDollar::Paymaster::ProviderAttempt& attempt) const;
     bool GetAttemptByTemplateCommitment(
@@ -455,6 +466,16 @@ public:
         DigiDollar::Paymaster::PaymasterCapacityRequest& capacity_request,
         DigiDollar::Paymaster::PaymasterCapacityProof& capacity_proof,
         std::string& error) const;
+
+    /** Return the durable response for this exact approval. On a miss, an
+     * optional candidate can be committed after the caller has checked the
+     * live chain and run the role-limited signer. The store rechecks the
+     * exact quote, approval, capacity and budget before publishing any bytes. */
+    bool CommitProviderFirstSignature(
+        const DigiDollar::Paymaster::ProviderFirstSignatureRequest& approval,
+        const DigiDollar::Paymaster::ProviderFirstSignatureResponse* candidate,
+        const uint256& expected_genesis, int64_t now,
+        std::vector<unsigned char>& durable_response, std::string& error);
 
     /** Atomically close a provider-side quote and release only its bound pool
      * and budget after proving no provider payment signature exists. Received
@@ -881,6 +902,8 @@ public:
      * their current exact wallet observation is below the safety depth. */
     bool PruneFinalSession(const std::string& request_id, std::string& error);
     bool SettleProviderConflict(const DigiDollar::Paymaster::ProviderCommitRecord& commit,
+        const PaymasterInputConflictProof& proof, int64_t now, std::string& error);
+    bool SettleProviderFirstConflict(const uint256& attempt_id,
         const PaymasterInputConflictProof& proof, int64_t now, std::string& error);
 
 private:

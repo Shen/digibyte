@@ -76,6 +76,9 @@ enum class ReservationRole : uint8_t {
  * Missing legacy records must not be reconstructed from frontend defaults. */
 struct ClientPaymentOrder {
     static constexpr uint16_t CURRENT_VERSION{2};
+    /** Same field layout as v2, with a different immutable signing order
+     * and canonical request hash. */
+    static constexpr uint16_t PROVIDER_FIRST_VERSION{3};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -94,6 +97,12 @@ struct ClientPaymentOrder {
     bool send_all{false};
     uint256 preferred_provider;
     uint256 preferred_offer;
+
+    CollaborativeSigningOrder SigningOrder() const
+    {
+        return version == PROVIDER_FIRST_VERSION ? CollaborativeSigningOrder::PROVIDER_FIRST
+                                                 : CollaborativeSigningOrder::USER_FIRST;
+    }
 
     SERIALIZE_METHODS(ClientPaymentOrder, obj)
     {
@@ -420,6 +429,14 @@ struct ProviderAuthorizationManifest {
 
 struct ProviderAttempt {
     static constexpr uint16_t CURRENT_VERSION{15};
+    /** A provider-first quote uses the same outer layout, with the signing
+     * order pinned by the record version and the signed quote request. */
+    static constexpr uint16_t PROVIDER_FIRST_VERSION{16};
+
+    static constexpr bool SupportsVersion(uint16_t version)
+    {
+        return version == CURRENT_VERSION || version == PROVIDER_FIRST_VERSION;
+    }
 
     uint16_t version{CURRENT_VERSION};
     uint256 session_id;
@@ -462,9 +479,10 @@ struct ProviderAttempt {
     /** Time at which the provider input signature was created. This is a
      * durable authorization boundary, not the later database-commit time. */
     int64_t provider_signed_at{0};
-    /** Canonical, identity-signed FINAL_COMMITTED PaymasterResult prepared at
-     * provider_signed_at. It stays private inside the attempt until the exact
-     * ProviderCommit is atomically persisted. */
+    /** For v15, a canonical FINAL_COMMITTED PaymasterResult prepared at
+     * provider_signed_at. For v16, the canonical identity-signed
+     * ProviderFirstSignatureResponse, kept with the quoted attempt until
+     * settlement. The record version determines the only permitted encoding. */
     std::vector<unsigned char> provider_signed_result;
     /** First canonical provider-signed capacity claim observed for this exact
      * client attempt. This is an equivocation/replay barrier only: it is never
@@ -474,6 +492,12 @@ struct ProviderAttempt {
      * client attempt. This is evidence-only and must never substitute for the
      * fully validated signed_quote or an authorization manifest. */
     std::vector<unsigned char> quote_response_claim_candidate;
+
+    CollaborativeSigningOrder SigningOrder() const
+    {
+        return version == PROVIDER_FIRST_VERSION ? CollaborativeSigningOrder::PROVIDER_FIRST
+                                                 : CollaborativeSigningOrder::USER_FIRST;
+    }
 
     SERIALIZE_METHODS(ProviderAttempt, obj)
     {
@@ -606,6 +630,7 @@ enum class StateRule : uint8_t {
     PROVIDER_UNSIGNED_CLOSURE, //!< CanCloseUnsigned(PROVIDER, ...); a session closes as FAILED
     RETURN_TO_RESERVATION,     //!< CanReturnUnsignedToReservation; sessions only
     CLIENT_LOCAL_SIGNATURE_CLOSURE, //!< Store proved the signature remained local.
+    PROVIDER_FIRST_CONFLICT,   //!< Store proved a mature conflict with the provider-signed template.
 };
 /** Whether `rule` allows from -> to. An unchanged known state is always
  * allowed, because it changes nothing. A rule that does not apply to the

@@ -199,7 +199,7 @@ inline const char* DirectStateName(DirectState state)
     return "failed";
 }
 
-enum class DirectPurpose : uint8_t { PAYMENT, DIAGNOSTIC };
+enum class DirectPurpose : uint8_t { PAYMENT, DIAGNOSTIC, PROVIDER_FIRST_PAYMENT };
 
 /** owner is a random wallet-load identifier, never a wallet name. operation
  * binds a request/provider/phase (or recovery); endpoints alone are not keys. */

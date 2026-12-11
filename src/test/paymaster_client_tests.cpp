@@ -10,6 +10,7 @@
 #include <netbase.h>
 #include <paymaster/client.h>
 #include <paymaster/provider.h>
+#include <paymaster/reservation.h>
 #include <script/standard.h>
 #include <test/util/setup_common.h>
 
@@ -565,6 +566,63 @@ BOOST_AUTO_TEST_CASE(quote_request_is_bound_to_persistent_session_and_user_input
     BOOST_CHECK(request->intent.privacy_profile == PrivacyProfile::HIGH);
     BOOST_CHECK(request->intent.selection_mode ==
                 SelectionMode::PRIVACY_WEIGHTED);
+
+    const auto provider_first{CollaborativeSigningOrder::PROVIDER_FIRST};
+    auto proposed = BuildUnsignedPaymentIntent(offer, parameters, now, provider_first, error);
+    BOOST_REQUIRE_MESSAGE(proposed, error);
+    BOOST_CHECK_EQUAL(proposed->version, PaymentIntent::PROVIDER_FIRST_VERSION);
+    const XOnlyPubKey user_output_key{user_key.GetPubKey()};
+    BOOST_CHECK(!FinalizeQuoteRequest(*proposed, {user_output_key}, {signature},
+        std::nullopt, std::nullopt, now, provider_first, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_USER_INPUT_SIGNATURE");
+    std::vector<unsigned char> approval(64);
+    BOOST_REQUIRE(user_key.SignSchnorr(GetUserInputControlHash(*proposed, parameters.user_dd_inputs[0]),
+                                      approval, nullptr, uint256{}));
+    BOOST_CHECK(!FinalizeQuoteRequest(*proposed, {user_output_key}, {approval},
+        std::nullopt, std::nullopt, now, error));
+    auto provider_first_request = FinalizeQuoteRequest(*proposed, {user_output_key}, {approval},
+        std::nullopt, std::nullopt, now, provider_first, error);
+    BOOST_REQUIRE_MESSAGE(provider_first_request, error);
+    BOOST_CHECK_EQUAL(provider_first_request->version, PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION);
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(*provider_first_request, parameters.genesis_hash, now, error));
+    BOOST_CHECK(ValidateQuoteRequestEnvelope(*provider_first_request, parameters.genesis_hash, now, provider_first, error));
+    auto downgraded = *provider_first_request;
+    downgraded.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(downgraded, parameters.genesis_hash, now, provider_first, error));
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(downgraded, parameters.genesis_hash, now, error));
+
+    ClientPaymentOrder order;
+    order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
+    order.genesis_hash = parameters.genesis_hash;
+    order.request_id = parameters.request_id;
+    order.session_id = parameters.session_id;
+    order.recipient_script = parameters.recipient_script;
+    order.requested_amount = offer.payment;
+    order.maximum_service_fee = offer.service_fee;
+    order.user_inputs = parameters.user_dd_inputs;
+    order.fee_mode = parameters.requested_fee_mode;
+    order.privacy = parameters.privacy_profile;
+    order.selection = parameters.selection_mode;
+    order.maximum_attempts = 1;
+    const uint256 legacy_hash{CanonicalClientRequestHash(order.request_id, order.recipient_script,
+        order.requested_amount, order.maximum_service_fee, order.user_inputs, order.fee_mode, order.privacy,
+        order.selection, order.maximum_attempts, false, false, std::nullopt, std::nullopt, std::nullopt)};
+    order.canonical_request_hash = ProviderFirstClientRequestHash(legacy_hash);
+    BOOST_CHECK(order.canonical_request_hash != legacy_hash);
+    PaymentSession saved;
+    saved.request_id = order.request_id;
+    saved.session_id = order.session_id;
+    saved.requested_amount = order.requested_amount;
+    saved.canonical_request_hash = order.canonical_request_hash;
+    saved.fee_mode_requested = order.fee_mode;
+    saved.user_inputs = order.user_inputs;
+    auto bound_intent{provider_first_request->intent};
+    bound_intent.canonical_request_hash = saved.canonical_request_hash;
+    BOOST_CHECK(ValidateClientPaymentOrder(order, saved, &bound_intent, order.genesis_hash, error));
+    bound_intent.version = PaymentIntent::CURRENT_VERSION;
+    BOOST_CHECK(!ValidateClientPaymentOrder(order, saved, &bound_intent, order.genesis_hash, error));
+    order.version = ClientPaymentOrder::CURRENT_VERSION;
+    BOOST_CHECK(!ValidateClientPaymentOrder(order, saved, &bound_intent, order.genesis_hash, error));
 
     signature[0] ^= 1;
     BOOST_CHECK(!FinalizeQuoteRequest(*intent, {XOnlyPubKey{user_key.GetPubKey()}},

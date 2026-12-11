@@ -13,6 +13,7 @@
 #include <paymaster/transport.h>
 
 #include <hash.h>
+#include <util/time.h>
 
 #include <algorithm>
 #include <iterator>
@@ -40,7 +41,9 @@ uint256 GetDirectSessionKey(const DirectPayload& payload)
                    << message.intent.session_id;
         } else if constexpr (std::is_same_v<Message, PaymasterQuoteResponse>) {
             hasher << message.quote.provider_id << message.request_id << message.session_id;
-        } else if constexpr (std::is_same_v<Message, PaymasterSubmit>) {
+        } else if constexpr (std::is_same_v<Message, PaymasterSubmit> ||
+                             std::is_same_v<Message, ProviderFirstSignatureRequest> ||
+                             std::is_same_v<Message, ProviderFirstSignatureResponse>) {
             hasher << message.provider_id << message.request_id << message.session_id;
         } else if constexpr (std::is_same_v<Message, PaymasterResultMessage>) {
             hasher << message.result.provider_id << message.request_id << message.session_id;
@@ -72,6 +75,8 @@ uint256 GetDirectReplayKey(const DirectPayload& payload)
     } else if (const auto* submit = std::get_if<PaymasterSubmit>(&payload)) {
         hasher << submit->quote_id << submit->commit_key
                << submit->template_commitment;
+    } else if (const auto* request = std::get_if<ProviderFirstSignatureRequest>(&payload)) {
+        hasher << static_cast<uint8_t>(request->action);
     } else if (const auto* result = std::get_if<PaymasterResultMessage>(&payload)) {
         // Multiple monotonic provider results belong to one session, but one
         // sequence number has exactly one canonical meaning.
@@ -105,6 +110,7 @@ bool IsDirectRequestPayload(const DirectPayload& payload)
     return std::holds_alternative<PaymasterCapacityRequest>(payload) ||
            std::holds_alternative<PaymasterQuoteRequest>(payload) ||
            std::holds_alternative<PaymasterSubmit>(payload) ||
+           std::holds_alternative<ProviderFirstSignatureRequest>(payload) ||
            std::holds_alternative<AlternativeRecoveryRequest>(payload) ||
            std::holds_alternative<AlternativeRecoverySubmit>(payload);
 }
@@ -123,7 +129,9 @@ PaymasterId GetDirectProviderId(const DirectPayload& payload)
         using Message = std::decay_t<decltype(message)>;
         if constexpr (std::is_same_v<Message, PaymasterCapacityRequest> ||
                       std::is_same_v<Message, PaymasterCapacityProof> ||
-                      std::is_same_v<Message, PaymasterSubmit>) {
+                      std::is_same_v<Message, PaymasterSubmit> ||
+                      std::is_same_v<Message, ProviderFirstSignatureRequest> ||
+                      std::is_same_v<Message, ProviderFirstSignatureResponse>) {
             return message.provider_id;
         } else if constexpr (std::is_same_v<Message, PaymasterQuoteRequest>) {
             return message.intent.provider_id;
@@ -1229,10 +1237,11 @@ DirectMessageLease Manager::LeaseProviderSubmit(const PaymasterId& provider_id)
 {
     LOCK(m_direct_mutex);
     auto result = LeaseProviderMessage(provider_id, m_direct_messages, m_leased_direct_ids,
-        m_submit_dispatch_cursors, std::array<bool, 2>{true, true},
+        m_submit_dispatch_cursors, std::array<bool, 3>{true, true, true},
         [](const DirectMessage& message) -> std::optional<size_t> {
             if (std::holds_alternative<AlternativeRecoverySubmit>(message.payload)) return 0;
             if (std::holds_alternative<PaymasterSubmit>(message.payload)) return 1;
+            if (std::holds_alternative<ProviderFirstSignatureRequest>(message.payload)) return 2;
             return std::nullopt;
         });
     return DirectMessageLease{*this, std::move(result)};
@@ -1251,6 +1260,21 @@ DirectMessageLease Manager::LeaseProviderRequest(const PaymasterId& provider_id,
             return std::nullopt;
         });
     return DirectMessageLease{*this, std::move(result)};
+}
+
+DirectMessageLease Manager::LeaseProviderFirstSignatureResponses(const std::string& request_id,
+    const uint256& session_id, const PaymasterId& provider_id, size_t maximum)
+{
+    LOCK(m_direct_mutex);
+    auto messages = PeekMatchingFair(m_direct_messages, m_last_inbound_group,
+        m_last_inbound_session_by_group, maximum, [&](const DirectMessage& message) {
+            const auto* response = std::get_if<ProviderFirstSignatureResponse>(&message.payload);
+            return response && !request_id.empty() && !session_id.IsNull() && !provider_id.IsNull() &&
+                   response->request_id == request_id && response->session_id == session_id &&
+                   response->provider_id == provider_id;
+        });
+    AddDirectMessageLeases(m_leased_direct_ids, messages);
+    return DirectMessageLease{*this, std::move(messages)};
 }
 
 std::vector<DirectMessage> Manager::TakeResults(const std::string& request_id,
@@ -1502,6 +1526,8 @@ bool Manager::QueueChannelChallenge(int64_t peer_id, const ChannelChallenge& cha
     // A challenge for an identity no loaded wallet runs could never be signed;
     // it must not occupy one of the bounded handshake slots until it expires.
     if (!IsAnyProviderRunning(challenge.provider_id)) return false;
+    if (challenge.version == ChannelChallenge::PROVIDER_FIRST_VERSION &&
+        !m_directory.SupportsProviderFirst(challenge.provider_id, GetTime())) return false;
     LOCK(m_direct_mutex);
     PruneChannelExchanges(now);
     if (!Enabled() || m_channel_exchanges.size() >= MAX_DIRECT_HANDSHAKES) return false;
@@ -1663,7 +1689,8 @@ bool Manager::QueueOutboundDirectMessage(int64_t peer_id,
         serialized_size > MAX_DIRECT_INBOX_BYTES_PER_PEER - peer_bytes) {
         return false;
     }
-    if (IsDirectRequestPayload(payload)) {
+    const auto* provider_first{std::get_if<ProviderFirstSignatureRequest>(&payload)};
+    if (IsDirectRequestPayload(payload) && (!provider_first || provider_first->action == ProviderFirstAction::APPROVE)) {
         const ExpectedResponseKey expected{peer_id, GetDirectSessionKey(payload), payload.index() + 1};
         if (m_expected_responses.count(expected) == 0 && m_expected_responses.size() >= MAX_EXPECTED_DIRECT_RESPONSES) return false;
         m_expected_responses[expected] = SaturatingAddSeconds(now, 120);
@@ -2131,6 +2158,8 @@ ProviderQueueStatus Manager::GetProviderQueueStatus(
                 request->recovery_provider_id == provider_id;
         } else if (const auto* submit =
                        std::get_if<PaymasterSubmit>(&direct.payload)) {
+            status.waiting_submits += submit->provider_id == provider_id;
+        } else if (const auto* submit = std::get_if<ProviderFirstSignatureRequest>(&direct.payload)) {
             status.waiting_submits += submit->provider_id == provider_id;
         } else if (const auto* submit =
                        std::get_if<AlternativeRecoverySubmit>(

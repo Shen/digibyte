@@ -264,6 +264,34 @@ BOOST_AUTO_TEST_CASE(wallet_with_both_keys_signs_only_requested_role)
     BOOST_CHECK(ValidateCollaborativePSBT(psbt, trusted,
                                           CollaborativeSignatureStage::FULLY_SIGNED, error));
 
+    const auto provider_first{CollaborativeSigningOrder::PROVIDER_FIRST};
+    const int64_t valid_until{GetTime() + 60};
+    PartiallySignedTransaction provider_signed{trusted.psbt};
+    BOOST_CHECK(!SignCollaborativePSBTForParty(m_wallet, provider_signed, trusted,
+        SigningParty::USER, provider_first, valid_until, error));
+    BOOST_CHECK(SerializePaymasterTestArtifact(provider_signed) == SerializePaymasterTestArtifact(trusted.psbt));
+    BOOST_REQUIRE_MESSAGE(SignCollaborativePSBTForParty(m_wallet, provider_signed, trusted,
+        SigningParty::PROVIDER, provider_first, valid_until, error), error);
+    BOOST_CHECK(!PSBTInputSigned(provider_signed.inputs[0]));
+    BOOST_CHECK(PSBTInputSigned(provider_signed.inputs[1]));
+    BOOST_CHECK(ValidateCollaborativePSBT(provider_signed, trusted, CollaborativeSignatureStage::PROVIDER_SIGNED, error));
+    BOOST_CHECK(!ValidateCollaborativePSBT(provider_signed, trusted, CollaborativeSignatureStage::USER_SIGNED, error));
+    BOOST_CHECK(!ValidateCollaborativePSBT(provider_signed, trusted, CollaborativeSignatureStage::FULLY_SIGNED, error));
+
+    PartiallySignedTransaction invalid_provider_signature{provider_signed};
+    invalid_provider_signature.inputs[1].final_script_witness.stack.front()[0] ^= 1;
+    BOOST_CHECK(!SignCollaborativePSBTForParty(m_wallet, invalid_provider_signature, trusted,
+        SigningParty::USER, provider_first, valid_until, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PSBT_SIGNATURE_INVALID");
+    BOOST_CHECK(!PSBTInputSigned(invalid_provider_signature.inputs[0]));
+
+    const auto provider_witness{provider_signed.inputs[1].final_script_witness.stack};
+    BOOST_REQUIRE_MESSAGE(SignCollaborativePSBTForParty(m_wallet, provider_signed, trusted,
+        SigningParty::USER, provider_first, valid_until, error), error);
+    BOOST_CHECK(PSBTInputSigned(provider_signed.inputs[0]));
+    BOOST_CHECK(provider_signed.inputs[1].final_script_witness.stack == provider_witness);
+    BOOST_CHECK(ValidateCollaborativePSBT(provider_signed, trusted, CollaborativeSignatureStage::FULLY_SIGNED, error));
+
     CMutableTransaction final_transaction;
     PartiallySignedTransaction extraction_source{psbt};
     BOOST_REQUIRE(FinalizeAndExtractPSBT(extraction_source, final_transaction));

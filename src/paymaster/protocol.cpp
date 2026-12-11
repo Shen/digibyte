@@ -232,7 +232,18 @@ bool ValidatePaymentIntent(const PaymentIntent& intent,
                            const std::vector<XOnlyPubKey>& user_output_keys,
                            std::string& error)
 {
-    if (intent.version != PaymentIntent::CURRENT_VERSION || intent.genesis_hash != expected_genesis) {
+    return ValidatePaymentIntent(intent, expected_genesis, now, user_output_keys,
+        CollaborativeSigningOrder::USER_FIRST, error);
+}
+
+bool ValidatePaymentIntent(const PaymentIntent& intent,
+                           const uint256& expected_genesis,
+                           int64_t now,
+                           const std::vector<XOnlyPubKey>& user_output_keys,
+                           CollaborativeSigningOrder order,
+                           std::string& error)
+{
+    if (!PaymentIntentMatchesSigningOrder(intent, order) || intent.genesis_hash != expected_genesis) {
         error = "PAYMASTER_WRONG_PROTOCOL_OR_CHAIN";
         return false;
     }
@@ -389,7 +400,8 @@ bool PreflightProviderQuoteRequest(
         }
     }
     const uint256& expected_genesis = chain_params.GenesisBlock().GetHash();
-    if (!ValidateQuoteRequestEnvelope(request, expected_genesis, now, error)) {
+    const auto order{SigningOrderForDirectVersion(request.version)};
+    if (!ValidateQuoteRequestEnvelope(request, expected_genesis, now, order, error)) {
         return false;
     }
 
@@ -397,7 +409,7 @@ bool PreflightProviderQuoteRequest(
     if (!ValidateCollaborativeUserDDInputs(user_inputs, coins,
                                            candidate.user_inputs, error) ||
         !ValidatePaymentIntent(intent, expected_genesis, now,
-                               candidate.user_inputs.output_keys, error)) {
+                               candidate.user_inputs.output_keys, order, error)) {
         return false;
     }
 
