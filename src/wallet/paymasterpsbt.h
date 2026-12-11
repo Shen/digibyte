@@ -19,6 +19,13 @@ namespace wallet {
 
 class CWallet;
 
+/** Check the next active block while holding cs_main. Historical observation
+ * does not call this gate. */
+bool CheckPaymasterTransferWindow(const ChainstateManager* chainman, const CTransaction& transaction,
+                                  std::string& error);
+bool CheckPaymasterWalletTransferWindow(const CWallet& wallet, const CTransaction& transaction,
+                                        std::string& error);
+
 /** A new signature must respect manual ownership. Typed DD spends may use
  * internally protected tokens; DGB inputs retain ordinary DD protection.
  * Paymaster's own reservation reason is checked by the calling operation. */

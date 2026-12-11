@@ -30,6 +30,15 @@ std::optional<int> GetTransferExpiryHeight(const CTransaction& tx)
     return static_cast<int>(height);
 }
 
+bool SetTransferExpiryHeight(CMutableTransaction& tx, int height)
+{
+    if (tx.nVersion != MakeDigiDollarVersion(::DD_TX_TRANSFER) || tx.nLockTime != 0 ||
+        tx.vin.empty() || height <= 0 || static_cast<uint32_t>(height) >= LOCKTIME_THRESHOLD) return false;
+    tx.SetDigiDollarType(::DD_TX_TRANSFER, TRANSFER_EXPIRY_FLAG);
+    tx.vin.front().nSequence = CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG | static_cast<uint32_t>(height);
+    return true;
+}
+
 bool IsTransferExpiryActive(const Consensus::Params& params, int candidate_height)
 {
     return params.dd_transfer_expiry_height != std::numeric_limits<int>::max() &&

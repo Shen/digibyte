@@ -17,6 +17,7 @@
 class CBlockIndex;
 class ChainstateManager;
 class CTransaction;
+struct CMutableTransaction;
 class CScript;
 namespace Consensus {
     struct Params;
@@ -28,6 +29,7 @@ namespace DigiDollar {
 inline constexpr uint8_t TRANSFER_EXPIRY_FLAG{0x80};
 bool HasTransferExpiryFlag(const CTransaction& tx);
 std::optional<int> GetTransferExpiryHeight(const CTransaction& tx);
+bool SetTransferExpiryHeight(CMutableTransaction& tx, int height);
 bool IsTransferExpiryActive(const Consensus::Params& params, int candidate_height);
 /** Called for DigiDollar transactions after their existing activation gate. */
 const char* CheckTransferExpiry(const Consensus::Params& params, int candidate_height, const CTransaction& tx);

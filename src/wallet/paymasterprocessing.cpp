@@ -10,6 +10,7 @@
 #include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
+#include <consensus/digidollar.h>
 #include <digidollar/validation.h>
 #include <hash.h>
 #include <index/txindex.h>
@@ -2606,7 +2607,19 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     parameters.retry_until = SaturatingAddSeconds(now, DEFAULT_RETRY_SECONDS);
     ProviderQuoteBuildResult built;
     {
-        LOCK(cs_main);
+        LOCK2(wallet->cs_wallet, cs_main);
+        const auto* tip = node->chainman->ActiveChain().Tip();
+        const auto& consensus = Params().GetConsensus();
+        if (Params().GetChainType() == ChainType::REGTEST && tip &&
+            DigiDollar::IsTransferExpiryActive(consensus, tip->nHeight + 1) &&
+            DigiDollar::IsDigiDollarActive(tip->nHeight + 1, consensus)) {
+            constexpr int expiry_blocks{80};
+            if (!wallet->HasLastBlockHeight() || wallet->GetLastBlockHash() != tip->GetBlockHash() ||
+                tip->nHeight >= static_cast<int>(LOCKTIME_THRESHOLD) - expiry_blocks) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_TRANSFER_EXPIRY_TIP_UNAVAILABLE");
+            }
+            parameters.transfer_expiry_height = tip->nHeight + expiry_blocks;
+        }
         if (!BuildUnsignedProviderQuote(*quote_request, readiness.policy, parameters,
                                         Params(), node->chainman->ActiveChainstate().CoinsTip(),
                                         built, error)) {
@@ -2627,12 +2640,18 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     CKey identity_key;
     ProviderIdentityRecord identity;
     built.quote.identity_signature.resize(64);
-    if (!GetPaymasterIdentityKey(*wallet, identity_key, identity, error) ||
-        !identity_key.SignSchnorr(GetPaymasterQuoteSignatureHash(built.quote),
-                                  built.quote.identity_signature, nullptr,
-                                  GetRandHash())) {
+    if (!GetPaymasterIdentityKey(*wallet, identity_key, identity, error)) {
         throw ApplicationError(ErrorKind::WALLET,
                            error.empty() ? "PAYMASTER_QUOTE_SIGNING_FAILED" : error);
+    }
+    {
+        LOCK(cs_main);
+        if (!CheckPaymasterTransferWindow(node->chainman.get(), CTransaction{built.quote.unsigned_transaction}, error) ||
+            !identity_key.SignSchnorr(GetPaymasterQuoteSignatureHash(built.quote),
+                built.quote.identity_signature, nullptr, GetRandHash())) {
+            throw ApplicationError(ErrorKind::WALLET,
+                error.empty() ? "PAYMASTER_QUOTE_SIGNING_FAILED" : error);
+        }
     }
     PaymasterQuoteResponse response;
     response.version = quote_request->version;

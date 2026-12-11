@@ -225,6 +225,7 @@ struct ProviderQuoteBuildParameters {
     int64_t created_at{0};
     int64_t expires_at{0};
     int64_t retry_until{0};
+    std::optional<int> transfer_expiry_height;
 };
 
 /** Approval of one exact replacement. The input proofs authenticate the
@@ -297,7 +298,7 @@ bool BuildQuoteTransferParameters(
     std::string& error);
 
 /** Apply the signed first-input opt-in before constructing the PSBT. */
-bool ApplyQuoteFeeReplacement(const PaymentIntent& intent, const PaymasterQuote& quote,
+bool ApplyQuoteTransactionLimits(const PaymentIntent& intent, const PaymasterQuote& quote,
                               CMutableTransaction& transaction, std::string& error);
 
 /** Price the quote layout with conservative witness size and fixed-size

@@ -11,6 +11,7 @@
 
 #include <paymaster/psbt.h>
 
+#include <consensus/digidollar.h>
 #include <hash.h>
 #include <paymaster/protocol.h>
 #include <paymaster/reservation.h>
@@ -385,12 +386,14 @@ bool BuildPaymasterFeeReplacement(
             CollaborativeSignatureStage::UNSIGNED, error)) return false;
 
     const CTransaction original{*original_template.psbt.tx};
+    const bool signals_replacement = DigiDollar::HasTransferExpiryFlag(original)
+        ? DigiDollar::GetTransferExpiryHeight(original).has_value()
+        : GetDigiDollarFlags(original) == 0 && !original.vin.empty() &&
+            original.vin.front().nSequence == MAX_BIP125_RBF_SEQUENCE;
     if (!intent.AllowsFeeReplacement() || original.GetHash() != original_quote.unsigned_txid ||
         original.GetHash() != CTransaction{original_quote.unsigned_transaction}.GetHash() ||
         original_quote.template_commitment != GetCollaborativeTemplateCommitment(intent, original_quote, original_template) ||
-        GetDigiDollarTxType(original) != DD_TX_TRANSFER ||
-        GetDigiDollarFlags(original) != 0 || original.nLockTime != 0 || original.vin.empty() ||
-        original.vin.front().nSequence != MAX_BIP125_RBF_SEQUENCE) {
+        ::GetDigiDollarTxType(original) != ::DD_TX_TRANSFER || original.nLockTime != 0 || !signals_replacement) {
         error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
         return false;
     }

@@ -7,6 +7,7 @@
 #include <wallet/paymasterprovider.h>
 
 #include <chainparams.h>
+#include <consensus/digidollar.h>
 #include <index/txindex.h>
 #include <logging/timer.h>
 #include <node/context.h>
@@ -40,6 +41,42 @@
 
 namespace wallet {
 using namespace DigiDollar::Paymaster;
+
+bool CheckPaymasterTransferWindow(const ChainstateManager* chainman, const CTransaction& transaction,
+                                  std::string& error)
+{
+    AssertLockHeld(cs_main);
+    if (!DigiDollar::HasTransferExpiryFlag(transaction)) return true;
+    const auto* tip = chainman ? chainman->ActiveChain().Tip() : nullptr;
+    if (!tip || chainman->GetParams().GetChainType() != ChainType::REGTEST ||
+        !DigiDollar::IsTransferExpiryActive(chainman->GetConsensus(), tip->nHeight + 1) ||
+        !DigiDollar::IsDigiDollarActive(tip->nHeight + 1, chainman->GetConsensus())) {
+        error = "PAYMASTER_TRANSFER_EXPIRY_ACTIVATION_UNKNOWN";
+        return false;
+    }
+    if (const char* reason = DigiDollar::CheckTransferExpiry(chainman->GetConsensus(), tip->nHeight + 1, transaction)) {
+        error = reason;
+        return false;
+    }
+    return true;
+}
+
+bool CheckPaymasterWalletTransferWindow(const CWallet& wallet, const CTransaction& transaction,
+                                        std::string& error)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(wallet.cs_wallet);
+    const auto* node = wallet.chain().context();
+    const auto* chainman = node ? node->chainman.get() : nullptr;
+    if (!CheckPaymasterTransferWindow(chainman, transaction, error)) return false;
+    const auto* tip = chainman ? chainman->ActiveChain().Tip() : nullptr;
+    if (!tip || !wallet.HasLastBlockHeight() || wallet.GetLastBlockHash() != tip->GetBlockHash()) {
+        error = "PAYMASTER_TRANSFER_EXPIRY_TIP_UNAVAILABLE";
+        return false;
+    }
+    return true;
+}
+
 namespace {
 
 using paymaster_provider::CanonicalBytes;
@@ -388,6 +425,7 @@ TransactionError BroadcastExactDurableTransaction(
     // broadcast so the announced entry is the one checked here. A pooled
     // witness variant of the same template is relayed as the node holds it.
     LOCK(::cs_main);
+    if (!CheckPaymasterTransferWindow(node.chainman.get(), *transaction, error)) return TransactionError::MEMPOOL_REJECTED;
     const CTransactionRef mempool_copy = node.mempool->get(transaction->GetHash());
     const CTransactionRef stem_copy = node.stempool->get(transaction->GetHash());
     if ((mempool_copy && !MatchConsensusFinalCopy(mempool_copy, transaction, error)) ||

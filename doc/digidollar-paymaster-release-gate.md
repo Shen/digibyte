@@ -3,6 +3,22 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Expiring Paymaster quotes on the isolated Regtest branch
+
+The quote creator sets the last valid block to the synchronized active tip
+plus 80 while the local expiry rule and DigiDollar are active. The signed
+quote already contains the full unsigned transaction. Rebuilding the PSBT
+copies its validated expiry encoding, and the same-payment replacement
+keeps that version and input sequence. New wallet signatures and the
+exact-transaction relay path check the next active block. Historical
+confirmation remains observable.
+
+The focused Windows build compiled the changed consensus, quote, PSBT,
+wallet signing, and relay units against the isolated headers. The
+standalone expiry case passed encoding and rejection at the height
+boundaries. The marked replacement wallet test compiled. A clean daemon
+and the combined live wallet, pool and expiry-reserve tests are pending.
+
 ## Regtest expiry activation plumbing (2026-12-11)
 
 The Regtest candidate accepts `-ddtransferexpiryheight` and defaults to an

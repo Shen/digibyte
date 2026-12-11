@@ -10,6 +10,7 @@
 
 #include <wallet/paymasterpsbt.h>
 
+#include <consensus/digidollar.h>
 #include <digidollar/validation.h>
 #include <hash.h>
 #include <index/txindex.h>
@@ -240,16 +241,24 @@ bool SignCollaborativePSBTForParty(
 
     bool complete{false};
     size_t signed_inputs{0};
-    const int64_t signing_time{GetTime()};
-    if (signing_time <= 0 || signing_time > valid_until) {
-        error = "PAYMASTER_SIGNING_AUTHORIZATION_EXPIRED";
-        return false;
-    }
-    const TransactionError signing_result = wallet.FillPSBT(
-        working, complete, SIGHASH_DEFAULT, /*sign=*/true,
-        /*bip32derivs=*/false, &signed_inputs, /*finalize=*/true);
-    if (signing_result != TransactionError::OK) {
-        error = "PAYMASTER_PSBT_SIGNING_FAILED";
+    const auto sign = [&] {
+        const int64_t signing_time{GetTime()};
+        if (signing_time <= 0 || signing_time > valid_until) {
+            error = "PAYMASTER_SIGNING_AUTHORIZATION_EXPIRED";
+            return false;
+        }
+        if (wallet.FillPSBT(working, complete, SIGHASH_DEFAULT, /*sign=*/true,
+                /*bip32derivs=*/false, &signed_inputs, /*finalize=*/true) != TransactionError::OK) {
+            error = "PAYMASTER_PSBT_SIGNING_FAILED";
+            return false;
+        }
+        return true;
+    };
+    const CTransaction transaction{*psbt.tx};
+    if (DigiDollar::HasTransferExpiryFlag(transaction)) {
+        LOCK(cs_main);
+        if (!CheckPaymasterWalletTransferWindow(wallet, transaction, error) || !sign()) return false;
+    } else if (!sign()) {
         return false;
     }
 
@@ -525,7 +534,7 @@ bool BuildTrustedQuoteTemplate(
         error = built.error;
         return false;
     }
-    if (!ApplyQuoteFeeReplacement(intent, quote, built.tx, error)) return false;
+    if (!ApplyQuoteTransactionLimits(intent, quote, built.tx, error)) return false;
     if (built.miner_fee != quote.network_fee.value ||
         CTransaction{built.tx} != CTransaction{quote.unsigned_transaction}) {
         error = "PAYMASTER_QUOTE_TRANSACTION_MISMATCH";

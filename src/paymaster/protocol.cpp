@@ -75,9 +75,9 @@ bool ValidateQuoteBinding(const PaymasterQuote& quote,
         error = "PAYMASTER_QUOTE_BINDING_MISMATCH";
         return false;
     }
-    if (intent.AllowsFeeReplacement()) {
+    if (intent.AllowsFeeReplacement() || DigiDollar::HasTransferExpiryFlag(CTransaction{quote.unsigned_transaction})) {
         auto transaction = quote.unsigned_transaction;
-        if (!ApplyQuoteFeeReplacement(intent, quote, transaction, error) ||
+        if (!ApplyQuoteTransactionLimits(intent, quote, transaction, error) ||
             CTransaction{transaction} != CTransaction{quote.unsigned_transaction}) {
             if (error.empty()) error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
             return false;
@@ -619,12 +619,25 @@ bool BuildQuoteTransferParameters(
     return true;
 }
 
-bool ApplyQuoteFeeReplacement(const PaymentIntent& intent, const PaymasterQuote& quote,
+bool ApplyQuoteTransactionLimits(const PaymentIntent& intent, const PaymasterQuote& quote,
                               CMutableTransaction& transaction, std::string& error)
 {
+    const CTransaction quoted{quote.unsigned_transaction};
+    const CTransaction candidate{transaction};
+    const bool quoted_expiry = DigiDollar::HasTransferExpiryFlag(quoted);
+    const bool candidate_expiry = DigiDollar::HasTransferExpiryFlag(candidate);
+    const auto quoted_height = DigiDollar::GetTransferExpiryHeight(quoted);
+    const auto candidate_height = DigiDollar::GetTransferExpiryHeight(candidate);
+    if ((candidate_expiry && !candidate_height) ||
+        (quoted_expiry && (!quoted_height ||
+            (candidate_expiry ? quoted_height != candidate_height : !DigiDollar::SetTransferExpiryHeight(transaction, *quoted_height))))) {
+        error = "PAYMASTER_TRANSFER_EXPIRY_ENCODING";
+        return false;
+    }
     if (!intent.AllowsFeeReplacement()) return true;
     if (transaction.vin.empty() || transaction.vout.size() < 3 || !quote.dgb_change_script ||
-        transaction.nVersion != MakeDigiDollarVersion(::DD_TX_TRANSFER) || transaction.nLockTime != 0 ||
+        ((!candidate_expiry && !quoted_expiry) && transaction.nVersion != MakeDigiDollarVersion(::DD_TX_TRANSFER)) ||
+        transaction.nLockTime != 0 ||
         !MoneyRange(quote.network_fee.value) || quote.network_fee.value < MIN_PAYMASTER_TX_FEE ||
         !MoneyRange(intent.maximum_replacement_fee.value) || intent.maximum_replacement_fee.value <= quote.network_fee.value) {
         error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
@@ -637,7 +650,7 @@ bool ApplyQuoteFeeReplacement(const PaymentIntent& intent, const PaymasterQuote&
         error = "PAYMASTER_REPLACEMENT_DGB_CHANGE";
         return false;
     }
-    transaction.vin.front().nSequence = MAX_BIP125_RBF_SEQUENCE;
+    if (!candidate_expiry && !quoted_expiry) transaction.vin.front().nSequence = MAX_BIP125_RBF_SEQUENCE;
     error.clear();
     return true;
 }
@@ -839,7 +852,13 @@ bool BuildUnsignedProviderQuote(
         error = built.error;
         return false;
     }
-    if (!ApplyQuoteFeeReplacement(intent, quote, built.tx, error)) return false;
+    if (parameters.transfer_expiry_height &&
+        (chain_params.GetChainType() != ChainType::REGTEST ||
+         !DigiDollar::SetTransferExpiryHeight(built.tx, *parameters.transfer_expiry_height))) {
+        error = "PAYMASTER_TRANSFER_EXPIRY_ENCODING";
+        return false;
+    }
+    if (!ApplyQuoteTransactionLimits(intent, quote, built.tx, error)) return false;
     quote.unsigned_transaction = built.tx;
     quote.unsigned_txid = CTransaction{built.tx}.GetHash();
 

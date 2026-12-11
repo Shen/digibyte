@@ -9,13 +9,13 @@
       "regressions": "Check valid, disabled, malformed and out-of-range values and startup rejection on each public network."
     },
     "src/consensus/digidollar.cpp": {
-      "purpose": "Implement the single height check for explicitly marked DigiDollar transfers.",
-      "reused_api": "Transaction type and flag decoders, CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG and LOCKTIME_THRESHOLD.",
+      "purpose": "Implement the single height check and canonical encoder for explicitly marked DigiDollar transfers.",
+      "reused_api": "Transaction type and flag decoders, SetDigiDollarType, CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG and LOCKTIME_THRESHOLD.",
       "ordinary_callers": "Ordinary DGB transactions, DigiDollar mints and redeems, and unmarked transfers do not meet the expiry marker predicate.",
-      "regressions": "Unit vectors and identical accepted H and rejected H+1 blocks."
+      "regressions": "Unit vectors for encoding and decoding, identical accepted H and rejected H+1 blocks, and a replacement that retains the signed height."
     },
     "src/consensus/digidollar.h": {
-      "purpose": "Expose the marker, canonical expiry decoder and candidate-height check to validation, mining and wallet consumers.",
+      "purpose": "Expose the marker, canonical expiry codec and candidate-height check to validation, mining and wallet consumers.",
       "reused_api": "Existing DigiDollar consensus interface and forward declarations.",
       "ordinary_callers": "Existing transaction-type and DigiDollar activation interfaces retain their semantics.",
       "regressions": "Compile the node and test targets against the shared declaration."

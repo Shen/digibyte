@@ -196,7 +196,7 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     quote.reserved_dgb_inputs = {{funding_input, funding, DGBSatoshis{funding.vout.at(0).nValue}}};
     quote.dgb_change_script = params.dgb_outputs.front().scriptPubKey;
     std::string error;
-    BOOST_REQUIRE_MESSAGE(ApplyQuoteFeeReplacement(intent, quote, root.tx, error), error);
+    BOOST_REQUIRE_MESSAGE(ApplyQuoteTransactionLimits(intent, quote, root.tx, error), error);
     BOOST_CHECK_EQUAL(root.tx.vin.front().nSequence, MAX_BIP125_RBF_SEQUENCE);
     quote.unsigned_transaction = root.tx;
     quote.unsigned_txid = CTransaction{root.tx}.GetHash();
@@ -388,12 +388,34 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     auto excessive = intent;
     excessive.maximum_replacement_fee.value = COIN - 1;
     auto excess_template = root.tx;
-    BOOST_CHECK(!ApplyQuoteFeeReplacement(excessive, quote, excess_template, error));
+    BOOST_CHECK(!ApplyQuoteTransactionLimits(excessive, quote, excess_template, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_DGB_CHANGE");
     terms.network_fee.value = terms.predecessor_fee.value + 10'000;
     terms.predecessor_txid = quote.unsigned_txid;
     BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_PREDECESSOR");
+
+    auto expiring_quote = quote;
+    BOOST_REQUIRE(DigiDollar::SetTransferExpiryHeight(expiring_quote.unsigned_transaction, 1080));
+    auto reconstructed = root.tx;
+    BOOST_REQUIRE_MESSAGE(ApplyQuoteTransactionLimits(intent, expiring_quote, reconstructed, error), error);
+    BOOST_CHECK_EQUAL(reconstructed.nVersion, MakeDigiDollarVersion(::DD_TX_TRANSFER, DigiDollar::TRANSFER_EXPIRY_FLAG));
+    BOOST_CHECK_EQUAL(reconstructed.vin.front().nSequence, 0x80000438U);
+    expiring_quote.unsigned_txid = CTransaction{reconstructed}.GetHash();
+    CollaborativePSBTTemplate expiring_source;
+    BOOST_REQUIRE_MESSAGE(CreateCollaborativePSBTTemplate(reconstructed, params.inputs, expiring_source, error), error);
+    expiring_quote.template_commitment = GetCollaborativeTemplateCommitment(intent, expiring_quote, expiring_source);
+    terms.predecessor_txid = expiring_quote.unsigned_txid;
+    terms.predecessor_fee = quote.network_fee;
+    terms.network_fee.value = quote.network_fee.value + 10'000;
+    BOOST_REQUIRE_MESSAGE(BuildPaymasterFeeReplacement(intent, expiring_quote, expiring_source, terms,
+        first, first_commitment, error), error);
+    BOOST_CHECK(first.psbt.tx->vin == reconstructed.vin);
+    BOOST_CHECK_EQUAL(first.psbt.tx->nVersion, reconstructed.nVersion);
+
+    ++reconstructed.vin.front().nSequence;
+    BOOST_CHECK(!ApplyQuoteTransactionLimits(intent, expiring_quote, reconstructed, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_TRANSFER_EXPIRY_ENCODING");
 }
 
 BOOST_AUTO_TEST_CASE(binds_public_batch_to_ordered_recipient_outputs)
@@ -805,9 +827,11 @@ BOOST_AUTO_TEST_CASE(marked_dd_transfer_expiry_is_inclusive_and_explicitly_activ
 {
     Consensus::Params params;
     CMutableTransaction tx;
-    tx.SetDigiDollarType(::DD_TX_TRANSFER, DigiDollar::TRANSFER_EXPIRY_FLAG);
+    tx.SetDigiDollarType(::DD_TX_TRANSFER);
     tx.vin.resize(1);
-    tx.vin.front().nSequence = CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG | 1080;
+    BOOST_CHECK(!DigiDollar::SetTransferExpiryHeight(tx, 0));
+    BOOST_CHECK(!DigiDollar::SetTransferExpiryHeight(tx, 500'000'000));
+    BOOST_REQUIRE(DigiDollar::SetTransferExpiryHeight(tx, 1080));
     BOOST_CHECK_EQUAL(tx.vin.front().nSequence, 0x80000438U);
     const auto height = DigiDollar::GetTransferExpiryHeight(CTransaction{tx});
     BOOST_REQUIRE(height.has_value());

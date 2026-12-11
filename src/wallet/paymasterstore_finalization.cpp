@@ -227,6 +227,7 @@ bool PaymasterStore::PrepareClientFeeReplacement(const uint256& session_id, DGBS
     bool restore_uncertain{false};
     if (accepted_commitment != commitment || !CheckClientRestoreUncertainty(context.session, restore_uncertain, error) ||
         restore_uncertain || !CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error) ||
+        !CheckPaymasterTransferWindow(node->chainman.get(), CTransaction{*replacement.psbt.tx}, error) ||
         !ValidateClientAuthorizationOwnership(m_wallet, context.attempt.client_manifest, error) ||
         !CheckPaymasterClientServiceFee(m_wallet, context.attempt.client_manifest.recipient_amount,
             context.attempt.client_manifest.service_fee, error)) {
