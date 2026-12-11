@@ -130,6 +130,7 @@ struct ProviderSafetyPolicy {
 struct ProviderBudgetReservation {
     static constexpr uint16_t CURRENT_VERSION{2};
     static constexpr uint16_t SPONSORED_BATCH_VERSION{3};
+    static constexpr uint16_t SETTLED_REPLACEMENT_VERSION_FLAG{0x0200};
 
     uint16_t version{CURRENT_VERSION};
     uint256 commit_key;
@@ -143,10 +144,13 @@ struct ProviderBudgetReservation {
     int64_t updated_at{0};
     std::vector<uint256> additional_recipient_buckets;
     DGBSatoshis replacement_network_fee;
+    DGBSatoshis settled_replacement_network_fee;
 
     bool HasReplacementLiability() const { return (version & FEE_REPLACEMENT_VERSION_FLAG) != 0; }
-    uint16_t BaseVersion() const { return version & ~FEE_REPLACEMENT_VERSION_FLAG; }
+    bool HasSettledReplacement() const { return (version & SETTLED_REPLACEMENT_VERSION_FLAG) != 0; }
+    uint16_t BaseVersion() const { return version & ~(FEE_REPLACEMENT_VERSION_FLAG | SETTLED_REPLACEMENT_VERSION_FLAG); }
     CAmount OutstandingNetworkFee() const { return HasReplacementLiability() ? replacement_network_fee.value : network_fee.value; }
+    CAmount SettledNetworkFee() const { return HasSettledReplacement() ? settled_replacement_network_fee.value : network_fee.value; }
     bool HasValidRecipientBuckets() const;
     bool HasRecipientBucket(const uint256& bucket) const;
     bool MatchesRecipientBuckets(Span<const uint256> buckets) const;
@@ -168,6 +172,11 @@ struct ProviderBudgetReservation {
             READWRITE(obj.replacement_network_fee);
         } else {
             SER_READ(obj, obj.replacement_network_fee = DGBSatoshis{});
+        }
+        if (obj.HasSettledReplacement()) {
+            READWRITE(obj.settled_replacement_network_fee);
+        } else {
+            SER_READ(obj, obj.settled_replacement_network_fee = DGBSatoshis{});
         }
     }
 };
@@ -971,6 +980,13 @@ bool SpendProviderBudget(ProviderBudgetLedger& ledger,
                          const uint256& commit_key,
                          int64_t now,
                          std::string& error);
+
+/** Reconcile the single reservation for an authenticated family of mutually
+ * exclusive payments. Pass the fee proved on the active chain, or nullopt
+ * when a reorg removes confirmation. An observation can restore an obligation
+ * even if current policy would refuse a new one. */
+bool UpdateProviderReplacementBudget(ProviderBudgetLedger& ledger, const uint256& commit_key,
+    std::optional<DGBSatoshis> confirmed_fee, int64_t now, std::string& error);
 bool ReleaseProviderBudget(ProviderBudgetLedger& ledger,
                            const uint256& commit_key,
                            int64_t now,

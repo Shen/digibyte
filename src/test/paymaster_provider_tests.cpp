@@ -353,6 +353,36 @@ BOOST_AUTO_TEST_CASE(replacing_a_fee_reserves_the_highest_liability_once)
         SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1003);
     BOOST_CHECK_EQUAL(status.reserved_network_fee.value, 650);
     BOOST_CHECK_EQUAL(status.active_quotes, 2U);
+
+    BOOST_CHECK(!UpdateProviderReplacementBudget(ledger, original, DGBSatoshis{401}, 1003, error));
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(ledger, original, DGBSatoshis{350}, 1004, error), error);
+    CDataStream backup{SER_DISK, 0};
+    backup << ledger;
+    ProviderBudgetLedger restarted;
+    backup >> restarted;
+    BOOST_REQUIRE(backup.empty());
+    BOOST_REQUIRE_MESSAGE(ValidateProviderBudgetLedger(restarted, error), error);
+    BOOST_CHECK_EQUAL(restarted.reservations.front().network_fee.value, 100);
+    BOOST_CHECK_EQUAL(restarted.reservations.front().OutstandingNetworkFee(), 400);
+    const auto confirmed = EvaluateProviderSafetyStatus(restarted, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1004);
+    BOOST_CHECK_EQUAL(confirmed.reserved_network_fee.value, 250);
+    BOOST_CHECK_EQUAL(confirmed.spent_network_fee_last_day.value, 350);
+    BOOST_CHECK_EQUAL(confirmed.completed_last_day, 1U);
+
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(restarted, original, std::nullopt, 1005, error), error);
+    const auto disconnected = EvaluateProviderSafetyStatus(restarted, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1005);
+    BOOST_CHECK_EQUAL(disconnected.reserved_network_fee.value, 650);
+    BOOST_CHECK_EQUAL(disconnected.spent_network_fee_last_day.value, 0);
+    BOOST_CHECK_EQUAL(disconnected.completed_last_day, 0U);
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(restarted, original, DGBSatoshis{100}, 1006, error), error);
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(restarted, original, DGBSatoshis{100}, 1007, error), error);
+    BOOST_CHECK_EQUAL(restarted.reservations.front().updated_at, 1006);
+    const auto original_won = EvaluateProviderSafetyStatus(restarted, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1007);
+    BOOST_CHECK_EQUAL(original_won.spent_network_fee_last_day.value, 100);
+    BOOST_CHECK_EQUAL(original_won.completed_last_day, 1U);
 }
 
 BOOST_AUTO_TEST_CASE(sponsored_policy_always_charges_zero)

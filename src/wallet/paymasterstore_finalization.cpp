@@ -46,6 +46,28 @@ namespace wallet {
 using namespace DigiDollar::Paymaster;
 using namespace paymaster_store::internal;
 
+bool paymaster_store::internal::LoadFeeReplacementHistory(WalletBatch& batch, const ProviderAttempt& attempt,
+    int64_t now, PaymasterFeeReplacementHistory& history, std::vector<uint256>& txids, std::string& error)
+{
+    txids.clear();
+    const auto status = batch.ReadPaymasterFeeReplacementHistory(attempt.commit_key, history);
+    if (status == DatabaseReadStatus::NOT_FOUND) {
+        history.commit_key = attempt.commit_key;
+        return true;
+    }
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    CollaborativePSBTTemplate original;
+    if (status != DatabaseReadStatus::FOUND ||
+        !LoadAttemptAuthorizationArtifacts(attempt, request, quote, original, error) ||
+        !ValidatePaymasterFeeReplacementHistory(history, request.intent, quote.quote, original,
+            attempt.provider_identity_key, now, txids, error)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+    return true;
+}
+
 namespace {
 struct ClientFeeReplacementContext {
     ProviderAttempt attempt;
@@ -783,7 +805,6 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
     ProviderIdentityRecord identity;
     if (batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
         attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION ||
-        attempt.unsigned_txid != transaction->GetHash() ||
         !GetSessionBySessionId(attempt.session_id, session) || !session.provider_side ||
         session.attempt_ids != std::vector<uint256>{attempt_id} ||
         session.canonical_request_hash != Hash(attempt.quote_request) || !session.recovery_txid.IsNull() ||
@@ -833,6 +854,26 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
     commit.final_transaction = CanonicalBytes(*transaction);
     commit.committed_at = std::max(now, attempt.updated_at);
     commit.retry_until = attempt.retry_until;
+    PaymasterFeeReplacementHistory history;
+    std::vector<uint256> variants;
+    if (!LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
+    if (commit.final_txid != attempt.unsigned_txid) {
+        const auto candidate = std::find(variants.begin(), variants.end(), commit.final_txid);
+        if (candidate == variants.end()) {
+            error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+            return false;
+        }
+        const auto& variant = history.variants[std::distance(variants.begin(), candidate)];
+        if (!variant.response || (!variant.final_transaction.empty() && variant.final_transaction != commit.final_transaction)) {
+            error = "PAYMASTER_REPLACEMENT_FINAL_BINDING";
+            return false;
+        }
+        CDataStream authorization{SER_NETWORK, ::PROTOCOL_VERSION};
+        authorization << variant.approval << *variant.response;
+        const auto bytes = MakeUCharSpan(authorization);
+        commit.version = ProviderCommitRecord::FEE_REPLACEMENT_VERSION;
+        commit.replacement_authorization.assign(bytes.begin(), bytes.end());
+    }
     if (attempt.input_roles.size() != transaction->vin.size()) {
         error = "PAYMASTER_PROVIDER_COMMIT_INPUT_MISMATCH";
         return false;
@@ -859,8 +900,12 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
         if (error.empty()) error = "PAYMASTER_INVALID_PROVIDER_BUDGET_STATE";
         return false;
     }
-    if (!ValidateProviderPoolReservation(pool, commit.commit_key, commit.provider_inputs, error) ||
-        !SpendProviderBudget(budget, commit.commit_key, commit.committed_at, error)) return false;
+    if (!ValidateProviderPoolReservation(pool, commit.commit_key, commit.provider_inputs, error)) return false;
+    if (variants.empty()) {
+        if (!SpendProviderBudget(budget, commit.commit_key, commit.committed_at, error)) return false;
+    } else if (!UpdateProviderReplacementBudget(budget, commit.commit_key, finance_event.dgb_cost, commit.committed_at, error)) {
+        return false;
+    }
 
     LOCK(cs_main);
     if (!ApplyExactPaymasterFinalObservation(m_wallet, transaction, observation, error)) return false;

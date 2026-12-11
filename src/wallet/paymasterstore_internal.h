@@ -486,6 +486,8 @@ bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
                           std::string& error);
 bool LoadProviderFirstSignedTemplate(const ProviderAttempt& attempt, int64_t now,
                                     CMutableTransaction& transaction, uint256& authority, std::string& error);
+bool LoadFeeReplacementHistory(WalletBatch& batch, const ProviderAttempt& attempt, int64_t now,
+    PaymasterFeeReplacementHistory& history, std::vector<uint256>& txids, std::string& error);
 
 } // namespace wallet::paymaster_store::internal
 

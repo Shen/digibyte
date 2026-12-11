@@ -43,7 +43,16 @@ validation for a fully signed replacement. The versioned record retained
 the original order and authenticated the winning transaction and its exact
 DGB fee from the two replacement approvals. Trailing authorization bytes
 failed validation. The wallet database and finance units compiled with the
-new record. Active-chain settlement and reorg handling remain open.
+new record.
+
+The provider's first-confirmation path now considers the original payment
+and all authenticated, checkpointed variants. The budget test passed a
+restart with one confirmed charge at the winning fee, restoration of the
+highest live reservation on disconnection, and one charge at the original
+fee after reconfirmation. The 148 focused cases and the existing provider-first
+wallet confirmation and replay test passed after rebuilding the affected
+wallet objects. A live replacement confirmation, automatic reconciliation
+after a reorg, and transport still require end-to-end coverage.
 
 ## Variable initial DGB fee (2026-12-11)
 

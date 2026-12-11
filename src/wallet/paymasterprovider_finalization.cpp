@@ -932,8 +932,14 @@ static bool ReconcileUncommittedProviderAttempt(
         CMutableTransaction original;
         uint256 authority;
         if (!paymaster_store::internal::LoadProviderFirstSignedTemplate(attempt, now, original, authority, error)) return false;
-        const auto transaction = paymaster_app::FindLocalPaymasterFinal(wallet, attempt.unsigned_txid);
-        if (transaction) {
+        PaymasterFeeReplacementHistory history;
+        std::vector<uint256> variants;
+        WalletBatch batch{wallet.GetDatabase()};
+        if (!paymaster_store::internal::LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
+        variants.insert(variants.begin(), attempt.unsigned_txid);
+        for (const auto& txid : variants) {
+            const auto transaction = paymaster_app::FindLocalPaymasterFinal(wallet, txid);
+            if (!transaction) continue;
             ExactFinalTransactionPreflight observed;
             std::string observation_error;
             if (PreflightExactPaymasterFinalTransaction(wallet, transaction, ExactFinalTxIndexMode::NONBLOCKING,
@@ -947,6 +953,22 @@ static bool ReconcileUncommittedProviderAttempt(
         if (!proof) {
             if (error == "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED") error.clear();
             return error.empty();
+        }
+        if (variants.size() > 1) {
+            CMutableTransaction winner;
+            try {
+                SpanReader stream{::PROTOCOL_VERSION, proof->Record().winner_transaction};
+                stream >> winner;
+                if (!stream.empty()) throw std::ios_base::failure("trailing conflict winner bytes");
+            } catch (const std::ios_base::failure&) {
+                error = "PAYMASTER_REPLACEMENT_WINNER_ENCODING";
+                return false;
+            }
+            if (std::find(variants.begin(), variants.end(), CTransaction{winner}.GetHash()) != variants.end()) {
+                // A related winner can require a later wallet or index update.
+                // Keep the reservation until it can be booked as this payment.
+                return true;
+            }
         }
         settled = store.SettleProviderFirstConflict(attempt.attempt_id, *proof, now, error);
         return settled;
@@ -1419,8 +1441,11 @@ DurablePaymasterCommitRecovery RecoverDurablePaymasterCommit(
                                              attempt)) {
         provider_first = attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST;
         if (provider_first) broadcast_mode = ExactFinalBroadcastMode::OBSERVE_ONLY;
-        if (!ValidateProviderCommitForExecution(
-                attempt, commit, recovery_now, decoded, result.error)) {
+        if (provider_first && commit.HasReplacementAuthorization()) {
+            ProviderCommitArtifacts artifacts;
+            if (!ValidateProviderCommitArtifacts(attempt, commit, artifacts, result.error)) return result;
+            decoded = std::move(artifacts.final_transaction);
+        } else if (!ValidateProviderCommitForExecution(attempt, commit, recovery_now, decoded, result.error)) {
             return result;
         }
         if (!store.ValidateProviderBudgetAuthorization(
