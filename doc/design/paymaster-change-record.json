@@ -2,6 +2,84 @@
   "task_baseline": "33c680cba1",
   "official_baseline": "d7265fb05e26e1e799876bcd526225e4826c3ba8",
   "shared_changes": {
+    "src/qt/digidollarreceiverequest.cpp": {
+      "purpose": "Render and copy canonical ordinary and merchant DigiDollar invoices.",
+      "reused_api": "Existing receive dialog, QRImageWidget, and the shared DigiDollar invoice codec.",
+      "ordinary_callers": "Ordinary DD requests with or without a value and their copy/QR actions.",
+      "regressions": "Check cent and Unicode round trips and exact bound invoice rendering."
+    },
+    "src/qt/digidollarreceivewidget.cpp": {
+      "purpose": "Generate ordinary DigiDollar receive URIs through the common codec.",
+      "reused_api": "Existing receive-address and cent amount input, copy and QR controls.",
+      "ordinary_callers": "Ordinary DD receive view and address book.",
+      "regressions": "Check ordinary DD copy and QR amount round trips."
+    },
+    "src/qt/paymentserver.cpp": {
+      "purpose": "Recognize DigiDollar invoice links from application launch, local IPC and file-open events.",
+      "reused_api": "Existing PaymentServer dispatch and the DigiDollar invoice codec with current-network address validation.",
+      "ordinary_callers": "Ordinary DigiByte payment requests, URI errors and IPC.",
+      "regressions": "Exercise valid and invalid DD links through PaymentServer and an ordinary DGB URI."
+    },
+    "src/qt/paymentserver.h": {
+      "purpose": "Expose the separate DigiDollar invoice dispatch signal.",
+      "reused_api": "Existing QObject PaymentServer dispatch.",
+      "ordinary_callers": "Ordinary DGB payment-request signals.",
+      "regressions": "Regenerate MOC and jointly test DGB and DD URI delivery."
+    },
+    "src/qt/digibytegui.cpp": {
+      "purpose": "Route a DigiDollar invoice to the current wallet and foreground its DigiDollar page.",
+      "reused_api": "Existing payment-request focus and wallet-page navigation.",
+      "ordinary_callers": "Ordinary DGB payment requests and GUI navigation.",
+      "regressions": "Check that a DGB request reaches its existing send form."
+    },
+    "src/qt/digibytegui.h": {
+      "purpose": "Declare the DigiDollar invoice entry for the main window.",
+      "reused_api": "Existing wallet routing and payment-server signal connections.",
+      "ordinary_callers": "Ordinary main-window slots and navigation.",
+      "regressions": "Regenerate MOC and compile the main window."
+    },
+    "src/qt/walletframe.cpp": {
+      "purpose": "Forward the invoice to the currently selected wallet.",
+      "reused_api": "WalletFrame currentWalletView routing.",
+      "ordinary_callers": "Ordinary DGB payment requests and wallet selection.",
+      "regressions": "Check no-wallet handling and navigation to the selected wallet."
+    },
+    "src/qt/walletframe.h": {
+      "purpose": "Expose selected-wallet forwarding for DigiDollar invoices.",
+      "reused_api": "Existing wallet-frame navigation interface.",
+      "ordinary_callers": "Ordinary wallet navigation and DGB payment requests.",
+      "regressions": "Regenerate MOC and compile the wallet frame."
+    },
+    "src/qt/walletview.cpp": {
+      "purpose": "Deliver the invoice to the DigiDollar tab of the current wallet.",
+      "reused_api": "Existing DigiDollar tab and WalletView page switching.",
+      "ordinary_callers": "Ordinary DGB send forms and DD page navigation.",
+      "regressions": "Check the selected wallet receives the draft without preparing a payment."
+    },
+    "src/qt/walletview.h": {
+      "purpose": "Declare wallet-view forwarding to DigiDollar.",
+      "reused_api": "Existing WalletView payment-request interface.",
+      "ordinary_callers": "Ordinary wallet and DGB payment-request callers.",
+      "regressions": "Regenerate MOC and compile the wallet view."
+    },
+    "src/qt/digidollartab.cpp": {
+      "purpose": "Open the DigiDollar send tab when it accepts an invoice.",
+      "reused_api": "Existing DigiDollarSendWidget and tab widget.",
+      "ordinary_callers": "Ordinary DD send and receive tab selection.",
+      "regressions": "Check that valid links open the DD send tab and rejected drafts preserve it."
+    },
+    "src/qt/digidollartab.h": {
+      "purpose": "Declare the DigiDollar tab's invoice entry.",
+      "reused_api": "Existing DigiDollar tab navigation interface.",
+      "ordinary_callers": "Ordinary DD wallet tab callers.",
+      "regressions": "Regenerate MOC and compile the DigiDollar tab."
+    },
+    "src/qt/digidollarsendwidget.h": {
+      "purpose": "Expose the invoice entry shared by the OS route and the pasted-link action.",
+      "reused_api": "Existing DigiDollar send form and Paymaster widget.",
+      "ordinary_callers": "Ordinary DD sends, manual recipients and fee selection.",
+      "regressions": "Check ordinary compose alongside bound and advisory invoice drafts."
+    },
     "src/qt/digidollarredeemwidget.cpp": {
       "purpose": "Operator-authorized review AP3: preserve unknown DD availability in ordinary redemption instead of reporting a known zero balance or requesting additional DD after unreadable Paymaster safety data.",
       "reused_api": "Existing WalletModel::DigiDollarBalanceSummary and canonical wallet availability classification; the existing redemption validation returns its availability error to the disabled-reason view.",
@@ -388,6 +466,7 @@
     }
   },
   "scope_authorization": {
+    "implementation_stage_4_qt_invoice": "The operator approved the bounded Qt expansion from c5985d1976 for Stage 4: both DigiDollar receive-link producers and QR, PaymentServer ingress and forwarding through the main window, current wallet and DigiDollar tab to the send widget. Exercise ordinary DGB URI and ordinary DD compose regressions. Use the existing Paymaster-owned RPC and client for voucher authorization.",
     "followup_windows_cli_link": "Operator instruction on 2026-12-07 to fix the diagnosed normal CLI link and reserved-carrier lock-list failures. Extend the shared path policy to build_msvc/digibyte-cli/digibyte-cli.vcxproj solely for the existing consensus and secp256k1 link references. Mirror that link dependency in the existing Autotools CLI target; do not change consensus or replicate dust policy.",
     "review_e7caced_ap1_4": "Operator instruction on 2026-11-22: implement, harden and retest AP1-AP4 from review of e7caced34e635b8b61bec7d3790e46bd558f134c, including adjacent failure paths, commit in small steps and push integration/paymaster-v9.26.7. Separate evidence expiry from unrelated maintenance failures, preserve unknown provider funding/readiness, capture current client payment outcomes in one wallet operation, and distinguish unmeasured success from positive latency samples. Reuse existing Paymaster-owned domain, wallet, RPC, Qt and test paths. No shared-Core or boundary-policy expansion, financial-validation or checkpoint relaxation. No full rebuild; complete product/platform, functional, sanitizer/fuzz and project Tidy acceptance remain operator checks.",
     "review_b0d8_qt_fixture": "Explicit operator approval on 2026-11-16 for the bounded Qt setup-test correction after review b0d8 AP1-AP5: provide the complete positive liquidity observation, restrict the wallet-change early-return branch to open/preview so lost-safety reaches the existing recovery assertions, and improve failure diagnostics. Retain all negative rows and assertions. No production behavior, validation, financial authority, boundary policy or shared-Core scope change; targeted Qt compilation, regression retest, separate commit and push.",
