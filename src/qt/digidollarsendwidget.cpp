@@ -4,6 +4,7 @@
 
 #include <qt/digidollarsendwidget.h>
 #include <qt/paymastersendwidget.h>
+#include <qt/paymasterinvoice.h>
 #include <qt/ddaddressbookpage.h>
 #include <qt/digidollarstatus.h>
 
@@ -258,7 +259,7 @@ void DigiDollarSendWidget::setupAddressSection()
         return QIcon(pixmap);
     };
     m_pasteAddressButton = new QToolButton(this);
-    m_pasteAddressButton->setToolTip(tr("Paste address from clipboard (Alt+P)"));
+    m_pasteAddressButton->setToolTip(tr("Paste a DigiDollar address or invoice link (Alt+P)"));
     m_pasteAddressButton->setIconSize(QSize(22, 22));
     m_pasteAddressButton->setShortcut(QKeySequence("Alt+P"));
     m_pasteAddressButton->setIcon(buttonIcon(":/icons/editpaste"));
@@ -275,6 +276,11 @@ void DigiDollarSendWidget::setupAddressSection()
 
     m_addressLayout->addWidget(m_addressLabel, 0, 0);
     m_addressLayout->addLayout(addressInputLayout, 0, 1);
+    m_invoiceNotice = new QLabel(this);
+    m_invoiceNotice->setTextFormat(Qt::PlainText);
+    m_invoiceNotice->setWordWrap(true);
+    m_invoiceNotice->hide();
+    m_addressLayout->addWidget(m_invoiceNotice, 2, 1);
 
     // Address validation label
     m_addressValidationLabel = new QLabel(this);
@@ -769,15 +775,57 @@ void DigiDollarSendWidget::onUseAvailableBalanceClicked()
     updateSendButton();
 }
 
+bool DigiDollarSendWidget::handleInvoiceLink(const QString& uri)
+{
+    const auto invoice = PaymasterQt::ParseInvoiceLink(uri);
+    if (!invoice || !m_paymaster->canOpenInvoice()) {
+        showWarning(tr("DigiDollar invoice"), invoice
+            ? tr("Finish or safely cancel the active Paymaster request before opening another invoice.")
+            : tr("Invalid DigiDollar invoice for the active network."));
+        return false;
+    }
+
+    const bool bound = !invoice->voucher_commitment.IsNull();
+    clearInputFields();
+    m_paymaster->setInvoiceLink(bound ? uri : QString{});
+    m_addressEdit->setReadOnly(bound);
+    m_amountEdit->setReadOnly(bound);
+    m_addressEdit->setText(QString::fromStdString(invoice->address));
+    if (invoice->amount) {
+        const auto cents = invoice->amount->value;
+        m_amountEdit->setText(QStringLiteral("%1.%2").arg(cents / 100).arg(cents % 100, 2, 10, QLatin1Char('0')));
+    }
+    QStringList details;
+    if (!invoice->label.empty()) details.push_back(QString::fromStdString(invoice->label));
+    if (!invoice->message.empty()) details.push_back(QString::fromStdString(invoice->message));
+    if (!invoice->sponsor.IsNull()) {
+        const QString sponsor = QString::fromStdString(invoice->sponsor.GetHex());
+        details.push_back(invoice->requires_sponsorship
+            ? tr("Sponsorship required from %1. Use Clear to start a new payment.").arg(sponsor)
+            : bound ? tr("Voucher required for the offer from %1. Use Clear to start a new payment.").arg(sponsor)
+                    : tr("Suggested sponsor %1.").arg(sponsor));
+    }
+    m_invoiceNotice->setText(details.join(QLatin1Char('\n')));
+    m_invoiceNotice->setVisible(!m_privacy && !details.empty());
+    updateSendButton();
+    return true;
+}
+
 void DigiDollarSendWidget::onPasteAddressClicked()
 {
-    m_addressEdit->setText(QApplication::clipboard()->text());
+    const QString text = QApplication::clipboard()->text().trimmed();
+    if (PaymasterQt::IsInvoiceLink(text)) {
+        handleInvoiceLink(text);
+        return;
+    }
+    if (m_addressEdit->isReadOnly()) return;
+    m_addressEdit->setText(text);
     onAddressChanged();
 }
 
 void DigiDollarSendWidget::onAddressBookClicked()
 {
-    if (!m_walletModel) return;
+    if (!m_walletModel || m_addressEdit->isReadOnly()) return;
 
     DDAddressBookPage dlg(m_platformStyle, DDAddressBookPage::ForSelection, this);
     dlg.setWalletModel(m_walletModel);
@@ -1526,6 +1574,7 @@ void DigiDollarSendWidget::setDialogHandlerForTesting(
 void DigiDollarSendWidget::setPrivacy(bool privacy)
 {
     m_privacy = privacy;
+    m_invoiceNotice->setVisible(!privacy && !m_invoiceNotice->text().isEmpty());
     updateBalance();
     updateUSDEquivalent();
     m_paymaster->setPrivacy(privacy);
@@ -1605,6 +1654,7 @@ QValidator::State AmountValidator::validate(QString& input, int& pos) const
 void DigiDollarSendWidget::setWalletModel(WalletModel* model)
 {
     if (m_walletModel != model) {
+        if (!m_invoiceNotice->text().isEmpty() || m_paymaster->hasInvoiceLink()) clearInputFields();
         if (m_walletModel) disconnect(m_walletModel, nullptr, this, nullptr);
         ++m_oraclePriceRequestGeneration;
         ++m_balanceRequestGeneration;
@@ -1641,8 +1691,9 @@ DigiDollarSendWidget::PaymentInput DigiDollarSendWidget::paymentInput() const
 
 void DigiDollarSendWidget::setPaymasterFormFocus(bool focus)
 {
-    m_addressEdit->setReadOnly(focus);
-    m_amountEdit->setReadOnly(focus);
+    const bool invoice = m_paymaster && m_paymaster->hasInvoiceLink();
+    m_addressEdit->setReadOnly(focus || invoice);
+    m_amountEdit->setReadOnly(focus || invoice);
     if (m_noteEdit) m_noteEdit->setReadOnly(focus);
     for (QLineEdit* field : {m_addressEdit, m_amountEdit, m_noteEdit}) {
         if (!field) continue;
@@ -1651,8 +1702,8 @@ void DigiDollarSendWidget::setPaymasterFormFocus(bool focus)
         field->style()->polish(field);
     }
     m_pasteAddressButton->setEnabled(!focus);
-    m_addressBookButton->setEnabled(!focus);
-    m_useAvailableBalanceButton->setEnabled(!focus && m_balanceKnown && m_availableBalance > 0);
+    m_addressBookButton->setEnabled(!focus && !invoice);
+    m_useAvailableBalanceButton->setEnabled(!focus && !invoice && m_balanceKnown && m_availableBalance > 0);
     m_coinControlButton->setEnabled(!focus);
     if (m_clearButton) m_clearButton->setVisible(!focus);
     if (m_sendButton) m_sendButton->setVisible(!focus);
@@ -1686,6 +1737,11 @@ void DigiDollarSendWidget::setPaymasterFormPrivacy(bool privacy)
 
 void DigiDollarSendWidget::clearInputFields()
 {
+    m_paymaster->setInvoiceLink({});
+    m_invoiceNotice->clear();
+    m_invoiceNotice->hide();
+    m_addressEdit->setReadOnly(false);
+    m_amountEdit->setReadOnly(false);
     m_addressEdit->clear();
     m_amountEdit->clear();
     if (m_noteEdit) m_noteEdit->clear();

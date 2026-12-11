@@ -49,6 +49,7 @@ public:
     void setWalletModel(WalletModel* model);
     void setClientModel(ClientModel* model);
     void updateView();
+    bool handleInvoiceLink(const QString& uri);
 
     /** Test hook for exercising Paymaster liquidity status presentation without RPC I/O. */
     void setPaymasterLiquidityStatusForTesting(const UniValue& status);

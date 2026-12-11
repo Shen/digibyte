@@ -1599,7 +1599,7 @@ void DigiByteGUI::dropEvent(QDropEvent *event)
     {
         for (const QUrl &uri : event->mimeData()->urls())
         {
-            Q_EMIT receivedURI(uri.toString());
+            Q_EMIT receivedURI(uri.scheme() == QStringLiteral("digidollar") ? uri.toString(QUrl::FullyEncoded) : uri.toString());
         }
     }
     event->acceptProposedAction();
@@ -1628,6 +1628,18 @@ bool DigiByteGUI::handlePaymentRequest(const SendCoinsRecipient& recipient)
         return true;
     }
     return false;
+}
+
+bool DigiByteGUI::handleDigiDollarInvoice(const QString& uri)
+{
+    if (!walletFrame) return false;
+    showNormalIfMinimized();
+    if (!confirmDigiDollarExperimentalWarning() || !walletFrame->handleDigiDollarInvoice(uri)) {
+        return false;
+    }
+    digiDollarAction->setChecked(true);
+    m_current_wallet_tab_action = digiDollarAction;
+    return true;
 }
 
 void DigiByteGUI::setHDStatus(bool privkeyDisabled, int hdEnabled)

@@ -86,6 +86,18 @@ Pass the same address and cent amount as the link and supply `invoice_uri` and
 returned terms, then repeat the exact request with its
 `authorization_commitment`.
 
+In DigiByte-Qt, open the DigiDollar receive request and choose **Show merchant
+invoice QR…**. Paste the `invoice_uri` returned by the issuance RPC. Share the
+QR or copied link and deliver the voucher privately. In the DigiDollar send
+form, paste the link with the address paste button. The operating system can
+also deliver the link to DigiByte-Qt. Configure that scheme association on the
+client or pass the quoted link as an argument to `digibyte-qt`.
+
+A bound link fixes the recipient and amount. **Send payment** asks for the
+voucher and prepares the offer. Review the provider, recipient amount, service
+fee and total before approving. **Clear** discards the payment draft so a
+separate payment can be composed.
+
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the
 provider witnesses. This releases the client's inputs and service-fee hold

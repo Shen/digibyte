@@ -142,6 +142,12 @@ bool WalletFrame::handlePaymentRequest(const SendCoinsRecipient &recipient)
     return walletView->handlePaymentRequest(recipient);
 }
 
+bool WalletFrame::handleDigiDollarInvoice(const QString& uri)
+{
+    WalletView* view = currentWalletView();
+    return view && view->handleDigiDollarInvoice(uri);
+}
+
 void WalletFrame::showOutOfSyncWarning(bool fShow)
 {
     bOutOfSync = fShow;

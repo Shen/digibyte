@@ -264,6 +264,13 @@ void DigiDollarTab::setClientModel(ClientModel* model)
     checkActivationStatus();
 }
 
+bool DigiDollarTab::handleInvoiceLink(const QString& uri)
+{
+    if (!m_sendWidget->handleInvoiceLink(uri)) return false;
+    m_tabWidget->setCurrentIndex(1);
+    return true;
+}
+
 void DigiDollarTab::updateView()
 {
     // Some child refreshes need wallet or RPC locks. Refreshing every hidden

@@ -10,6 +10,7 @@
 #include <qt/walletmodel.h>
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
+#include <qt/paymasterinvoice.h>
 #include <qt/qrimagewidget.h>
 #include <qt/sendcoinsrecipient.h>
 #include <qt/recentrequeststablemodel.h>
@@ -651,7 +652,7 @@ void DigiDollarReceiveWidget::updateQRCode()
     QString uri = formatDDURI(m_currentAddress, m_currentLabel, m_currentAmount, m_currentMessage);
 
     // Update QR code widget
-    m_qrImage->setQR(uri, m_currentAddress);
+    m_qrImage->setQR(uri, m_currentAddress, DigiDollar::Paymaster::DigiDollarInvoiceURI::MAX_BYTES);
 }
 
 void DigiDollarReceiveWidget::onCopyAddressClicked()
@@ -964,25 +965,15 @@ QString DigiDollarReceiveWidget::formatDDAmount(double amount) const
 QString DigiDollarReceiveWidget::formatDDURI(const QString& address, const QString& label,
                                              const QString& amount, const QString& message) const
 {
-    QString uri = "digidollar:" + address;
-    QStringList params;
-
-    if (!label.isEmpty()) {
-        params << "label=" + QString(QUrl::toPercentEncoding(label));
-    }
+    DigiDollar::Paymaster::DigiDollarInvoiceURI invoice;
+    invoice.address = address.toStdString();
+    invoice.label = label.toStdString();
+    invoice.message = message.toStdString();
     CAmount parsedAmount = 0;
     if (ParseDigiDollarRequestAmount(amount, parsedAmount) && parsedAmount > 0) {
-        params << "amount=" + FormatDigiDollarRequestAmount(parsedAmount);
+        invoice.amount = DigiDollar::Paymaster::DDCents{parsedAmount};
     }
-    if (!message.isEmpty()) {
-        params << "message=" + QString(QUrl::toPercentEncoding(message));
-    }
-
-    if (!params.isEmpty()) {
-        uri += "?" + params.join("&");
-    }
-
-    return uri;
+    return PaymasterQt::FormatInvoiceLink(invoice);
 }
 
 void DigiDollarReceiveWidget::onRecentRequestDoubleClicked(int row, int column)

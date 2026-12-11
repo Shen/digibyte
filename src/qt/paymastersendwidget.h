@@ -57,6 +57,9 @@ public:
     void selectedInputsChanged();
     void setPrivacy(bool privacy);
     bool isBusy() const { return m_send.view().busy; }
+    bool canOpenInvoice() const { return !isBusy() && m_send.view().requestId.isEmpty() && !usesRecoveryReturnInputs(); }
+    bool hasInvoiceLink() const { return !m_invoiceLink.isEmpty(); }
+    void setInvoiceLink(const QString& uri);
     bool isReady() const { return m_clientSafetyStatusKnown && m_clientSafetyConfigured && m_sessionDiscoveryReady && !historyBlocksPreparation(); }
     bool historyBlocksPreparation() const;
     bool sessionDiscoveryReady() const { return m_sessionDiscoveryReady; }
@@ -227,6 +230,8 @@ private:
     PaymasterQt::SendController m_send;
     DigiDollarSendWidget& m_form;
     WalletModel* m_walletModel{nullptr};
+    QString m_invoiceLink;
+    QString m_invoiceVoucher;
     QMetaObject::Connection m_historyConnection;
     std::vector<QMetaObject::Connection> m_sessionObservationConnections;
     uint64_t m_sessionObservationRevision{0};

@@ -57,6 +57,15 @@ With the provider offline after approval, the client published and the
 recipient received exactly 500 DD cents. The provider reconciled one matching
 miner-fee event and the wallet charged zero or five DD cents, respectively.
 
+The focused MSVC Qt application and test binaries linked from updated source.
+`ddReceiveRequestDialogFormatsURIAndAmount` covered ordinary DD URI formatting.
+`ddPaymentServerDispatchesInvoices` rendered the bound QR, delivered its URI
+through a Qt file-open event, checked the locked recipient and amount, and
+exercised Clear, unknown required parameters and ordinary DGB dispatch.
+`URITests::uriTests` and 83 native wire and sponsorship tests passed.
+System scheme association is configured by the operator. Physical scanning and
+the clean product build remain operator checks.
+
 A focused Release rebuild passed 83 native wire and sponsorship cases with
 3,461 assertions. The native codec and an independent Python implementation
 produced the same canonical link digest with exact cents and percent-encoded

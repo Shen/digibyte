@@ -100,6 +100,7 @@ private Q_SLOTS:
     void ddReceiveEditCancelLeavesRequestUnchanged();
     void ddReceiveRemovePersistsAndKeepsDgbSeparated();
     void ddReceiveRequestDialogFormatsURIAndAmount();
+    void ddPaymentServerDispatchesInvoices();
     void ddReceiveRejectsMalformedRequestAmount();
     void ddReceiveRequestDialogReportsQRSaveFailure();
     void darkThemePeerDetailWidgetHasExplicitRule();

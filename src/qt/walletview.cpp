@@ -223,6 +223,13 @@ bool WalletView::handlePaymentRequest(const SendCoinsRecipient& recipient)
     return sendCoinsPage->handlePaymentRequest(recipient);
 }
 
+bool WalletView::handleDigiDollarInvoice(const QString& uri)
+{
+    if (!digiDollarPage->handleInvoiceLink(uri)) return false;
+    gotoDigiDollarPage();
+    return true;
+}
+
 void WalletView::showOutOfSyncWarning(bool fShow)
 {
     overviewPage->showOutOfSyncWarning(fShow);

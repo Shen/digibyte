@@ -28,6 +28,9 @@
 #include <qt/modaloverlay.h>
 #include <qt/optionsmodel.h>
 #include <qt/paymasterconfirmation.h>
+#include <qt/paymasterinvoice.h>
+#include <qt/paymentserver.h>
+#include <qt/qrimagewidget.h>
 #include <qt/platformstyle.h>
 #include <qt/recentrequeststablemodel.h>
 #include <qt/walletmodel.h>
@@ -84,6 +87,7 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileOpenEvent>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGuiApplication>
@@ -7095,8 +7099,9 @@ void DigiDollarWidgetTests::ddReceiveRequestDialogFormatsURIAndAmount()
     }
 #endif
 
+    BasicTestingSetup test{ChainType::REGTEST};
     SendCoinsRecipient recipient;
-    recipient.address = QStringLiteral("RDrequestTestAddress");
+    recipient.address = EncodeDigiDollarAddressForNetwork(CChainParams::DIGIDOLLAR_ADDRESS_REGTEST);
     recipient.label = QStringLiteral("invoice 42");
     recipient.message = QStringLiteral("DGB-equivalent DD request");
     recipient.amount = 12345;
@@ -7107,7 +7112,7 @@ void DigiDollarWidgetTests::ddReceiveRequestDialogFormatsURIAndAmount()
     QString uri_text;
     QString amount_text;
     for (QLabel* label : dialog.findChildren<QLabel*>()) {
-        if (label->text().contains(QStringLiteral("digidollar:RDrequestTestAddress"))) {
+        if (label->text().contains(QStringLiteral("digidollar:") + recipient.address)) {
             uri_text = label->text();
         }
         if (label->text() == QStringLiteral("123.45 $DD")) {
@@ -7115,15 +7120,81 @@ void DigiDollarWidgetTests::ddReceiveRequestDialogFormatsURIAndAmount()
         }
     }
 
-    QVERIFY2(uri_text.contains(QStringLiteral("digidollar:RDrequestTestAddress?")),
+    QVERIFY2(uri_text.contains(QStringLiteral("digidollar:") + recipient.address + QLatin1Char('?')),
              "DD receive request dialog must use the digidollar URI scheme");
     QVERIFY2(uri_text.contains(QStringLiteral("label=invoice%2042")),
              "DD receive request dialog must percent-encode labels");
-    QVERIFY2(uri_text.contains(QStringLiteral("amount=123.45000000")),
+    QVERIFY2(uri_text.contains(QStringLiteral("amount=123.45")),
              "DD receive request dialog must encode cents as decimal DD units");
     QVERIFY2(uri_text.contains(QStringLiteral("message=DGB-equivalent%20DD%20request")),
              "DD receive request dialog must percent-encode messages");
     QCOMPARE(amount_text, QStringLiteral("123.45 $DD"));
+}
+
+void DigiDollarWidgetTests::ddPaymentServerDispatchesInvoices()
+{
+    BasicTestingSetup test{ChainType::REGTEST};
+    const std::unique_ptr<const PlatformStyle> style{PlatformStyle::instantiate("other")};
+    DigiDollarSendWidget form(style.get());
+    QObject window;
+    PaymentServer server(&window, /*startLocalServer=*/false);
+    QSignalSpy invoice_requests(&server, &PaymentServer::receivedDigiDollarInvoice);
+    int dgb_requests{0};
+    connect(&server, &PaymentServer::receivedPaymentRequest, &form, [&](const SendCoinsRecipient& recipient) {
+        ++dgb_requests;
+        QCOMPARE(recipient.amount, CAmount{COIN});
+    });
+
+    using namespace DigiDollar::Paymaster;
+    DigiDollarInvoiceURI invoice;
+    const QString address = EncodeDigiDollarAddressForNetwork(CChainParams::DIGIDOLLAR_ADDRESS_REGTEST);
+    invoice.address = address.toStdString();
+    invoice.amount = DDCents{501};
+    invoice.sponsor = uint256S("01");
+    invoice.invoice_commitment = uint256S("02");
+    invoice.voucher_commitment = uint256S("03");
+    invoice.requires_sponsorship = true;
+    invoice.label = "Invoice 42 & deposit";
+    invoice.message = "Payment reference #42";
+    const QString uri = PaymasterQt::FormatInvoiceLink(invoice);
+    QVERIFY(uri.size() > MAX_URI_LENGTH);
+#ifdef USE_QRCODE
+    QRImageWidget qr;
+    QVERIFY(!qr.setQR(uri, address));
+    QVERIFY(qr.setQR(uri, address, DigiDollarInvoiceURI::MAX_BYTES));
+    QVERIFY(!qr.exportImage().isNull());
+#endif
+    QVERIFY(!GUIUtil::parseDigiByteURI(uri, nullptr));
+    server.uiReady();
+    QFileOpenEvent file_open{QUrl{uri}};
+    QCoreApplication::sendEvent(&window, &file_open);
+    QCOMPARE(invoice_requests.size(), 1);
+    QCOMPARE(dgb_requests, 0);
+    const QString received = invoice_requests.at(0).at(0).toString();
+    QCOMPARE(received, uri);
+    QVERIFY(form.handleInvoiceLink(received));
+
+    auto* address_box = form.findChild<QLineEdit*>("addressEdit");
+    auto* amount_box = form.findChild<QLineEdit*>("amountEdit");
+    QVERIFY(address_box);
+    QVERIFY(amount_box);
+    QCOMPARE(address_box->text(), address);
+    QCOMPARE(amount_box->text(), QStringLiteral("5.01"));
+    QVERIFY(address_box->isReadOnly());
+    QVERIFY(amount_box->isReadOnly());
+    auto* send_button = form.findChild<QPushButton*>("sendButton");
+    QVERIFY(send_button);
+    QVERIFY(!send_button->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(&form, "onClearClicked"));
+    QVERIFY(address_box->text().isEmpty());
+    QVERIFY(!address_box->isReadOnly());
+    QVERIFY(!amount_box->isReadOnly());
+
+    server.handleURIOrFile(uri + QStringLiteral("&req-unknown=1"));
+    QCOMPARE(invoice_requests.size(), 1);
+    const QString dgb = QString::fromStdString(EncodeDestination(PKHash{}));
+    server.handleURIOrFile(QStringLiteral("digibyte:%1?amount=1").arg(dgb));
+    QCOMPARE(dgb_requests, 1);
 }
 
 void DigiDollarWidgetTests::ddReceiveRejectsMalformedRequestAmount()

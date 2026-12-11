@@ -11,6 +11,7 @@
 #include <qt/digibyteunits.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
+#include <qt/paymasterinvoice.h>
 
 #include <chainparams.h>
 #include <util/chaintype.h>
@@ -80,6 +81,10 @@ void PaymentServer::ipcParseCommandLine(int argc, char* argv[])
     {
         QString arg(argv[i]);
         if (arg.startsWith("-")) continue;
+        if (PaymasterQt::IsInvoiceLink(arg)) {
+            savedPaymentRequests.insert(arg);
+            continue;
+        }
 
         // If the digibyte: URI contains a payment request, we are not able to detect the
         // network as that would require fetching and parsing the payment request.
@@ -156,13 +161,11 @@ PaymentServer::PaymentServer(QObject* parent, bool startLocalServer)
     if (parent)
         parent->installEventFilter(this);
 
-    QString name = ipcServerName();
-
-    // Clean up old socket leftover from a crash:
-    QLocalServer::removeServer(name);
-
     if (startLocalServer)
     {
+        const QString name = ipcServerName();
+        // Clean up an old socket left over from a crash.
+        QLocalServer::removeServer(name);
         uriServer = new QLocalServer(this);
 
         if (!uriServer->listen(name)) {
@@ -185,10 +188,13 @@ bool PaymentServer::eventFilter(QObject *object, QEvent *event)
 {
     if (event->type() == QEvent::FileOpen) {
         QFileOpenEvent *fileEvent = static_cast<QFileOpenEvent*>(event);
-        if (!fileEvent->file().isEmpty())
+        const QUrl url = fileEvent->url();
+        if (url.scheme() == QStringLiteral("digidollar"))
+            handleURIOrFile(url.toString(QUrl::FullyEncoded));
+        else if (!fileEvent->file().isEmpty())
             handleURIOrFile(fileEvent->file());
-        else if (!fileEvent->url().isEmpty())
-            handleURIOrFile(fileEvent->url().toString());
+        else if (!url.isEmpty())
+            handleURIOrFile(url.toString());
 
         return true;
     }
@@ -211,6 +217,18 @@ void PaymentServer::handleURIOrFile(const QString& s)
     if (saveURIs)
     {
         savedPaymentRequests.insert(s);
+        return;
+    }
+
+    if (PaymasterQt::IsInvoiceLink(s)) {
+        const auto invoice = PaymasterQt::ParseInvoiceLink(s);
+        const QString canonical = invoice ? PaymasterQt::FormatInvoiceLink(*invoice) : QString{};
+        if (!canonical.isEmpty()) {
+            Q_EMIT receivedDigiDollarInvoice(canonical);
+        } else {
+            Q_EMIT message(tr("URI handling"), tr("Invalid DigiDollar invoice for the active network."),
+                           CClientUIInterface::MSG_ERROR);
+        }
         return;
     }
 

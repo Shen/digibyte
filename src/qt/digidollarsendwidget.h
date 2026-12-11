@@ -68,6 +68,7 @@ public:
     ~DigiDollarSendWidget();
 
     void setWalletModel(WalletModel* model);
+    bool handleInvoiceLink(const QString& uri);
     void setClientModel(ClientModel* model);
     void updateView();
 
@@ -183,6 +184,7 @@ private:
     QToolButton* m_pasteAddressButton;
     QToolButton* m_addressBookButton;
     QLabel* m_addressValidationLabel;
+    QLabel* m_invoiceNotice{nullptr};
 
     // Amount section
     QFrame* m_amountFrame;

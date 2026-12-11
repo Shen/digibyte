@@ -205,6 +205,7 @@ DIGIBYTE_QT_H = \
   qt/digidollarredeemwidget.h \
   qt/digidollarsendwidget.h \
   qt/paymastersendwidget.h \
+  qt/paymasterinvoice.h \
   qt/digidollartransactionswidget.h
 
 QT_RES_FONTS = \

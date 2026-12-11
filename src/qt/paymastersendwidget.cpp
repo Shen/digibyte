@@ -5,6 +5,7 @@
 #include <qt/paymastersendwidget.h>
 #include <qt/paymastersendcontroller.h>
 #include <qt/paymasteramount.h>
+#include <qt/paymasterinvoice.h>
 #include <qt/digidollarsendwidget.h>
 #include <qt/digidollarstatus.h>
 
@@ -33,6 +34,7 @@
 #include <limits>
 
 #include <QLabel>
+#include <QInputDialog>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMouseEvent>
@@ -254,6 +256,7 @@ bool PaymasterSendWidget::setComposeInputIntent(ComposeInputIntent intent)
 
 bool PaymasterSendWidget::beginSweep()
 {
+    if (hasInvoiceLink()) return false;
     if (!setComposeInputIntent(paymasterModeSelected() ? ComposeInputIntent::ALL_SPENDABLE : ComposeInputIntent::AMOUNT)) return false;
     if (paymasterModeSelected()) m_subtractPaymasterFeeCheck->setChecked(true);
     return true;
@@ -1027,8 +1030,19 @@ bool PaymasterSendWidget::paymasterModeSelected() const
 
 QString PaymasterSendWidget::feeMode() const
 {
-    if (usesRecoveryReturnInputs()) return QStringLiteral("paymaster");
+    if (usesRecoveryReturnInputs() || hasInvoiceLink()) return QStringLiteral("paymaster");
     return m_feeModeCombo ? m_feeModeCombo->currentData().toString() : QStringLiteral("dgb");
+}
+
+void PaymasterSendWidget::setInvoiceLink(const QString& uri)
+{
+    if (m_invoiceLink == uri) return;
+    m_invoiceLink = uri;
+    m_invoiceVoucher.clear();
+    m_subtractPaymasterFeeCheck->setChecked(false);
+    setComposeInputIntent(ComposeInputIntent::AMOUNT);
+    invalidatePaymasterOfferPreview();
+    onFeeModeChanged();
 }
 
 void PaymasterSendWidget::onFeeModeChanged()
@@ -1231,13 +1245,13 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
 
     m_feeHeading->setVisible(!focus);
     m_feeIntroduction->setVisible(!focus);
-    m_feeChoicesFrame->setVisible(!focus);
+    m_feeChoicesFrame->setVisible(!focus && !hasInvoiceLink());
     m_feeSummary->setVisible(!focus);
-    m_subtractPaymasterFeeCheck->setVisible(!focus && paymasterModeSelected());
-    m_advancedPaymasterButton->setVisible(!focus && paymasterModeSelected());
+    m_subtractPaymasterFeeCheck->setVisible(!focus && paymasterModeSelected() && !hasInvoiceLink());
+    m_advancedPaymasterButton->setVisible(!focus && paymasterModeSelected() && !hasInvoiceLink());
     m_clientSafetyFrame->setVisible(!focus && paymasterModeSelected());
     m_advancedPaymasterFrame->setVisible(
-        !focus && paymasterModeSelected() && m_advancedPaymasterButton->isChecked());
+        !focus && paymasterModeSelected() && !hasInvoiceLink() && m_advancedPaymasterButton->isChecked());
     m_paymasterSessionFrame->setVisible(focus);
 
     m_form.setPaymasterFormFocus(focus);
@@ -2150,6 +2164,7 @@ bool PaymasterSendWidget::preparesPaymasterPayment() const
 
 bool PaymasterSendWidget::hasFeeFundingCandidate() const
 {
+    if (hasInvoiceLink()) return m_walletModel && isReady();
     if (!paymasterOnlySelected() && (!m_walletModel || !m_walletModel->getSpendableDGBBalance())) return false;
     return m_walletModel && ((!paymasterOnlySelected() && hasOwnDgbForFees()) ||
                             (paymasterModeSelected() && hasMatchingPaymasterOffer() && paymentAmountProblem().isEmpty()));
@@ -2157,6 +2172,7 @@ bool PaymasterSendWidget::hasFeeFundingCandidate() const
 
 bool PaymasterSendWidget::hasMatchingPaymasterOffer() const
 {
+    if (hasInvoiceLink()) return false;
     const auto input = m_form.paymentInput();
     return input.amount_valid && hasCurrentPaymasterOffer() &&
            m_paymasterPreviewRecipientCents >= 0 && m_paymasterPreviewServiceFeeCents >= 0 &&
@@ -2170,7 +2186,7 @@ QString PaymasterSendWidget::paymentAmountProblem() const
     // offer. Core still checks the actual inputs and authenticates the quote.
     // Automatic may check suitable DGB without requiring a provider offer.
     // A direct payment still requires an explicit Own DGB selection.
-    if (!m_send.view().requestId.isEmpty() || !m_form.m_balanceKnown ||
+    if (hasInvoiceLink() || !m_send.view().requestId.isEmpty() || !m_form.m_balanceKnown ||
         !preparesPaymasterPayment()) return {};
     if (hasMatchingPaymasterOffer()) {
         const QString problem = offerFundingProblem(m_paymasterPreviewTotalCents);
@@ -2809,6 +2825,7 @@ void PaymasterSendWidget::refreshPaymasterOffers()
 
 void PaymasterSendWidget::requestPaymasterOffers(bool background)
 {
+    if (hasInvoiceLink()) return;
     updateOfferSearchBalance();
     if (m_offerCheckState == OfferCheckState::NEEDS_BALANCE) return;
     if (m_walletModel && (m_walletModel->digiDollarHistoryRefreshInProgress() ||
@@ -3111,14 +3128,15 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
     }
     params.push_back("cents"); // Upstream amount_unit precedes Paymaster options.
     UniValue options{UniValue::VOBJ};
-    const bool linked = matchesProviderFirstReplacement(address, amount_cents);
+    const bool invoice = hasInvoiceLink();
+    const bool linked = !invoice && matchesProviderFirstReplacement(address, amount_cents);
     // Paymaster preparation must never become direct-spend authorization.
     // Freeze the effective mode in the existing immutable request template.
     options.pushKV("fee_mode", preparesPaymasterPayment() ? "paymaster" : feeMode().toStdString());
     options.pushKV("request_id", m_send.view().requestId.toStdString());
     options.pushKV("maximum_paymaster_fee_cents", m_feeCapSpin->value());
     // The pinned alternate provider is the only attempt in this draft.
-    options.pushKV("maximum_provider_attempts", usesRecoveryReturnInputs() || linked ? 1 : m_maxAttemptsSpin->value());
+    options.pushKV("maximum_provider_attempts", usesRecoveryReturnInputs() || linked || invoice ? 1 : m_maxAttemptsSpin->value());
     options.pushKV("privacy", m_privacyCombo->currentData().toString().toStdString());
     options.pushKV("selection", m_selectionCombo->currentData().toString().toStdString());
     // A positive cached balance is only a fee-input candidate. Preserve the
@@ -3127,16 +3145,18 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
         options.pushKV("preferred_provider_id", m_selectedOfferProvider.toStdString());
         options.pushKV("preferred_offer_id", m_selectedOfferId.toStdString());
     }
-    if (m_providerFirstCheck->isChecked() && paymasterModeSelected()) {
+    if (invoice || (m_providerFirstCheck->isChecked() && paymasterModeSelected())) {
         options.pushKV("signing_order", "provider_first");
+    }
+    if (invoice) {
+        options.pushKV("invoice_uri", m_invoiceLink.toStdString());
+        options.pushKV("merchant_voucher", m_invoiceVoucher.toStdString());
     }
     if (linked) {
         options.pushKV("previous_session_id", m_providerFirstReplacement->session_id.toStdString());
     }
-    options.pushKV(
-        "subtract_paymaster_fee_from_amount",
-        m_subtractPaymasterFeeCheck && m_subtractPaymasterFeeCheck->isChecked());
-    options.pushKV("send_all_spendable_dd", sendsAllSpendableDD());
+    options.pushKV("subtract_paymaster_fee_from_amount", subtractFee());
+    options.pushKV("send_all_spendable_dd", !invoice && sendsAllSpendableDD());
     if (m_send.view().authorizationCommitment.isEmpty()) {
         options.pushKV("prepare_only", true);
     } else {
@@ -5608,6 +5628,34 @@ void PaymasterSendWidget::send(const QString& address, CAmount amount_cents)
         // Privacy mode still requires exposing the payment fields for review.
         const QPointer<PaymasterSendWidget> lifetime{this};
         const uint64_t wallet_generation = m_send.view().walletGeneration;
+        if (new_request && hasInvoiceLink()) {
+            const auto invoice = PaymasterQt::ParseInvoiceLink(m_invoiceLink);
+            if (!invoice || !invoice->amount || invoice->address != address.toStdString() ||
+                invoice->amount->value != amount_cents) {
+                m_form.showWarning(DigiDollarSendWidget::tr("DigiDollar invoice"),
+                    DigiDollarSendWidget::tr("This payment must use the recipient and amount in the invoice."));
+                return;
+            }
+            const QString uri = m_invoiceLink;
+            bool accepted{false};
+            const QString voucher = QInputDialog::getText(this, DigiDollarSendWidget::tr("Merchant voucher"),
+                DigiDollarSendWidget::tr("Enter the private voucher supplied with this invoice."),
+                QLineEdit::Password, {}, &accepted).trimmed();
+            if (!lifetime || wallet_generation != m_send.view().walletGeneration ||
+                uri != m_invoiceLink || !canOpenInvoice() || !accepted) return;
+            DigiDollar::Paymaster::MerchantVoucher decoded;
+            std::string error;
+            const std::string encoded = voucher.toStdString();
+            const auto script = GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination());
+            if (encoded.size() > DigiDollar::Paymaster::MerchantVoucher::MAX_SERIALIZED_SIZE * 2 ||
+                !IsHex(encoded) || !DigiDollar::Paymaster::DecodeMerchantVoucher(ParseHex(encoded), decoded, error) ||
+                !DigiDollar::Paymaster::ValidateMerchantVoucherReference(decoded, *invoice, script, error)) {
+                m_form.showWarning(DigiDollarSendWidget::tr("Invalid merchant voucher"),
+                    DigiDollarSendWidget::tr("The voucher does not match this invoice. The payment was not authorized."));
+                return;
+            }
+            m_invoiceVoucher = voucher;
+        }
         if (new_request && (!preparesPaymasterPayment() || m_privacy) && !showConfirmationDialog(address, amount)) {
             return;
         }
@@ -5663,7 +5711,7 @@ void PaymasterSendWidget::resetEntry()
 
 bool PaymasterSendWidget::subtractFee() const
 {
-    return m_subtractPaymasterFeeCheck && m_subtractPaymasterFeeCheck->isChecked();
+    return !hasInvoiceLink() && m_subtractPaymasterFeeCheck && m_subtractPaymasterFeeCheck->isChecked();
 }
 
 bool PaymasterSendWidget::DescribeBackendError(
