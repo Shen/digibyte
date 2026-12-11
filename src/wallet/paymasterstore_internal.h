@@ -167,6 +167,9 @@ bool PrepareProviderTransferFinanceEvent(WalletBatch& batch,
                                          ProviderFinanceEvent& event,
                                          bool& changed,
                                          std::string& error);
+bool PrepareProviderReplacementFinanceEvent(CWallet& wallet, const ProviderIdentityRecord& identity,
+    const ProviderAttempt& attempt, const ProviderCommitRecord& commit, const ProviderFinanceEvent& previous,
+    int64_t now, ProviderFinanceEvent& confirmed, std::string& error);
 bool PrepareProviderRecoveryFinanceEvent(WalletBatch& batch,
                                          const ProviderIdentityRecord& identity,
                                          const AlternativeRecoveryRecord& recovery,

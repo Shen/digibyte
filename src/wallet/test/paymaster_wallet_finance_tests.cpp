@@ -579,6 +579,58 @@ struct RegtestFinanceTestingSetup : FinanceTestingSetup {
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_wallet_finance_tests, FinanceTestingSetup)
 
+BOOST_AUTO_TEST_CASE(confirmed_fee_replacement_moves_one_finance_event_and_its_transaction_index)
+{
+    LOCK(provider->cs_wallet);
+    auto original = Event(1);
+    original.state = ProviderFinanceEventState::CONFIRMED;
+    original.confirmed_at = original.updated_at = 1100;
+    WalletBatch batch{*database};
+    BOOST_REQUIRE_MESSAGE(batch.WritePaymasterFinanceEvents(Metadata(), {original}, error), error);
+
+    auto replacement = original;
+    replacement.transaction_id = uint256S("f300");
+    replacement.dgb_cost = DGBSatoshis{17};
+    replacement.confirmed_at = replacement.updated_at = 1200;
+
+    const auto assert_booking = [&](const ProviderFinanceEvent& winner, const uint256& excluded) {
+        std::vector<ProviderFinanceEvent> events;
+        BOOST_REQUIRE(batch.ReadPaymasterFinanceTransactionEvents(excluded, events));
+        BOOST_CHECK(events.empty());
+        BOOST_REQUIRE(batch.ReadPaymasterFinanceTransactionEvents(winner.transaction_id, events));
+        BOOST_REQUIRE_EQUAL(events.size(), 1U);
+        BOOST_CHECK(events.front().event_id == original.event_id);
+        BOOST_CHECK_EQUAL(Metadata().event_count, 1U);
+        BOOST_CHECK(Metadata().totals.total.dd_income == original.dd_income);
+        BOOST_CHECK(Metadata().totals.total.dgb_cost == winner.dgb_cost);
+    };
+
+    BOOST_REQUIRE(batch.TxnBegin());
+    auto changed_income = replacement;
+    ++changed_income.dd_income.value;
+    BOOST_CHECK(!batch.ReplacePaymasterFinanceTransfer(Metadata(), original, changed_income, error));
+    BOOST_REQUIRE(batch.TxnAbort());
+    assert_booking(original, replacement.transaction_id);
+    error.clear();
+
+    BOOST_REQUIRE(batch.TxnBegin());
+    BOOST_REQUIRE_MESSAGE(batch.ReplacePaymasterFinanceTransfer(Metadata(), original, replacement, error), error);
+    BOOST_REQUIRE(batch.TxnAbort());
+    assert_booking(original, replacement.transaction_id);
+
+    BOOST_REQUIRE(batch.TxnBegin());
+    BOOST_REQUIRE_MESSAGE(batch.ReplacePaymasterFinanceTransfer(Metadata(), original, replacement, error), error);
+    BOOST_REQUIRE(batch.TxnCommit());
+    assert_booking(replacement, original.transaction_id);
+
+    auto reconfirmed = original;
+    reconfirmed.confirmed_at = reconfirmed.updated_at = 1300;
+    BOOST_REQUIRE(batch.TxnBegin());
+    BOOST_REQUIRE_MESSAGE(batch.ReplacePaymasterFinanceTransfer(Metadata(), replacement, reconfirmed, error), error);
+    BOOST_REQUIRE(batch.TxnCommit());
+    assert_booking(reconfirmed, replacement.transaction_id);
+}
+
 BOOST_FIXTURE_TEST_CASE(transfer_finance_authenticates_expired_and_conflicted_history, RegtestFinanceTestingSetup)
 {
     BOOST_REQUIRE(Params().GetChainType() == ChainType::REGTEST);

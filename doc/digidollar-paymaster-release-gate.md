@@ -69,6 +69,15 @@ client confirmation and provider budget settlement check inclusion of the
 exact witness hash in the active block. The focused set of 177 cases and
 the two wallet regressions passed again after rebuilding the touched units.
 
+The committed provider path can replace the booked transaction when an
+authenticated sibling confirms after a reorg. The finance-store test
+passed both directions through the same event, rejected modified DD
+income, and verified rollback of the event, totals and transaction index
+in an aborted wallet transaction. The 177 focused cases and the two
+wallet regressions passed again. This verifies the storage transition and
+ordinary replay. The live Paymaster reorg scenario remains part of the
+end-to-end gate.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

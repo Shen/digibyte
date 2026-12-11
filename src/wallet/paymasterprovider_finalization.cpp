@@ -1394,6 +1394,19 @@ static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& ba
             return false;
         }
         confirmed_fee = artifacts.network_fee;
+    } else {
+        variants.insert(variants.begin(), attempt.unsigned_txid);
+        for (const auto& txid : variants) {
+            if (txid == commit.final_txid) continue;
+            const auto candidate = paymaster_app::FindLocalPaymasterFinal(wallet, txid);
+            if (!candidate) continue;
+            ExactFinalTransactionPreflight current;
+            std::string observation_error;
+            if (PreflightExactPaymasterFinalTransaction(wallet, candidate, ExactFinalTxIndexMode::NONBLOCKING,
+                    current, observation_error) && current.presence == ExactFinalTransactionPresence::CONFIRMED) {
+                return PaymasterStore{wallet}.RecordConfirmedProviderFirstPayment(attempt_id, candidate, current, now, error);
+            }
+        }
     }
 
     ProviderBudgetLedger ledger;

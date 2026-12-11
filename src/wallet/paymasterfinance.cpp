@@ -1539,6 +1539,28 @@ bool PrepareProviderTransferFinanceEvent(
     return PrepareProviderFinanceEvent(batch, identity, expected_genesis, ledger, event, changed, error);
 }
 
+bool PrepareProviderReplacementFinanceEvent(CWallet& wallet, const ProviderIdentityRecord& identity,
+    const ProviderAttempt& attempt, const ProviderCommitRecord& commit, const ProviderFinanceEvent& previous,
+    int64_t now, ProviderFinanceEvent& confirmed, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    AssertLockHeld(cs_main);
+    std::map<uint256, int64_t> confirmation_times;
+    if (!TransferEvent(identity, attempt, commit, confirmed, error) ||
+        !ObserveTransaction(wallet, confirmed.transaction_id, confirmed.provider_id, confirmed.created_at,
+            confirmed.state, confirmed.confirmed_at, confirmation_times, error)) return false;
+    if (confirmed.state != ProviderFinanceEventState::CONFIRMED) {
+        error = "PAYMASTER_PROVIDER_FIRST_CONFIRMATION_REQUIRED";
+        return false;
+    }
+    if (previous.updated_at == std::numeric_limits<int64_t>::max()) {
+        error = "PAYMASTER_FINANCE_REVISION_EXHAUSTED";
+        return false;
+    }
+    confirmed.updated_at = std::max({now, confirmed.confirmed_at, previous.updated_at + 1});
+    return ValidateProviderFinanceEvent(confirmed, error);
+}
+
 bool PrepareProviderRecoveryFinanceEvent(
     WalletBatch& batch, const ProviderIdentityRecord& identity,
     const AlternativeRecoveryRecord& recovery, const ProviderCommitRecord& commit,
