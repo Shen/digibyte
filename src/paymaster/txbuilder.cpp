@@ -28,8 +28,6 @@
 namespace DigiDollar::Paymaster {
 namespace {
 
-constexpr CAmount MAX_DD_OUTPUT_CENTS{10000000};
-
 bool IsCanonicalP2TR(const CScript& script)
 {
     int witness_version{-1};
@@ -64,6 +62,14 @@ bool AddAmount(CAmount& total, CAmount amount)
     if (!sum) return false;
     total = *sum;
     return true;
+}
+
+CScript BuildTransferMetadata(Span<const CAmount> amounts)
+{
+    CScript metadata;
+    metadata << OP_RETURN << std::vector<unsigned char>{'D', 'D'} << CScriptNum(DD_TX_TRANSFER);
+    for (const CAmount amount : amounts) metadata << CScriptNum(amount);
+    return metadata;
 }
 
 bool IsDDRole(InputRole role)
@@ -193,16 +199,61 @@ bool ValidateCollaborativeUserDDInputs(
     return true;
 }
 
-CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
+std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
+                                         const CChainParams& chain_params, std::string& error)
+{
+    if (recipients.size() < 2 || recipients.size() > MAX_PAYMENT_BATCH_RECIPIENTS) {
+        error = "PAYMASTER_BATCH_RECIPIENT_COUNT";
+        return std::nullopt;
+    }
+
+    const CAmount minimum_dd = GetMinimumDDOutput(chain_params.GetDigiDollarParams());
+    CAmount total{0};
+    std::set<CScript> scripts;
+    std::vector<CAmount> metadata_amounts;
+    metadata_amounts.reserve(recipients.size() + 1);
+    for (const PaymentBatchRecipient& recipient : recipients) {
+        if (!GetP2TROutputKey(recipient.script_pub_key) || recipient.amount.value < minimum_dd ||
+            recipient.amount.value > MAX_DD_OUTPUT_CENTS) {
+            error = "PAYMASTER_BATCH_INVALID_RECIPIENT";
+            return std::nullopt;
+        }
+        if (!scripts.insert(recipient.script_pub_key).second) {
+            error = "PAYMASTER_BATCH_DUPLICATE_RECIPIENT";
+            return std::nullopt;
+        }
+        if (!AddAmount(total, recipient.amount.value) || total > MAX_DD_OUTPUT_CENTS) {
+            error = "PAYMASTER_BATCH_TOTAL";
+            return std::nullopt;
+        }
+        metadata_amounts.push_back(recipient.amount.value);
+    }
+    metadata_amounts.push_back(MAX_DD_OUTPUT_CENTS);
+    if (BuildTransferMetadata(metadata_amounts).size() > MAX_OP_RETURN_RELAY) {
+        error = "PAYMASTER_METADATA_TOO_LARGE";
+        return std::nullopt;
+    }
+    error.clear();
+    return DDCents{total};
+}
+
+namespace {
+CollaborativeTransferResult BuildTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
-    const CCoinsViewCache& coins)
+    const CCoinsViewCache& coins,
+    std::optional<Span<const PaymentBatchRecipient>> batch)
 {
     if (params.inputs.empty()) return Failure("PAYMASTER_NO_INPUTS");
     if (params.dd_outputs.empty()) return Failure("PAYMASTER_NO_DD_OUTPUTS");
     if (params.fee_rate <= 0) return Failure("PAYMASTER_INVALID_FEE_RATE");
+    if (batch) {
+        std::string error;
+        if (!ValidatePaymentBatch(*batch, chain_params, error)) return Failure(std::move(error));
+    }
 
     size_t recipient_count{0};
+    bool has_user_change{false};
     CAmount total_dd_in{0};
     CAmount total_dgb_in{0};
     std::set<COutPoint> unique_inputs;
@@ -212,6 +263,9 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
 
     for (const CollaborativeInput& input : params.inputs) {
         if (!IsKnownInputRole(input.role)) return Failure("PAYMASTER_INVALID_INPUT_ROLE");
+        if (batch && input.role != InputRole::USER_DD && input.role != InputRole::PROVIDER_DGB) {
+            return Failure("PAYMASTER_BATCH_SPONSORED_ONLY");
+        }
         if (!unique_inputs.insert(input.outpoint).second) return Failure("PAYMASTER_DUPLICATE_INPUT");
         if (input.role == InputRole::USER_DD) user_dd_inputs.push_back(input);
     }
@@ -250,7 +304,19 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     metadata_amounts.reserve(params.dd_outputs.size());
     for (const CollaborativeDDOutput& output : params.dd_outputs) {
         if (!IsKnownDDOutputRole(output.role)) return Failure("PAYMASTER_INVALID_DD_OUTPUT_ROLE");
-        if (output.role == DDOutputRole::RECIPIENT) ++recipient_count;
+        if (output.role == DDOutputRole::RECIPIENT) {
+            if (batch) {
+                if (has_user_change || recipient_count >= batch->size()) return Failure("PAYMASTER_BATCH_RECIPIENT_OUTPUT");
+                const auto& recipient = (*batch)[recipient_count];
+                if (recipient.script_pub_key != output.script_pub_key || recipient.amount.value != output.amount) {
+                    return Failure("PAYMASTER_BATCH_RECIPIENT_OUTPUT");
+                }
+            }
+            ++recipient_count;
+        } else if (batch) {
+            if (has_user_change || output.role != DDOutputRole::USER_CHANGE) return Failure("PAYMASTER_BATCH_SPONSORED_ONLY");
+            has_user_change = true;
+        }
         if (output.amount < minimum_dd || output.amount > MAX_DD_OUTPUT_CENTS ||
             !IsCanonicalP2TR(output.script_pub_key) || !AddAmount(total_dd_out, output.amount)) {
             return Failure("PAYMASTER_INVALID_DD_OUTPUT");
@@ -258,7 +324,7 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
         tx.vout.emplace_back(0, output.script_pub_key);
         metadata_amounts.push_back(output.amount);
     }
-    if (recipient_count != 1) return Failure("PAYMASTER_RECIPIENT_COUNT");
+    if (recipient_count != (batch ? batch->size() : 1)) return Failure("PAYMASTER_RECIPIENT_COUNT");
     if (total_dd_in != total_dd_out) return Failure("PAYMASTER_DD_CONSERVATION");
 
     CAmount total_dgb_out{0};
@@ -272,10 +338,7 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
         tx.vout.push_back(output);
     }
 
-    CScript metadata;
-    metadata << OP_RETURN << std::vector<unsigned char>{'D', 'D'} << CScriptNum(DD_TX_TRANSFER);
-    for (const CAmount amount : metadata_amounts)
-        metadata << CScriptNum(amount);
+    const CScript metadata = BuildTransferMetadata(metadata_amounts);
     if (metadata.size() > MAX_OP_RETURN_RELAY) return Failure("PAYMASTER_METADATA_TOO_LARGE");
     tx.vout.emplace_back(0, metadata);
 
@@ -295,6 +358,24 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     result.tx = std::move(tx);
     result.miner_fee = miner_fee;
     return result;
+}
+} // namespace
+
+CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
+    const CollaborativeTransferParams& params,
+    const CChainParams& chain_params,
+    const CCoinsViewCache& coins)
+{
+    return BuildTransfer(params, chain_params, coins, std::nullopt);
+}
+
+CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
+    const CollaborativeTransferParams& params,
+    const CChainParams& chain_params,
+    const CCoinsViewCache& coins,
+    Span<const PaymentBatchRecipient> recipients)
+{
+    return BuildTransfer(params, chain_params, coins, recipients);
 }
 
 CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(

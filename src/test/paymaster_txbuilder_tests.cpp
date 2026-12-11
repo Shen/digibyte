@@ -8,6 +8,7 @@
 
 #include <chainparams.h>
 #include <coins.h>
+#include <digidollar/validation.h>
 #include <key.h>
 #include <paymaster/protocol.h>
 #include <paymaster/txbuilder.h>
@@ -103,6 +104,74 @@ BOOST_AUTO_TEST_CASE(builds_fixed_unsigned_carrier_transfer)
     BOOST_CHECK_EQUAL(first.tx.vin.size(), 3U);
     BOOST_CHECK_EQUAL(first.tx.vout.size(), 5U);
     BOOST_CHECK(first.tx.IsDigiDollar());
+}
+
+BOOST_AUTO_TEST_CASE(binds_public_batch_to_ordered_recipient_outputs)
+{
+    auto params = ValidParams();
+    params.inputs.erase(params.inputs.begin() + 1);
+    const std::vector<PaymentBatchRecipient> recipients{
+        {NewP2TRScript(), DDCents{100}},
+        {NewP2TRScript(), DDCents{1400}},
+    };
+    params.dd_outputs = {
+        {recipients[0].script_pub_key, recipients[0].amount.value, DDOutputRole::RECIPIENT},
+        {recipients[1].script_pub_key, recipients[1].amount.value, DDOutputRole::RECIPIENT},
+        {NewP2TRScript(), 500, DDOutputRole::USER_CHANGE},
+    };
+    const auto result = BuildUnsignedCollaborativeTransfer(params, Params(), coins, recipients);
+    BOOST_REQUIRE_MESSAGE(result.success, result.error);
+    BOOST_CHECK_EQUAL(result.miner_fee, COIN / 10);
+    const CTransaction tx{result.tx};
+    for (uint32_t index{0}; index < recipients.size(); ++index) {
+        CAmount amount{0};
+        BOOST_REQUIRE(DigiDollar::ExtractDDAmountFromTransaction(tx, COutPoint{tx.GetHash(), index}, amount));
+        BOOST_CHECK_EQUAL(amount, recipients[index].amount.value);
+        BOOST_CHECK(tx.vout[index].scriptPubKey == recipients[index].script_pub_key);
+    }
+
+    BOOST_CHECK_EQUAL(BuildUnsignedCollaborativeTransfer(params, Params(), coins).error, "PAYMASTER_RECIPIENT_COUNT");
+    std::swap(params.dd_outputs[0], params.dd_outputs[1]);
+    BOOST_CHECK_EQUAL(BuildUnsignedCollaborativeTransfer(params, Params(), coins, recipients).error,
+                      "PAYMASTER_BATCH_RECIPIENT_OUTPUT");
+    params.dd_outputs.erase(params.dd_outputs.begin());
+    BOOST_CHECK_EQUAL(BuildUnsignedCollaborativeTransfer(params, Params(), coins, recipients).error,
+                      "PAYMASTER_RECIPIENT_COUNT");
+}
+
+BOOST_AUTO_TEST_CASE(validates_batch_limits_before_using_wallet_inputs)
+{
+    std::string error;
+    std::vector<PaymentBatchRecipient> recipients{
+        {NewP2TRScript(), DDCents{MAX_DD_OUTPUT_CENTS - 100}},
+        {NewP2TRScript(), DDCents{100}},
+    };
+    const auto at_limit = ValidatePaymentBatch(recipients, Params(), error);
+    BOOST_REQUIRE_MESSAGE(at_limit.has_value(), error);
+    BOOST_CHECK_EQUAL(at_limit->value, MAX_DD_OUTPUT_CENTS);
+    recipients[1].amount = DDCents{101};
+    BOOST_CHECK(!ValidatePaymentBatch(recipients, Params(), error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BATCH_TOTAL");
+    recipients[1].amount = DDCents{99};
+    BOOST_CHECK(!ValidatePaymentBatch(recipients, Params(), error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BATCH_INVALID_RECIPIENT");
+    recipients[1] = recipients[0];
+    BOOST_CHECK(!ValidatePaymentBatch(recipients, Params(), error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BATCH_DUPLICATE_RECIPIENT");
+
+    recipients.clear();
+    for (size_t index{0}; index < 16; ++index) {
+        recipients.push_back({NewP2TRScript(), DDCents{32768}});
+    }
+    recipients.push_back({NewP2TRScript(), DDCents{32767}});
+    recipients.push_back({NewP2TRScript(), DDCents{8388608}});
+    BOOST_CHECK_MESSAGE(ValidatePaymentBatch(recipients, Params(), error).has_value(), error);
+    recipients.push_back({NewP2TRScript(), DDCents{100}});
+    BOOST_CHECK(!ValidatePaymentBatch(recipients, Params(), error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_METADATA_TOO_LARGE");
+    recipients.resize(MAX_PAYMENT_BATCH_RECIPIENTS + 1);
+    BOOST_CHECK(!ValidatePaymentBatch(recipients, Params(), error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BATCH_RECIPIENT_COUNT");
 }
 
 BOOST_AUTO_TEST_CASE(rejects_prevout_not_matching_creating_transaction)

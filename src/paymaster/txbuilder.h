@@ -8,11 +8,14 @@
 #define DIGIBYTE_PAYMASTER_TXBUILDER_H
 
 #include <consensus/amount.h>
+#include <paymaster/types.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/script.h>
+#include <span.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,6 +58,22 @@ struct CollaborativeDDOutput {
     CAmount amount{0}; // DigiDollar cents
     DDOutputRole role{DDOutputRole::RECIPIENT};
 };
+
+inline constexpr size_t MAX_PAYMENT_BATCH_RECIPIENTS{32};
+
+struct PaymentBatchRecipient {
+    CScript script_pub_key;
+    DDCents amount;
+
+    SERIALIZE_METHODS(PaymentBatchRecipient, obj) { READWRITE(obj.script_pub_key, obj.amount); }
+    friend bool operator==(const PaymentBatchRecipient&, const PaymentBatchRecipient&) = default;
+};
+
+/** Validate the ordered public-sponsored batch and return its exact total.
+ * The batch leaves room for one ordinary DD change output in standard relay metadata.
+ */
+std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
+                                         const CChainParams& chain_params, std::string& error);
 
 struct CollaborativeTransferParams {
     std::vector<CollaborativeInput> inputs;
@@ -105,6 +124,13 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
     const CCoinsViewCache& coins);
+
+/** Require every recipient output to appear in the authorized batch order. */
+CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
+    const CollaborativeTransferParams& params,
+    const CChainParams& chain_params,
+    const CCoinsViewCache& coins,
+    Span<const PaymentBatchRecipient> recipients);
 
 } // namespace DigiDollar::Paymaster
 
