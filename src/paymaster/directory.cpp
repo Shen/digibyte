@@ -138,11 +138,17 @@ bool ValidateAnnouncementEnvelope(const Announcement& announcement,
         return false;
     }
 
+    const bool merchant{(announcement.capability_flags & ANNOUNCEMENT_CAP_MERCHANT_VOUCHER) != 0};
+    if (merchant && !announcement.SupportsMerchantVouchers()) {
+        error = "PAYMASTER_INVALID_OFFER";
+        return false;
+    }
+    const auto scope{merchant ? SponsorshipScope::RESTRICTED : SponsorshipScope::PUBLIC};
     bool needs_carriers{false};
     std::set<uint256> offer_ids;
     for (const OfferTerms& offer : announcement.offers) {
         if (offer.offer_id.IsNull() || offer.policy_hash.IsNull() || !offer_ids.insert(offer.offer_id).second ||
-            offer.scope != SponsorshipScope::PUBLIC || offer.min_payment.value < 100 ||
+            offer.scope != scope || (merchant && offer.funding_model != FundingModel::SPONSORED) || offer.min_payment.value < 100 ||
             offer.max_payment.value > MAX_DD_OUTPUT_CENTS || offer.min_payment.value > offer.max_payment.value ||
             offer.maximum_user_paid_service_fee.value < 0 ||
             offer.maximum_user_paid_service_fee.value > MAX_DD_OUTPUT_CENTS) {

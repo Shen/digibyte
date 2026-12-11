@@ -1745,6 +1745,7 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
     error.clear();
     announcement = {};
     if (!ValidateProviderIdentityRecord(identity) || !ValidateProviderPolicy(policy, error) ||
+        (policy.UsesMerchantVouchers() && Params().GetChainType() != ChainType::REGTEST) ||
         (permitted_funding_models & ~FUNDING_MODEL_ALL) != 0 ||
         !IsSupportedPaymasterEndpoint(endpoint, Params().GetChainType() == ChainType::REGTEST) || genesis_hash.IsNull() || reference_block.IsNull() || now <= 0) {
         if (error.empty()) error = "PAYMASTER_INVALID_ANNOUNCEMENT_PARAMETERS";
@@ -1765,9 +1766,9 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
                                        policy.maximum_user_paid_service_fee});
     }
     if ((effective_models & FUNDING_MODEL_SPONSORED) != 0 &&
-        policy.sponsorship_scope == SponsorshipScope::PUBLIC) {
+        (policy.sponsorship_scope == SponsorshipScope::PUBLIC || policy.UsesMerchantVouchers())) {
         announcement.offers.push_back({GetOfferId(identity, policy_hash, FundingModel::SPONSORED), policy_hash,
-                                       FundingModel::SPONSORED, SponsorshipScope::PUBLIC, 0,
+                                       FundingModel::SPONSORED, policy.sponsorship_scope, 0,
                                        policy.min_payment, policy.max_payment});
     }
     if (announcement.offers.empty()) {
@@ -1839,6 +1840,7 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
     announcement.endpoint = endpoint;
     announcement.min_confirmations = 1;
     announcement.capability_flags = Params().GetChainType() == ChainType::REGTEST ? ANNOUNCEMENT_CAP_PROVIDER_FIRST : 0U;
+    if (policy.UsesMerchantVouchers()) announcement.capability_flags |= ANNOUNCEMENT_CAP_MERCHANT_VOUCHER;
     announcement.admission_slots.reserve(REQUIRED_ADMISSION_SLOTS);
 
     for (size_t index = 0; index < REQUIRED_ADMISSION_SLOTS; ++index) {

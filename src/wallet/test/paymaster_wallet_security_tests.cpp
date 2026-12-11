@@ -4265,6 +4265,7 @@ BOOST_AUTO_TEST_CASE(merchant_voucher_redemption_commits_with_quote_and_provider
     const int64_t now{GetTime()};
     const uint256 genesis{Params().GenesisBlock().GetHash()};
     auto environment = MakeProviderEnvironment(now, 2000);
+    environment.policy.version = ProviderPolicy::MERCHANT_VOUCHER_VERSION;
     environment.policy.sponsorship_scope = SponsorshipScope::RESTRICTED;
     environment.settings.policy_hash = GetProviderPolicyHash(environment.policy);
     environment.safety.restricted_sponsored = environment.safety.public_sponsored;

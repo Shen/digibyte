@@ -94,15 +94,13 @@ bool CheckNewSponsorshipScope(SponsorshipScope scope, std::string& error)
 bool ValidateProviderPolicy(const ProviderPolicy& policy, std::string& error)
 {
     error.clear();
-    if ((policy.version != ProviderPolicy::LEGACY_VERSION &&
-         policy.version != ProviderPolicy::CURRENT_VERSION) ||
-        policy.funding_models == 0 ||
+    if (!ProviderPolicy::SupportsVersion(policy.version) || policy.funding_models == 0 ||
         (policy.funding_models & ~FUNDING_MODEL_ALL) != 0) {
         error = "PAYMASTER_INVALID_FUNDING_MODELS";
         return false;
     }
-    if (policy.sponsorship_scope != SponsorshipScope::PUBLIC &&
-        policy.sponsorship_scope != SponsorshipScope::RESTRICTED) {
+    if ((policy.sponsorship_scope != SponsorshipScope::PUBLIC && policy.sponsorship_scope != SponsorshipScope::RESTRICTED) ||
+        (policy.UsesMerchantVouchers() && policy.sponsorship_scope != SponsorshipScope::RESTRICTED)) {
         error = "PAYMASTER_INVALID_SPONSORSHIP_SCOPE";
         return false;
     }

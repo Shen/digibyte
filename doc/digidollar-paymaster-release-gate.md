@@ -19,8 +19,13 @@ Two distinct orders competed for one voucher in the test. Only the winning
 order obtained a quote. A failed signature commit left the voucher reserved
 and returned no signature. After commit and reopen, the same approval returned
 the exact persisted response, including after expiry. An older wallet copy
-could not sign. Provider discovery and the customer payment flow still need
-to be connected to these primitives.
+could not sign.
+
+A focused rebuild for the distinct merchant policy and signed discovery
+offer passed 94 native cases with 15,306 assertions. Offer selection requires
+the issuer's signed capabilities, the matching invoice and the exact payment
+amount. Ordinary selection omits the merchant-only offer. The provider
+configuration and customer payment entry points still need to be connected.
 
 ## Provider-first send and switch in Qt (2026-12-11)
 

@@ -158,6 +158,14 @@ std::vector<OfferCandidate> BuildOfferCandidates(
     std::string& error,
     bool allow_local_endpoint = false);
 
+/** Use a signed directory entry and a voucher for the specific invoice the
+ * wallet is preparing. Ordinary offer selection excludes this scope. */
+std::optional<OfferCandidate> BuildMerchantVoucherOffer(
+    const Announcement& announcement, const MerchantVoucher& voucher,
+    const uint256& genesis, const uint256& invoice_commitment,
+    const CScript& recipient_script, DDCents amount, int64_t now,
+    std::string& error, bool allow_local_endpoint = false);
+
 /** Rank public user-paid recovery tariffs against aggregate reserved inputs.
  * The fee is deducted; payment is the total wallet return across one or more
  * outputs and user_total remains input_total. Ordinary recipient min/max

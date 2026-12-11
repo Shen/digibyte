@@ -418,6 +418,33 @@ std::vector<OfferCandidate> BuildOfferCandidates(
                            maximum_service_fee, reliability, now, error, /*recovery=*/false, allow_local_endpoint);
 }
 
+std::optional<OfferCandidate> BuildMerchantVoucherOffer(
+    const Announcement& announcement, const MerchantVoucher& voucher,
+    const uint256& genesis, const uint256& invoice_commitment,
+    const CScript& recipient_script, DDCents amount, int64_t now,
+    std::string& error, bool allow_local_endpoint)
+{
+    if (!announcement.SupportsMerchantVouchers()) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE";
+        return std::nullopt;
+    }
+    if (!ValidateAnnouncementEnvelope(announcement, genesis, now, error, allow_local_endpoint) ||
+        !ValidateMerchantVoucher(voucher, announcement.identity_key, genesis, invoice_commitment,
+                                 recipient_script, amount, FundingModel::SPONSORED,
+                                 voucher.maximum_network_fee, DDCents{0}, now, error)) return std::nullopt;
+
+    const auto terms = std::find_if(announcement.offers.begin(), announcement.offers.end(), [&](const OfferTerms& offer) {
+        return amount.value >= offer.min_payment.value && amount.value <= offer.max_payment.value;
+    });
+    if (terms == announcement.offers.end()) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE";
+        return std::nullopt;
+    }
+    return OfferCandidate{voucher.provider_id, announcement.identity_key, announcement.display_name,
+        announcement.endpoint, announcement.sequence, std::min(announcement.expires_at, voucher.expires_at),
+        *terms, amount, DDCents{0}, amount, {}, 0};
+}
+
 std::vector<OfferCandidate> BuildRecoveryOfferCandidates(
     const std::vector<Announcement>& announcements, DDCents input_total,
     DDCents maximum_service_fee,

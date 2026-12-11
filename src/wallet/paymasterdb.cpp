@@ -1581,8 +1581,7 @@ DatabaseReadStatus WalletBatch::ReadPaymasterPolicyWithStatus(
         m_batch->ReadWithStatus(DBKeys::PAYMASTER_POLICY, policy);
     if ((status == DatabaseReadStatus::FOUND ||
          status == DatabaseReadStatus::READ_ERROR) &&
-        policy.version != DigiDollar::Paymaster::ProviderPolicy::LEGACY_VERSION &&
-        policy.version != DigiDollar::Paymaster::ProviderPolicy::CURRENT_VERSION) {
+        !DigiDollar::Paymaster::ProviderPolicy::SupportsVersion(policy.version)) {
         return DatabaseReadStatus::UNSUPPORTED_VERSION;
     }
     if (status != DatabaseReadStatus::FOUND) return status;

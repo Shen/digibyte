@@ -46,6 +46,69 @@ CScript TaprootScript(const CKey& key)
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_client_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(merchant_voucher_offer_requires_a_signed_matching_announcement)
+{
+    constexpr int64_t now{210000};
+    const uint256 genesis{uint256S("01")};
+    CKey issuer, merchant;
+    auto announcement = MakeAnnouncement(issuer, uint256S("93"), FundingModel::SPONSORED, 0, now);
+    merchant.MakeNewKey(true);
+    announcement.genesis_hash = genesis;
+    announcement.offers.front().scope = SponsorshipScope::RESTRICTED;
+    announcement.capability_flags = ANNOUNCEMENT_CAP_PROVIDER_FIRST | ANNOUNCEMENT_CAP_MERCHANT_VOUCHER;
+    for (size_t i{0}; i < REQUIRED_ADMISSION_SLOTS; ++i) {
+        auto& slot{announcement.admission_slots.emplace_back()};
+        slot.dgb_outpoint = COutPoint{uint256::ONE, uint32_t(i)};
+        slot.dgb_value = DGBSatoshis{MIN_ADMISSION_DGB_SATOSHIS};
+        slot.reference_block = genesis;
+        slot.expires_at = announcement.expires_at;
+        slot.dgb_control_signature.resize(64);
+    }
+    announcement.identity_signature.resize(64);
+    BOOST_REQUIRE(issuer.SignSchnorr(GetAnnouncementSignatureHash(announcement), announcement.identity_signature,
+        nullptr, uint256{}));
+
+    MerchantVoucher voucher;
+    voucher.genesis_hash = genesis;
+    voucher.provider_id = GetPaymasterId(announcement.identity_key);
+    voucher.nonce = uint256S("02");
+    voucher.invoice_commitment = uint256S("03");
+    voucher.recipient_script = TaprootScript(merchant);
+    voucher.amount = DDCents{500};
+    voucher.maximum_network_fee = DGBSatoshis{10000000};
+    voucher.issued_at = now - 1;
+    voucher.expires_at = now + 30;
+    voucher.issuer_signature.resize(64);
+    BOOST_REQUIRE(issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature,
+        nullptr, uint256{}));
+
+    std::string error;
+    const auto select = [&](const Announcement& candidate, const uint256& invoice) {
+        return BuildMerchantVoucherOffer(candidate, voucher, genesis, invoice, voucher.recipient_script,
+                                         voucher.amount, now, error);
+    };
+    const auto offer{select(announcement, voucher.invoice_commitment)};
+    BOOST_REQUIRE_MESSAGE(offer, error);
+    BOOST_CHECK(offer->provider_id == voucher.provider_id);
+    BOOST_CHECK_EQUAL(offer->announcement_expires_at, voucher.expires_at);
+    BOOST_CHECK_EQUAL(offer->payment.value, 500);
+    BOOST_CHECK_EQUAL(offer->service_fee.value, 0);
+    BOOST_CHECK_EQUAL(offer->user_total.value, 500);
+    BOOST_CHECK(BuildOfferCandidates({announcement}, voucher.amount, FUNDING_MODEL_SPONSORED,
+                                     DDCents{0}, {}, now, error).empty());
+    BOOST_CHECK(!select(announcement, uint256S("04")));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_INVOICE");
+
+    auto unnegotiated{announcement};
+    unnegotiated.capability_flags = ANNOUNCEMENT_CAP_PROVIDER_FIRST;
+    BOOST_CHECK(!select(unnegotiated, voucher.invoice_commitment));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE");
+    auto forged{announcement};
+    forged.endpoint = LookupNumeric("8.8.4.4", 12025);
+    BOOST_CHECK(!select(forged, voucher.invoice_commitment));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_ANNOUNCEMENT_SIGNATURE");
+}
+
 BOOST_AUTO_TEST_CASE(recovery_offers_price_aggregate_inputs_and_preserve_transfer_limits)
 {
     constexpr int64_t now{210000};

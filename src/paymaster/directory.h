@@ -82,6 +82,12 @@ struct Announcement {
     std::vector<AdmissionSlotProof> admission_slots;
     std::vector<unsigned char> identity_signature;
 
+    bool SupportsMerchantVouchers() const
+    {
+        constexpr auto required{ANNOUNCEMENT_CAP_PROVIDER_FIRST | ANNOUNCEMENT_CAP_MERCHANT_VOUCHER};
+        return (capability_flags & required) == required;
+    }
+
     SERIALIZE_METHODS(Announcement, obj)
     {
         READWRITE(obj.version, obj.genesis_hash, obj.identity_key,

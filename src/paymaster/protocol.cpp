@@ -314,7 +314,8 @@ bool ValidatePaymasterQuote(const PaymasterQuote& quote,
                             std::string& error)
 {
     if (!ValidateQuoteBinding(quote, intent, provider_identity_key, error)) return false;
-    if (quote.policy_hash != GetProviderPolicyHash(policy)) {
+    if (quote.policy_hash != GetProviderPolicyHash(policy) ||
+        policy.UsesMerchantVouchers() != (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
         error = "PAYMASTER_QUOTE_BINDING_MISMATCH";
         return false;
     }
@@ -389,6 +390,7 @@ bool PreflightProviderQuoteRequest(
     if (now <= 0 || intent.policy_hash != GetProviderPolicyHash(policy) ||
         !PolicyAllowsFundingModel(policy, intent.funding_model) ||
         policy.sponsorship_scope != intent.sponsorship_scope ||
+        policy.UsesMerchantVouchers() != (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) ||
         user_inputs.size() != intent.user_dd_inputs.size()) {
         error = "PAYMASTER_INVALID_QUOTE_BUILD_PARAMETERS";
         return false;
