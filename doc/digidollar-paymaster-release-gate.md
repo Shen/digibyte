@@ -3,6 +3,16 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Negotiated provider-first signing on Regtest (2026-12-11)
+
+A focused Windows x64 Release rebuild passed nine native cases with 374
+assertions. The relinked daemon passed the paid and publicly sponsored
+descriptor Regtests with strict RPC result checking. Each exercised the
+authenticated capability and approval exchange, verified that only the
+provider inputs carry witnesses, replayed the exact PSBT, and checked that
+the exchange produced no mempool entry or recipient funds. The provider
+advertises this capability on Regtest.
+
 ## Confirmed provider-first payment accounting (2026-12-11)
 
 A focused Windows x64 Release rebuild passed 83 cases with 4,199 assertions.

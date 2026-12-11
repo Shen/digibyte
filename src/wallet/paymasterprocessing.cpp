@@ -37,6 +37,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/digidollarwallet.h>
+#include <wallet/paymasterclient.h>
 #include <wallet/paymasterclientview.h>
 #include <wallet/paymasteridentity.h>
 #include <wallet/paymastercheckpoint.h>
@@ -3001,6 +3002,13 @@ PaymentResult AuthorizePaymasterPSBT(WalletContext& context, CWallet& target, Pa
     if (supplied_authorization_commitment &&
         *supplied_authorization_commitment != attempt.client_manifest.manifest_id) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH");
+    }
+    if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        if (!supplied_authorization_commitment) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_AUTHORIZATION_COMMITMENT_REQUIRED");
+        }
+        return ExchangeProviderFirstAuthorization(context, *wallet, session, attempt,
+            *supplied_authorization_commitment, /*retry_transport=*/false);
     }
     if (ReconcileConfirmedClientPayment(*wallet, session, attempt) ||
         (session.state == SessionState::CONFIRMED &&

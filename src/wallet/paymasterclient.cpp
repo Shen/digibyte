@@ -1547,7 +1547,9 @@ void ValidateAutomaticPaymentPreparation(AutomaticPaymentOperation& operation)
     operation.now = GetTime();
 }
 
-static PaymentResult ExchangeProviderFirstAuthorization(
+} // namespace
+
+PaymentResult ExchangeProviderFirstAuthorization(
     WalletContext& context, CWallet& wallet, const PaymentSession& session, const ProviderAttempt& attempt,
     const uint256& manifest_id, bool retry_transport)
 {
@@ -1558,6 +1560,9 @@ static PaymentResult ExchangeProviderFirstAuthorization(
     ProviderFirstSignatureRequest approval;
     ProviderFirstSignatureResponse saved;
     std::string error;
+    if (!CheckPaymasterPrivacyReadiness(attempt.privacy_profile, context, error)) {
+        throw ApplicationError(ErrorKind::GENERAL, error);
+    }
     const int64_t now{GetTime()};
     {
         LOCK(wallet.cs_wallet);
@@ -1606,6 +1611,7 @@ static PaymentResult ExchangeProviderFirstAuthorization(
             }
             PaymentResult result = CaptureClientPaymentOutcome(wallet, session.request_id);
             result.processed = true;
+            result.psbt = saved.provider_psbt;
             return result;
         }
         if (response_status != DatabaseReadStatus::NOT_FOUND) {
@@ -1626,15 +1632,20 @@ static PaymentResult ExchangeProviderFirstAuthorization(
             if (!AcknowledgeRejectedDirectMessage(manager, message, error)) throw ApplicationError(ErrorKind::WALLET, error);
             continue;
         }
-        if (!store.StoreClientProviderFirstResponse(attempt.attempt_id, *response, now, error)) {
-            throw ApplicationError(ErrorKind::WALLET, error);
+        PaymentResult result;
+        {
+            LOCK(wallet.cs_wallet);
+            if (!store.StoreClientProviderFirstResponse(attempt.attempt_id, *response, now, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+            result = CaptureClientPaymentOutcome(wallet, session.request_id);
+            result.processed = true;
+            result.psbt = response->provider_psbt;
         }
         if (!manager.AcknowledgeDirectMessagesIfPresent({message.message_id})) {
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_DIRECT_INBOX_ACK_CONFLICT");
         }
         node->connman->ReleasePaymasterConnection(key);
-        PaymentResult result = CaptureClientPaymentOutcome(wallet, session.request_id);
-        result.processed = true;
         return result;
     }
 
@@ -1660,6 +1671,8 @@ static PaymentResult ExchangeProviderFirstAuthorization(
     result.queued = true;
     return result;
 }
+
+namespace {
 
 std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPaymentOperation& operation)
 {

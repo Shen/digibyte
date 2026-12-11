@@ -455,34 +455,22 @@ RPCHelpMan walletprocesspaymasterpsbt()
 {
     return RPCHelpMan{
         "walletprocesspaymasterpsbt",
-        "Validate an unsigned Paymaster PSBT against its exact persistent wallet template and sign only USER inputs.\n" +
+        "Validate and approve an unsigned Paymaster PSBT against its exact persistent wallet template.\n"
+        "User-first sessions sign USER inputs. Provider-first sessions request and retain the provider's signature.\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
             {"psbt", RPCArg::Type::STR, RPCArg::Optional::NO, "Base64-encoded unsigned Paymaster PSBT"},
             {"authorization_commitment", RPCArg::Type::STR_HEX,
              RPCArg::Optional::OMITTED,
-             "Exact client authorization commitment. Required before a new USER signature; omitted only for an exact already-signed retry"},
+             "Exact client authorization commitment. Required in provider-first mode and before a new USER signature in user-first mode"},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "The durable user authorization artifact", {
-                                                                                           {RPCResult::Type::STR, "psbt", "Canonical base64-encoded user-signed PSBT"},
-                                                                                           {RPCResult::Type::STR, "request_id", "Canonical request UUID"},
-                                                                                           {RPCResult::Type::STR_HEX, "session_id", "Persistent session identifier"},
-                                                                                           {RPCResult::Type::STR_HEX, "provider_id", "Provider identity"},
-                                                                                           {RPCResult::Type::STR_HEX, "attempt_id", "Persistent provider attempt"},
-                                                                                           {RPCResult::Type::STR_HEX, "quote_id", "Bound quote identifier"},
-                                                                                           {RPCResult::Type::STR_HEX, "unsigned_txid", "Witness-free unsigned transaction identifier"},
-                                                                                           {RPCResult::Type::STR_HEX, "template_commitment", "Bound unsigned transaction commitment"},
-                                                                                           {RPCResult::Type::STR_HEX, "authorization_commitment", /*optional=*/true, "Accepted client authorization commitment"},
-                                                                                           {RPCResult::Type::BOOL, "authorization_accepted", "Whether the exact commitment is durably accepted"},
-                                                                                           {RPCResult::Type::NUM_TIME, "authorization_accepted_at", /*optional=*/true, "Monotonic durable acceptance time"},
-                                                                                           {RPCResult::Type::STR, "session_state", "Authoritative session state"},
-                                                                                           {RPCResult::Type::STR, "attempt_state", "Authoritative attempt state"},
-                                                                                           {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Known final transaction"},
-                                                                                           {RPCResult::Type::NUM_TIME, "expires_at", "Provider retry deadline"},
-                                                                                           {RPCResult::Type::BOOL, "queued", "Whether PMSUBMIT is queued to a connected v2 peer"},
-                                                                                           {RPCResult::Type::BOOL, "connection_pending", "Whether reconnecting to the provider was requested"},
-                                                                                           {RPCResult::Type::BOOL, "route_available", "Whether a current provider announcement supplies the retry route"},
-                                                                                       }},
+        PaymasterClientSessionResult("", /*include_observed_at=*/false, {
+            {RPCResult::Type::BOOL, "processed", /*optional=*/true, "Whether the provider-first signature has been received and stored"},
+            {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether the message is queued to the connected provider"},
+            {RPCResult::Type::BOOL, "connection_pending", /*optional=*/true, "Whether reconnecting to the provider was requested"},
+            {RPCResult::Type::BOOL, "route_available", /*optional=*/true, "Whether a current provider announcement supplies the retry route"},
+            PaymasterTransportResult(),
+        }),
         RPCExamples{HelpExampleCli("walletprocesspaymasterpsbt", "\"cHNidP8...\" \"0123...\"")},
         PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
             using namespace DigiDollar::Paymaster;

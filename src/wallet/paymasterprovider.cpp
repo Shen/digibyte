@@ -1838,7 +1838,7 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
     announcement.expires_at = SaturatingAddSeconds(now, ANNOUNCEMENT_TTL_SECONDS);
     announcement.endpoint = endpoint;
     announcement.min_confirmations = 1;
-    announcement.capability_flags = 0;
+    announcement.capability_flags = Params().GetChainType() == ChainType::REGTEST ? ANNOUNCEMENT_CAP_PROVIDER_FIRST : 0U;
     announcement.admission_slots.reserve(REQUIRED_ADMISSION_SLOTS);
 
     for (size_t index = 0; index < REQUIRED_ADMISSION_SLOTS; ++index) {

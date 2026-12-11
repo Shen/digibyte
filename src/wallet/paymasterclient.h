@@ -47,6 +47,9 @@ std::optional<DigiDollar::Paymaster::ClientPaymentOrder> BuildClientPaymentOrder
 PaymentResult RequestAutomaticPaymasterPayment(WalletContext& context, CWallet& wallet,
     const AutomaticPaymentParameters& parameters, const std::vector<COutPoint>* preset_inputs = nullptr);
 PaymentResult RequestPaymasterQuote(WalletContext& context, CWallet& wallet, const QuoteParameters& parameters);
+PaymentResult ExchangeProviderFirstAuthorization(WalletContext& context, CWallet& wallet,
+    const DigiDollar::Paymaster::PaymentSession& session, const DigiDollar::Paymaster::ProviderAttempt& attempt,
+    const uint256& manifest_id, bool retry_transport);
 } // namespace paymaster_app
 } // namespace wallet
 #endif // DIGIBYTE_WALLET_PAYMASTERCLIENT_H

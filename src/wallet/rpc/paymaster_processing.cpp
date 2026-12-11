@@ -97,7 +97,7 @@ RPCHelpMan processpaymastersubmits()
 {
     return RPCHelpMan{
         "processpaymastersubmits",
-        "Process at most one addressed PMSUBMIT or PMRECOVERYSUBMIT through the durable provider commit path. "
+        "Process at most one addressed PMSUBMIT, provider-first approval or cancellation, or PMRECOVERYSUBMIT through the durable provider commit path. "
         "Permanently invalid peer submissions are discarded locally without a signed response; "
         "local storage, readiness and signing failures retain the message.\n" +
             HELP_REQUIRING_PASSPHRASE,
@@ -105,13 +105,14 @@ RPCHelpMan processpaymastersubmits()
         RPCResult{RPCResult::Type::OBJ, "", "Provider submit processing result", {
                                                                                      {RPCResult::Type::STR, "disposition", "Core processing outcome: no_message, processed, rejected or deferred"},
                                                                                      {RPCResult::Type::BOOL, "processed", "Whether a submit was available"},
-                                                                                     {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether PMRESULT was queued"},
+                                                                                     {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether a provider reply was queued"},
                                                                                      {RPCResult::Type::BOOL, "rejected", /*optional=*/true, "Whether only this permanently invalid peer submission was discarded"},
                                                                                      {RPCResult::Type::STR, "rejection_reason", /*optional=*/true, "Reason for discarding only this submission"},
-                                                                                     {RPCResult::Type::STR, "message_type", /*optional=*/true, "submit or recovery_submit"},
+                                                                                     {RPCResult::Type::STR, "message_type", /*optional=*/true, "submit, provider_first_signature, provider_first_cancel, or recovery_submit"},
                                                                                      {RPCResult::Type::STR, "request_id", /*optional=*/true, "Canonical request UUID"},
                                                                                      {RPCResult::Type::STR_HEX, "session_id", /*optional=*/true, "Client session"},
                                                                                      {RPCResult::Type::STR_HEX, "provider_id", /*optional=*/true, "Provider identity"},
+                                                                                     {RPCResult::Type::STR_HEX, "quote_id", /*optional=*/true, "Quote bound by the provider-first approval or cancellation"},
                                                                                      {RPCResult::Type::STR_HEX, "commit_key", /*optional=*/true, "Durable commit key"},
                                                                                      {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Final transaction"},
                                                                                      {RPCResult::Type::STR, "result_status", /*optional=*/true, "Signed provider result status"},

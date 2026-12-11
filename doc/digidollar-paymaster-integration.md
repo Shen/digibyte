@@ -35,6 +35,17 @@ changed manual selection ends wallet emptying and invalidates the offer preview;
 the entered amount and fee deduction stay visible for review. Canceling the
 input dialog preserves the draft. An existing request retains its original order.
 
+### Provider-first signing on Regtest
+
+Select `signing_order="provider_first"` in the intent passed to
+`requestpaymasterquote`. Use a public offer and the exact selected DD inputs.
+Once the wallet returns a validated quote, pass its original unsigned
+`psbt` and `authorization_commitment` to `walletprocesspaymasterpsbt`.
+Repeat with the same arguments while waiting for the authenticated response.
+When the call returns `processed=true`, its `psbt` contains the retained
+provider witnesses only. Receipt of those witnesses leaves the transaction
+unpublished. The default `user_first` workflow remains available on Regtest.
+
 ## Preparation, explicit authorization, execution and resumption
 
 `paymaster` and `auto` never fall through to an ordinary direct payment. For a

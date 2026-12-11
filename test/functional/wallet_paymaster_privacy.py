@@ -9,9 +9,10 @@ from test_framework.paymaster import (
     paymaster_node_args,
     wait_for_paymaster_idle,
 )
+from test_framework.psbt import PSBT, PSBT_IN_FINAL_SCRIPTWITNESS, PSBT_IN_TAP_KEY_SIG
 from test_framework.script import CScript, CScriptNum, OP_RETURN
 from test_framework.test_framework import DigiByteTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class PaymasterPrivacyTest(DigiByteTestFramework):
@@ -23,6 +24,7 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
         parser.add_argument("--sponsored", action="store_true")
+        parser.add_argument("--provider-first", action="store_true")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -40,6 +42,62 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert tx["fee"] > 0
         assert all(input_tx["txinwitness"] for input_tx in tx["vin"])
         return tx, cents
+
+    def exchange_provider_first(self, provider, client, merchant, offer, request, provider_pool):
+        selected = [{"txid": entry["txid"], "vout": entry["vout"]} for entry in client.listdigidollarunspent()]
+        assert selected
+        intent = {
+            "request_id": request,
+            "address": merchant.getdigidollaraddress(),
+            "amount_cents": offer["payment_cents"],
+            "maximum_paymaster_fee_cents": offer["service_fee_cents"],
+            "signing_order": "provider_first",
+            "offer_id": offer["offer_id"],
+            "selected_inputs": selected,
+        }
+        quotation = {}
+
+        def have_quote():
+            response = client.requestpaymasterquote(offer["provider_id"], intent)
+            if not response.get("authorization_commitment"):
+                wait_for_paymaster_idle(self, provider.processpaymasterrequests)
+                return False
+            quotation.update(response)
+            return True
+
+        self.wait_until(have_quote)
+        unsigned = quotation["psbt"]
+        approval = quotation["authorization_commitment"]
+        assert_raises_rpc_error(-4, "PAYMASTER_AUTHORIZATION_COMMITMENT_REQUIRED",
+                                client.walletprocesspaymasterpsbt, unsigned)
+        assert_equal(wait_for_paymaster_idle(self, provider.processpaymastersubmits)["processed"], False)
+        signed = {}
+
+        def have_provider_signature():
+            response = client.walletprocesspaymasterpsbt(unsigned, approval)
+            if not response.get("processed"):
+                submitted = wait_for_paymaster_idle(self, provider.processpaymastersubmits)
+                assert_equal(submitted.get("rejected", False), False)
+                return False
+            signed.update(response)
+            return True
+
+        self.wait_until(have_provider_signature)
+        assert_equal(signed["authorization_accepted"], True)
+        assert_equal(client.walletprocesspaymasterpsbt(unsigned, approval)["psbt"], signed["psbt"])
+        original = PSBT.from_base64(unsigned)
+        reply = PSBT.from_base64(signed["psbt"])
+        assert_equal(original.tx.serialize_without_witness(), reply.tx.serialize_without_witness())
+        provider_witnesses = 0
+        for tx_in, psbt_in in zip(reply.tx.vin, reply.i):
+            provider_input = (f"{tx_in.prevout.hash:064x}", tx_in.prevout.n) in provider_pool
+            assert_equal(PSBT_IN_FINAL_SCRIPTWITNESS in psbt_in.map, provider_input)
+            assert_equal(PSBT_IN_TAP_KEY_SIG in psbt_in.map, False)
+            provider_witnesses += provider_input
+        assert_equal(provider_witnesses, 1 if self.options.sponsored else 2)
+        assert_equal(merchant.getdigidollarbalance()["total"], 500)
+        assert_equal(self.nodes[0].getrawmempool(), [])
+        assert_equal(self.nodes[1].getrawmempool(), [])
 
     def run_test(self):
         model = "sponsored" if self.options.sponsored else "user_paid"
@@ -73,6 +131,9 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert_equal(service_fee == 0, self.options.sponsored)
 
         request = "550e8400-e29b-41d4-a716-446655440070"
+        if self.options.provider_first:
+            self.exchange_provider_first(provider, client, merchant, offer, request, pool)
+            return
         recipient = merchant.getdigidollaraddress()
         options, _, send = harness.wait_for_quote(request, recipient, 500)
         assert_equal(provider_node.getrawmempool(), [])

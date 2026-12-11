@@ -79,6 +79,11 @@ ClientPaymentOptions ParseClientPaymentOptions(const UniValue& options, bool res
     const auto mode = options.find_value("fee_mode").isNull() ? "paymaster" : options.find_value("fee_mode").get_str();
     if (mode != "auto" && mode != "paymaster") throw JSONRPCError(RPC_INVALID_PARAMETER, "fee_mode must be paymaster or auto");
     input.mode = mode == "auto" ? FeeMode::AUTO : FeeMode::PAYMASTER;
+    const auto& order = options.find_value("signing_order");
+    if (!order.isNull()) {
+        if (order.get_str() == "provider_first") input.signing_order = CollaborativeSigningOrder::PROVIDER_FIRST;
+        else if (order.get_str() != "user_first") throw JSONRPCError(RPC_INVALID_PARAMETER, "signing_order must be user_first or provider_first");
+    }
     const auto privacy = options.find_value("privacy").isNull() ? "standard" : options.find_value("privacy").get_str();
     if (privacy != "standard" && privacy != "high") throw JSONRPCError(RPC_INVALID_PARAMETER, "privacy must be standard or high");
     input.privacy = privacy == "high" ? PrivacyProfile::HIGH : PrivacyProfile::STANDARD;
@@ -278,6 +283,7 @@ RPCHelpMan requestpaymasterquote()
                                                                                                          {"send_all_spendable_dd", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Bind this request to an exact all-spendable-DD input snapshot"},
                                                                                                          {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Hard service-fee cap"},
                                                                                                          {"fee_mode", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Calling mode: paymaster or auto"},
+                                                                                                         {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "user_first or provider_first. The selected provider must support the requested order"},
                                                                                                          {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Privacy profile: standard or high"},
                                                                                                          {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Selection policy: lowest_total_cost or privacy_weighted"},
                                                                                                          {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strict sequential attempt limit"},
@@ -289,58 +295,12 @@ RPCHelpMan requestpaymasterquote()
                                                                                                          {"selected_inputs", RPCArg::Type::ARR, RPCArg::Optional::NO, "Exact USER_DD input set", {{"input", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "", {{"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Input transaction"}, {"vout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Output index"}}}}},
                                                                                                      }},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "Authoritative asynchronous request state", {
-                                                                                            {RPCResult::Type::STR, "request_id", "Canonical request UUID"},
-                                                                                             {RPCResult::Type::STR_HEX, "session_id", "Persistent session identifier"},
-                                                                                             {RPCResult::Type::STR_HEX, "canonical_request_hash", "Canonical idempotent request binding"},
-                                                                                             {RPCResult::Type::NUM, "requested_amount_cents", /*optional=*/true, "Original wallet-local amount; exact total outflow in subtract mode"},
-                                                                                             {RPCResult::Type::BOOL, "subtract_paymaster_fee_from_amount", /*optional=*/true, "Whether the service fee is deducted from requested_amount_cents"},
-                                                                                             {RPCResult::Type::BOOL, "send_all_spendable_dd", /*optional=*/true, "Whether the request is bound to all ordinary spendable DD"},
-                                                                                             {RPCResult::Type::STR, "requested_fee_mode", "Requested funding mode"},
-                                                                                            {RPCResult::Type::STR, "fee_mode_used", "Authoritative funding mode"},
-                                                                                        {RPCResult::Type::STR, "privacy_profile", /*optional=*/true, "Persisted standard or high privacy profile"},
-                                                                                        {RPCResult::Type::STR, "to_address", /*optional=*/true, "Canonical recipient from the durable client authorization"},
-                                                                                            {RPCResult::Type::STR_HEX, "provider_id", /*optional=*/true, "Provider from the current or persisted authorization"},
-                                                                                            {RPCResult::Type::STR_HEX, "offer_id", /*optional=*/true, "Offer from the current or persisted authorization"},
-                                                                                            {RPCResult::Type::STR_HEX, "policy_hash", /*optional=*/true, "Policy from the current or persisted authorization"},
-                                                                                            {RPCResult::Type::STR, "funding_model", /*optional=*/true, "Exact sponsored or user_paid funding model"},
-                                                                                            {RPCResult::Type::STR, "session_state", "Authoritative wallet session state"},
-                                                                                            {RPCResult::Type::STR, "pending_phase", /*optional=*/true, "Outstanding asynchronous phase"},
-                                                                                            {RPCResult::Type::BOOL, "final", "Whether the session is terminal"},
-                                                                                            PaymasterResumeOrderAvailableResult(/*optional=*/true),
-                                                                                            PaymasterResumeOrderResult(), PaymasterResumeOrderErrorResult(),
-                                                                                            PaymasterObservationAvailableResult(), PaymasterStatusResult(),
-                                                                                            {RPCResult::Type::BOOL, "payment_confirmed", "Validated recipient payment has positive local confirmation depth"},
-                                                                                            PaymasterPaymentViewResult(),
-                                                                                            {RPCResult::Type::STR, "broadcast_state", "not_attempted, unknown, accepted_mempool, accepted_stempool, or confirmed"},
-                                                                                            PaymasterConfirmationStateResult(), PaymasterOutcomeResult(), PaymasterRecoverySuggestedAtResult(),
-                                                                                            {RPCResult::Type::NUM_TIME, "created_at", "Persistent session creation time"},
-                                                                                            {RPCResult::Type::NUM_TIME, "updated_at", "Last durable session update"},
-        {RPCResult::Type::NUM_TIME, "observed_at", true, "Time the current action capabilities were evaluated"},
-                                                                                            {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Known final payment transaction id"},
-                                                                                            {RPCResult::Type::STR_HEX, "recovery_txid", /*optional=*/true, "Known idempotent self-recovery transaction id"},
-                                                                                            {RPCResult::Type::ARR, "reserved_user_inputs", "Hard-reserved USER_DD inputs", {{RPCResult::Type::OBJ, "", /*optional=*/false, "Reserved input", {
-                                                                                                                                                                                                                                                 {RPCResult::Type::STR_HEX, "txid", "Input transaction"},
-                                                                                                                                                                                                                                                 {RPCResult::Type::NUM, "vout", "Input output index"},
-                                                                                                                                                                                                                                             }}}},
-                                                                                            {RPCResult::Type::NUM, "provider_attempts", "Number of persistent provider attempts"},
-                                                                                            {RPCResult::Type::NUM, "payment_cents", /*optional=*/true, "Recipient amount from the current or persisted authorization"},
-                                                                                            {RPCResult::Type::NUM, "service_fee_cents", /*optional=*/true, "Exact service fee from the current or persisted authorization"},
-                                                                                            {RPCResult::Type::NUM, "user_total_cents", /*optional=*/true, "Total DD payment and fee from the current or persisted authorization"},
-                                                                                            {RPCResult::Type::NUM_TIME, "expires_at", /*optional=*/true, "Intent expiration; omitted for a terminal tombstone"},
-                                                                                            {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether the request is queued to a connected v2 peer"},
-                                                                                            {RPCResult::Type::BOOL, "connection_pending", /*optional=*/true, "Whether a short-lived connection was requested"},
-                                                                                            PaymasterTransportResult(),
-                                                                                            {RPCResult::Type::BOOL, "capacity_pending", /*optional=*/true, "Whether only the privacy-preserving capacity handshake is pending"},
-                                                                                            {RPCResult::Type::STR_HEX, "capacity_snapshot_id", /*optional=*/true, "Fully validated provider capacity snapshot"},
-                                                                                            {RPCResult::Type::STR_HEX, "quote_id", /*optional=*/true, "Validated provider quote"},
-                                                                                            {RPCResult::Type::STR_HEX, "unsigned_txid", /*optional=*/true, "Validated unsigned transaction"},
-                                                                                            {RPCResult::Type::STR_HEX, "template_commitment", /*optional=*/true, "Validated exact template"},
-                                                                                            {RPCResult::Type::STR_HEX, "authorization_commitment", /*optional=*/true, "Opaque commitment to the exact validated client authorization manifest"},
-                                                                                            {RPCResult::Type::BOOL, "authorization_accepted", /*optional=*/true, "Whether that exact commitment has been durably accepted"},
-                                                                                            {RPCResult::Type::NUM_TIME, "authorization_accepted_at", /*optional=*/true, "Monotonic durable acceptance time"},
-                                                                                            {RPCResult::Type::STR, "psbt", /*optional=*/true, "Canonical unsigned collaborative PSBT"},
-                                                                                        }},
+        PaymasterClientSessionResult("", /*include_observed_at=*/false, {
+            {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether the request is queued to the connected provider"},
+            {RPCResult::Type::BOOL, "connection_pending", /*optional=*/true, "Whether a short-lived connection was requested"},
+            PaymasterTransportResult(),
+            {RPCResult::Type::BOOL, "capacity_pending", /*optional=*/true, "Whether the capacity handshake is pending"},
+        }),
         RPCExamples{HelpExampleCli("requestpaymasterquote", "\"0123...\" '{\"request_id\":\"550e8400-e29b-41d4-a716-446655440000\","
                                                             "\"address\":\"DD...\",\"amount_cents\":1000,"
                                                             "\"maximum_paymaster_fee_cents\":25,"
@@ -364,6 +324,7 @@ RPCHelpMan requestpaymasterquote()
                              {"send_all_spendable_dd", UniValueType(UniValue::VBOOL)},
                              {"maximum_paymaster_fee_cents", UniValueType(UniValue::VNUM)},
                              {"fee_mode", UniValueType(UniValue::VSTR)},
+                             {"signing_order", UniValueType(UniValue::VSTR)},
                              {"privacy", UniValueType(UniValue::VSTR)},
                              {"selection", UniValueType(UniValue::VSTR)},
                              {"maximum_provider_attempts", UniValueType(UniValue::VNUM)},
