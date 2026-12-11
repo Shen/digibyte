@@ -89,6 +89,7 @@ RPCResult PaymasterClientSessionResult(std::string key, bool include_observed_at
         {RPCResult::Type::STR, "funding_model", /*optional=*/true, "Exact sponsored or user_paid funding model"},
         {RPCResult::Type::NUM, "payment_cents", /*optional=*/true, "Exact recipient amount from the latest durable client authorization"},
         {RPCResult::Type::NUM, "service_fee_cents", /*optional=*/true, "Exact rounded provider service fee"},
+        {RPCResult::Type::NUM, "network_fee_satoshis", /*optional=*/true, "Exact DGB miner fee paid by the provider"},
         {RPCResult::Type::NUM, "user_total_cents", /*optional=*/true, "Exact recipient amount plus service fee"},
         {RPCResult::Type::STR, "to_address", /*optional=*/true, "Canonical DigiDollar recipient from the bound persisted intent or durable authorization"},
         {RPCResult::Type::STR, "session_state", "Authoritative session state"},

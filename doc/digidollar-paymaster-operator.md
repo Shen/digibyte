@@ -173,6 +173,14 @@ Review the three service settings in this order:
 | **2. Customer-payment budgets** | Maximum customer-payment DGB fees per transfer, rolling hour and day, separately for each model. | These do not fund reserves or authorize refill fees. Reservation, transaction-count and request-rate protections remain under the additional/advanced controls. |
 | **3. Reserves & refill** | Complete payment-slot target, reserve capital, automatic refill and its separate transaction/hour/day fee limits. | DGB and DD capital remains wallet-owned and protected from ordinary spending. Only the actual network fees are costs. Existing usable reserves count toward the target; a refill may create fewer complete slots when funds are limited. |
 
+On Regtest, `setpaymasterpolicy` accepts `estimate_network_fee: true` for
+initial payment quotes. The provider uses the wallet's local fee rate and a
+conservative estimate of the exact collaborative layout. It rounds the
+result up to a satoshi and applies the 0.1 DGB minimum. The provider rejects a
+fresh quote that has no usable rate or exceeds the offer ceiling. Each
+operational DGB slot must cover the ceiling and standard Taproot change.
+Omitting the setting selects the fixed 0.1 DGB initial-payment fee.
+
 The pages link to related settings without saving edits. The reserve page keeps
 current capacity and management progress refreshed, while preserving unsaved
 target and fee edits. Advanced manual preparation, release and individual

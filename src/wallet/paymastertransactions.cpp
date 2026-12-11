@@ -149,6 +149,13 @@ static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, co
             result.funding_model = intent.funding_model;
             result.payment_cents = intent.recipient_amount;
             result.service_fee_cents = manifest.service_fee;
+            PaymasterQuoteResponse signed_response;
+            // LoadClientIntentDisplayBinding has already authenticated this
+            // exact quote against the persisted manifest and trusted PSBT.
+            if (!paymaster_store::internal::DecodeCanonicalQuoteResponse(attempt.signed_quote, signed_response)) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_QUOTE_RESPONSE_ENCODING");
+            }
+            result.network_fee = signed_response.quote.network_fee;
             result.user_total_cents = DDCents{manifest.recipient_amount.value +
                     manifest.service_fee.value};
             const bool accepted = attempt.accepted_client_manifest_id == manifest.manifest_id &&

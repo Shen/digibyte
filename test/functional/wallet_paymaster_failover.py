@@ -15,6 +15,7 @@ provider process exit after submission. Only the latter needs a confirmed
 same-input recovery before paying the same recipient again.
 """
 
+from decimal import Decimal
 from urllib.parse import quote, urlencode
 
 from test_framework.authproxy import JSONRPCException
@@ -57,6 +58,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--sponsored-batch", action="store_true")
         parser.add_argument("--merchant-batch", action="store_true")
+        parser.add_argument("--estimate-network-fee", action="store_true")
         parser.add_argument("--lose-provider-response", action="store_true")
 
     def skip_test_if_missing_module(self):
@@ -81,7 +83,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         return policy
 
     def configure_provider(self, wallet, cli, display_name, fee_rate_bps,
-                           operational_slots=1, sponsored=False, merchant_scope=None):
+                           operational_slots=1, sponsored=False, merchant_scope=None, estimate_network_fee=False):
         identity = wallet.createpaymasteridentity(display_name)
         sponsored = sponsored or merchant_scope == "merchant_voucher"
         models = ["sponsored"] if sponsored else ["user_paid"]
@@ -90,9 +92,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         policy = self.policy(fee_rate_bps, models)
         if merchant_scope:
             policy["sponsorship_scope"] = merchant_scope
+        if estimate_network_fee:
+            policy["estimate_network_fee"] = True
         persisted = cli.setpaymasterpolicy(policy)
         assert_equal(persisted["fee_rate_bps"], fee_rate_bps)
         assert_equal(persisted["sponsorship_scope"], policy["sponsorship_scope"])
+        assert_equal(persisted.get("estimate_network_fee", False), estimate_network_fee)
         cli.setpaymastersafetypolicy(provider_safety_policy(models, "restricted" if merchant_scope == "merchant_voucher" else "public"))
         assert_equal(cli.setpaymasterenabled(True)["enabled"], True)
         wallet.setpaymasterruntimesettings({
@@ -576,6 +581,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.sync_mempools(active)
         miner_fee = int(client_node.getmempoolentry(published["txid"])["fees"]["base"] * 100_000_000)
         assert 0 < miner_fee <= invoice["maximum_network_fee_satoshis"]
+        assert_equal(terms["network_fee_satoshis"], miner_fee)
         self.generatetoaddress(client_node, 1, recipient.getnewaddress(), sync_fun=self.no_op)
         self.sync_blocks(active)
         self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
@@ -622,7 +628,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             issuance = provider.issuemerchantpaymastervoucher({
                 "commitment": commitment,
                 "recipients": recipients,
-                "maximum_network_fee_satoshis": 10_000_000,
+                "maximum_network_fee_satoshis": 20_000_000 if self.options.estimate_network_fee else 10_000_000,
                 "expires_in": 600,
             })
             assert_equal(issuance["provider_id"], provider_id)
@@ -633,6 +639,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         else:
             self.wait_until(find_offer)
             options["offer_id"] = offers[0]["offer_id"]
+        single_fee = None
+        if self.options.estimate_network_fee:
+            assert provider.settxfee(Decimal("0.40"))
+            if not self.options.merchant_batch:
+                single_fee = self.estimated_single_quote(provider, second_wallet, provider_id, recipients[0]["address"], options)
         assert_raises_rpc_error(-8, "PAYMASTER_BATCH_DUPLICATE_RECIPIENT", client.requestpaymasterquote,
                                 provider_id, dict(options, recipients=[recipients[0], recipients[0]]))
         assert_raises_rpc_error(-8, "PAYMASTER_BATCH_OPTIONS", client.requestpaymasterquote,
@@ -653,6 +664,14 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(terms["payment_cents"], 501)
         assert_equal(terms["service_fee_cents"], 0)
         assert_equal(terms["user_total_cents"], 501)
+        quoted_fee = int(client_node.decodepsbt(terms["psbt"])["fee"] * 100_000_000)
+        assert_equal(terms["network_fee_satoshis"], quoted_fee)
+        if self.options.estimate_network_fee:
+            assert 10_000_000 < quoted_fee <= 20_000_000
+            if single_fee is not None:
+                assert 10_000_000 < single_fee < quoted_fee
+        else:
+            assert_equal(quoted_fee, 10_000_000)
         expected_outputs = [dict(entry, vout=index) for index, entry in enumerate(recipients)]
         assert_equal(terms["resume_order"]["recipients"], expected_outputs)
         assert_equal(client.requestpaymasterquote(provider_id, options)["authorization_commitment"],
@@ -678,6 +697,31 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             closed = second_wallet.resolvepaymastersession({"request_id": competing["request_id"]}, "abandon_unsigned")
             assert_equal(closed["unsigned_closed"], True)
 
+        if self.options.estimate_network_fee:
+            # A fresh quote at this rate exceeds the cap. A saved quote retains
+            # its original absolute fee and still authorizes the same template.
+            assert provider.settxfee(Decimal("1.00"))
+            retained = client.requestpaymasterquote(provider_id, options)
+            assert_equal(retained["authorization_commitment"], terms["authorization_commitment"])
+            assert_equal(retained["psbt"], terms["psbt"])
+            if not self.options.merchant_batch:
+                high_fee = dict(options, request_id="550e8400-e29b-41d4-a716-446655442504",
+                                selected_inputs=[{"txid": entry["txid"], "vout": entry["vout"]}
+                                                 for entry in second_wallet.listdigidollarunspent()])
+
+                def above_cap():
+                    candidate = second_wallet.requestpaymasterquote(provider_id, high_fee)
+                    assert "authorization_commitment" not in candidate
+                    progress = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
+                    if not progress.get("rejected"):
+                        return False
+                    assert_equal(progress["rejection_reason"], "PAYMASTER_NETWORK_FEE_CAP_TOO_LOW")
+                    return True
+
+                self.wait_until(above_cap)
+                closed = second_wallet.resolvepaymastersession({"request_id": high_fee["request_id"]}, "abandon_unsigned")
+                assert_equal(closed["unsigned_closed"], True)
+
         def have_provider_signature():
             result = client.walletprocesspaymasterpsbt(terms["psbt"], terms["authorization_commitment"])
             if result.get("processed"):
@@ -695,6 +739,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         active = [standby_node, observer, client_node]
         self.sync_mempools(active)
         miner_fee = int(client_node.getmempoolentry(published["txid"])["fees"]["base"] * 100_000_000)
+        assert_equal(miner_fee, quoted_fee)
+        if self.options.estimate_network_fee:
+            signed_vsize = client_node.getmempoolentry(published["txid"])["vsize"]
+            assert miner_fee >= signed_vsize * 40_000
         confirmation_block = self.generatetoaddress(client_node, 1, first_wallet.getnewaddress(), sync_fun=self.no_op)[0]
         self.sync_blocks(active)
         self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
@@ -728,6 +776,33 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(len(events), 1)
         assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
         assert_equal(events[0]["dd_income_cents"], 0)
+
+    def estimated_single_quote(self, provider, client, provider_id, address, batch_options):
+        single = {
+            "address": address, "amount_cents": 501,
+            "request_id": "550e8400-e29b-41d4-a716-446655442503",
+            "signing_order": batch_options["signing_order"], "offer_id": batch_options["offer_id"],
+            "maximum_paymaster_fee_cents": 0,
+            "selected_inputs": [{"txid": entry["txid"], "vout": entry["vout"]}
+                                for entry in client.listdigidollarunspent()],
+        }
+        terms = {}
+
+        def have_quote():
+            terms.update(client.requestpaymasterquote(provider_id, single))
+            if terms.get("authorization_commitment"):
+                return True
+            progress = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
+            assert_equal(progress.get("rejected", False), False)
+            return False
+
+        self.wait_until(have_quote)
+        assert_equal(terms["user_total_cents"], 501)
+        assert_equal(terms["service_fee_cents"], 0)
+        fee = int(client.decodepsbt(terms["psbt"])["fee"] * 100_000_000)
+        closed = client.resolvepaymastersession({"session_id": terms["session_id"]}, "abandon_unsigned")
+        assert_equal(closed["unsigned_closed"], True)
+        return fee
 
     def run_test(self):
         cheap_node, standby_node, _, client_node = self.nodes
@@ -789,8 +864,9 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         merchant_scope = "merchant_discount" if self.options.merchant_discount_payment else "merchant_voucher" if merchant_offer else None
         cheap_identity = self.configure_provider(
             cheap, cheap_cli, "Capacity-limited cheap provider", 200 if self.options.merchant_discount_payment else 50,
-            operational_slots=2 if self.options.merchant_batch else 1,
-            sponsored=self.options.sponsored or batch_payment, merchant_scope=merchant_scope)
+            operational_slots=3 if self.options.estimate_network_fee else 2 if self.options.merchant_batch else 1,
+            sponsored=self.options.sponsored or batch_payment, merchant_scope=merchant_scope,
+            estimate_network_fee=self.options.estimate_network_fee)
         if not batch_payment:
             standby_identity = self.configure_provider(
                 standby, standby_cli, "Standby provider", 200, operational_slots=2, sponsored=self.options.sponsored)

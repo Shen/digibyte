@@ -478,8 +478,16 @@ bool IsExplicitlyStoppedProvider(const UniValue& provider)
 bool IsExactProviderPolicyAcknowledgement(const UniValue& requested,
                                           const UniValue& persisted)
 {
+    const auto estimate_agrees = [&] {
+        const auto& requested_mode = requested.find_value("estimate_network_fee");
+        const auto& persisted_mode = persisted.find_value("estimate_network_fee");
+        return (requested_mode.isNull() && persisted_mode.isNull()) ||
+               (requested_mode.isBool() && persisted_mode.isBool() &&
+                requested_mode.get_bool() == persisted_mode.get_bool());
+    };
     return IsCompleteProviderPolicy(requested) &&
         IsCompleteProviderPolicy(persisted) &&
+        estimate_agrees() &&
         IsHex256Field(persisted, "policy_hash") &&
         SameStringSet(requested, persisted, "funding_models") &&
         SameStringField(requested, persisted, "sponsorship_scope") &&

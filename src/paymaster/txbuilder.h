@@ -21,11 +21,18 @@
 
 class CChainParams;
 class CCoinsViewCache;
+class CFeeRate;
 class ChainstateManager;
 
 namespace DigiDollar::Paymaster {
 
 inline constexpr CAmount MIN_PAYMASTER_TX_FEE{COIN / 10};
+
+/** Use a positive local rate in sat/kvB. Round the rate-derived fee up to a
+ * satoshi, apply DigiByte's fee floor, and refuse amounts above the cap.
+ */
+std::optional<DGBSatoshis> CalculatePaymasterNetworkFee(size_t estimated_vsize, const CFeeRate& rate,
+                                                       DGBSatoshis maximum_fee, std::string& error);
 
 enum class InputRole : uint8_t {
     USER_DD,
@@ -73,6 +80,9 @@ struct CollaborativeTransferParams {
     std::vector<CTxOut> dgb_outputs;
     CAmount fee_rate{0}; // sat/kvB
 };
+
+/** Estimate from the same unsigned layout used to build the quote. */
+size_t EstimateCollaborativeTransferVSize(const CollaborativeTransferParams& params);
 
 struct CollaborativeTransferResult {
     bool success{false};

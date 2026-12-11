@@ -2275,6 +2275,9 @@ void ProviderConfiguration::savePolicy()
     policy.pushKV("max_amount_cents", m_max_amount->value());
     policy.pushKV("quote_ttl", m_quote_ttl->value());
     policy.pushKV("maximum_network_fee_dgb_satoshis", m_network_fee->value());
+    const auto& estimated = m_panel.overview().operatorSnapshot().find_value("provider")
+                                .find_value("policy").find_value("estimate_network_fee");
+    if (estimated.isBool() && estimated.get_bool()) policy.pushKV("estimate_network_fee", true);
     policy = DigiDollar::Paymaster::ProjectSetupProviderPolicy(policy);
     const UniValue requested_policy = policy;
     UniValue params{UniValue::VARR};

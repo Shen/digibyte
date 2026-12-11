@@ -502,6 +502,28 @@ BOOST_AUTO_TEST_CASE(executable_network_fee_must_fit_advertised_cap)
     }
 }
 
+BOOST_AUTO_TEST_CASE(estimated_policy_reserves_standard_change_at_the_fee_cap)
+{
+    ProviderPolicy policy = UserPaidPolicy(50);
+    const uint256 fixed_policy_hash = GetProviderPolicyHash(policy);
+    policy.version = ProviderPolicy::ESTIMATED_VERSION;
+    BOOST_CHECK(GetProviderPolicyHash(policy) != fixed_policy_hash);
+    const CAmount cap = policy.maximum_network_fee.value;
+    const CAmount dust = GetDustThreshold(CTxOut{0, CScript{} << OP_1 << std::vector<unsigned char>(32)},
+                                         CFeeRate{DUST_RELAY_TX_FEE});
+    BOOST_CHECK_EQUAL(MinimumProviderOperationalDGBValue(policy), cap + dust);
+    BOOST_CHECK(!IsProviderOperationalDGBValue(DGBSatoshis{cap}, policy));
+    BOOST_CHECK(!IsProviderOperationalDGBValue(DGBSatoshis{cap + dust - 1}, policy));
+    BOOST_CHECK(IsProviderOperationalDGBValue(DGBSatoshis{cap + dust}, policy));
+    std::string error;
+    BOOST_CHECK(ValidateProviderPolicy(policy, error));
+    for (const CAmount invalid_cap : {MIN_PAYMASTER_TX_FEE - 1, MAX_MONEY}) {
+        policy.maximum_network_fee.value = invalid_cap;
+        BOOST_CHECK(!ValidateProviderPolicy(policy, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_NETWORK_FEE_CAP");
+    }
+}
+
 BOOST_AUTO_TEST_CASE(operational_dgb_below_policy_capacity_is_not_ready)
 {
     const ProviderPolicy policy{UserPaidPolicy(50)};

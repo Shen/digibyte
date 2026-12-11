@@ -601,6 +601,38 @@ bool BuildQuoteTransferParameters(
     return true;
 }
 
+std::optional<DGBSatoshis> EstimateProviderQuoteNetworkFee(
+    const PaymentIntent& intent,
+    const ProviderQuotePreflightResult& preflight,
+    const ProviderQuoteBuildParameters& parameters,
+    const CFeeRate& rate,
+    DGBSatoshis maximum_fee,
+    std::string& error)
+{
+    const CScript taproot_placeholder{CScript{} << OP_1 << std::vector<unsigned char>(32)};
+    PaymasterQuote shape;
+    shape.reserved_carrier = parameters.reserved_carrier;
+    shape.reserved_dgb_inputs = parameters.reserved_dgb_inputs;
+    shape.service_fee = preflight.fee_plan.service_fee;
+    shape.network_fee = DGBSatoshis{MIN_PAYMASTER_TX_FEE};
+    shape.dgb_change_script = taproot_placeholder;
+    if (preflight.fee_plan.output_kind == FeeOutputKind::CARRIER_SUCCESSOR) shape.carrier_return_script = taproot_placeholder;
+    if (preflight.fee_plan.output_kind == FeeOutputKind::PROVIDER_OUTPUT) shape.provider_fee_script = taproot_placeholder;
+
+    CAmount dgb_total{0};
+    for (const VerifiedDGBInput& input : parameters.reserved_dgb_inputs) {
+        if (!MoneyRange(input.value.value) || input.value.value > MAX_MONEY - dgb_total) {
+            error = "PAYMASTER_INVALID_QUOTE_DGB_INPUT";
+            return std::nullopt;
+        }
+        dgb_total += input.value.value;
+    }
+    CollaborativeTransferParams transfer;
+    if (!BuildQuoteTransferParameters(intent, shape, parameters.user_inputs,
+            preflight.user_inputs.total_dd_amount, dgb_total, transfer, error)) return std::nullopt;
+    return CalculatePaymasterNetworkFee(EstimateCollaborativeTransferVSize(transfer), rate, maximum_fee, error);
+}
+
 bool BuildUnsignedProviderQuote(
     const PaymasterQuoteRequest& request,
     const ProviderPolicy& policy,

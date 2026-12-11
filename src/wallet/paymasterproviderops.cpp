@@ -778,7 +778,7 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
     }
     constexpr int64_t admission_value{MIN_ADMISSION_DGB_SATOSHIS};
     constexpr int64_t carrier_value{100};
-    const int64_t operational_value = MinimumProviderOperationalDGBValue(policy.maximum_network_fee);
+    const int64_t operational_value = MinimumProviderOperationalDGBValue(policy);
     const auto live_count = [&](PoolPurpose purpose, PoolAsset asset,
                                 int64_t minimum_dgb_value = 0) {
         return static_cast<int>(std::count_if(existing.begin(), existing.end(),
@@ -786,7 +786,7 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
                                                   return entry.purpose == purpose && entry.asset == asset &&
                                                          (asset != PoolAsset::DGB ||
                                                           (purpose == PoolPurpose::OPERATIONAL
-                                                           ? IsProviderOperationalDGBValue(entry.dgb_value, policy.maximum_network_fee)
+                                                           ? IsProviderOperationalDGBValue(entry.dgb_value, policy)
                                                            : entry.dgb_value.value >= minimum_dgb_value)) &&
                                                          (purpose != PoolPurpose::OPERATIONAL || asset != PoolAsset::DD_CARRIER ||
                                                           IsProviderCarrierUsable(entry.carrier_value, &policy)) &&

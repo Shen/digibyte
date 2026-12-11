@@ -37,6 +37,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/digidollarwallet.h>
+#include <wallet/fees.h>
 #include <wallet/paymasterclient.h>
 #include <wallet/paymasterclientview.h>
 #include <wallet/paymasteridentity.h>
@@ -2458,47 +2459,50 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     }
     const ServiceFeePlan* const fee_plan{&quote_preflight.fee_plan};
     const bool needs_carrier = fee_plan->output_kind == FeeOutputKind::CARRIER_SUCCESSOR;
-    const auto network_fee_plan = GetProviderNetworkFee(readiness.policy, error);
-    if (!network_fee_plan) throw ApplicationError(ErrorKind::WALLET, error);
-    const CAmount network_fee{network_fee_plan->value};
-    if (voucher && network_fee > voucher->maximum_network_fee.value) {
+    const auto check_quote_admission = [&](DGBSatoshis fee) {
+        if (!store.CheckProviderQuoteAdmission(
+                *quote_request, Hash(redacted_request),
+                direct.canonical_netgroup, needs_carrier,
+                fee, now,
+                provider_netgroup_bucket, error)) {
+            if (IsPermanentCapacityContinuationError(error)) {
+                // The exact quote can no longer be authorized because its
+                // preceding Capacity reservation is absent, expired, or
+                // conflicts with the persisted proof. Consume only this
+                // invalid inbox entry and leave the provider's maintenance
+                // state intact; a remote peer must not be able to turn a
+                // safely rejected continuation into a provider fault.
+                const std::string rejection_reason{error};
+                if (!AcknowledgeRejectedDirectMessage(
+                        *context.paymaster, direct, error)) {
+                    throw ApplicationError(ErrorKind::WALLET, error);
+                }
+                result.disposition = ProviderProcessingDisposition::REJECTED;
+                result.rejection_reason = rejection_reason;
+                return false;
+            }
+            if (error == "PAYMASTER_SAFETY_LIMIT_EXHAUSTED") {
+                // A recipient/netgroup or proposed-fee limit is a decision
+                // about this request, not a provider-wide drain command.
+                // Keep the exact continuation in the fair inbox and repeat
+                // all admission checks next time, within its original TTL.
+                message_guard.Defer();
+                result.disposition = ProviderProcessingDisposition::DEFERRED;
+                result.deferral_reason = error;
+                return false;
+            }
+            throw ApplicationError(
+                ErrorKind::WALLET,
+                error.empty() ? "PAYMASTER_SAFETY_LIMIT_EXHAUSTED" : error);
+        }
+        return true;
+    };
+    const auto minimum_fee = GetProviderNetworkFee(readiness.policy, error);
+    if (!minimum_fee) throw ApplicationError(ErrorKind::WALLET, error);
+    if (voucher && minimum_fee->value > voucher->maximum_network_fee.value) {
         return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_MERCHANT_VOUCHER_FEE", "quote");
     }
-    if (!store.CheckProviderQuoteAdmission(
-            *quote_request, Hash(redacted_request),
-            direct.canonical_netgroup, needs_carrier,
-            DGBSatoshis{network_fee}, now,
-            provider_netgroup_bucket, error)) {
-        if (IsPermanentCapacityContinuationError(error)) {
-            // The exact quote can no longer be authorized because its
-            // preceding Capacity reservation is absent, expired, or
-            // conflicts with the persisted proof. Consume only this
-            // invalid inbox entry and leave the provider's maintenance
-            // state intact; a remote peer must not be able to turn a
-            // safely rejected continuation into a provider fault.
-            const std::string rejection_reason{error};
-            if (!AcknowledgeRejectedDirectMessage(
-                    *context.paymaster, direct, error)) {
-                throw ApplicationError(ErrorKind::WALLET, error);
-            }
-            result.disposition = ProviderProcessingDisposition::REJECTED;
-            result.rejection_reason = rejection_reason;
-            return result;
-        }
-        if (error == "PAYMASTER_SAFETY_LIMIT_EXHAUSTED") {
-            // A recipient/netgroup or proposed-fee limit is a decision
-            // about this request, not a provider-wide drain command.
-            // Keep the exact continuation in the fair inbox and repeat
-            // all admission checks next time, within its original TTL.
-            message_guard.Defer();
-            result.disposition = ProviderProcessingDisposition::DEFERRED;
-            result.deferral_reason = error;
-            return result;
-        }
-        throw ApplicationError(
-            ErrorKind::WALLET,
-            error.empty() ? "PAYMASTER_SAFETY_LIMIT_EXHAUSTED" : error);
-    }
+    if (!check_quote_admission(*minimum_fee)) return result;
     std::vector<ProviderPoolEntry> available;
     if (!GetPaymasterProviderPoolEntries(*wallet, available)) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_POOLS_NOT_PREPARED");
@@ -2514,17 +2518,13 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     };
     const auto dgb_it = std::find_if(available.begin(), available.end(), [&](const auto& entry) {
         return usable(entry, PoolAsset::DGB) &&
-               IsProviderOperationalDGBValue(entry.dgb_value, readiness.policy.maximum_network_fee);
+               IsProviderOperationalDGBValue(entry.dgb_value, readiness.policy);
     });
     const auto carrier_it = std::find_if(available.begin(), available.end(), [&](const auto& entry) {
         return usable(entry, PoolAsset::DD_CARRIER);
     });
     if (dgb_it == available.end() || (needs_carrier && carrier_it == available.end())) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_OPERATIONAL_SLOT_MISSING");
-    }
-    if (readiness.policy.maximum_network_fee.value < network_fee ||
-        dgb_it->dgb_value.value < network_fee) {
-        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_NETWORK_FEE_CAP_TOO_LOW");
     }
     CTransactionRef dgb_creating_tx;
     CTransactionRef carrier_creating_tx;
@@ -2552,6 +2552,27 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
         parameters.reserved_carrier = VerifiedDDCarrier{
             carrier_it->outpoint, CMutableTransaction{*carrier_creating_tx},
             carrier_it->carrier_value};
+    }
+
+    auto network_fee_plan = minimum_fee;
+    if (readiness.policy.EstimatesNetworkFee()) {
+        CCoinControl fee_control;
+        fee_control.m_fee_mode = FeeEstimateMode::CONSERVATIVE;
+        const CFeeRate rate = GetMinimumFeeRate(*wallet, fee_control, nullptr);
+        network_fee_plan = EstimateProviderQuoteNetworkFee(quote_request->intent, quote_preflight,
+            parameters, rate == CFeeRate{0} ? rate : std::max(rate, wallet->chain().mempoolMinFee()),
+            readiness.policy.maximum_network_fee, error);
+    }
+    if (!network_fee_plan) return RejectProviderMessage(*context.paymaster, direct, error, "quote");
+    const CAmount network_fee = network_fee_plan->value;
+    if (voucher && network_fee > voucher->maximum_network_fee.value) {
+        return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_MERCHANT_VOUCHER_FEE", "quote");
+    }
+    if (dgb_it->dgb_value.value < network_fee) {
+        return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_OPERATIONAL_SLOT_MISSING", "quote");
+    }
+    if (network_fee != minimum_fee->value && !check_quote_admission(*network_fee_plan)) return result;
+    if (needs_carrier) {
         const auto destination = wallet->GetNewDestination(OutputType::BECH32M,
                                                            "Paymaster carrier successor");
         if (!destination) throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_CHANGE_UNAVAILABLE");

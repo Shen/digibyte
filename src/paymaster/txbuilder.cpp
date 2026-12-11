@@ -22,10 +22,36 @@
 #include <validation.h>
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <set>
 
 namespace DigiDollar::Paymaster {
+
+std::optional<DGBSatoshis> CalculatePaymasterNetworkFee(size_t estimated_vsize, const CFeeRate& rate,
+                                                       DGBSatoshis maximum_fee, std::string& error)
+{
+    const CAmount fee_rate = rate.GetFeePerK();
+    if (fee_rate <= 0 || !MoneyRange(fee_rate)) {
+        error = "PAYMASTER_NETWORK_FEE_ESTIMATE_UNAVAILABLE";
+        return std::nullopt;
+    }
+    if (estimated_vsize == 0 || estimated_vsize > MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR ||
+        estimated_vsize > static_cast<uint64_t>(std::numeric_limits<CAmount>::max() / fee_rate)) {
+        error = "PAYMASTER_NETWORK_FEE_SIZE_INVALID";
+        return std::nullopt;
+    }
+    const CAmount scaled_fee = fee_rate * static_cast<CAmount>(estimated_vsize);
+    const CAmount rounded_fee = scaled_fee / 1000 + (scaled_fee % 1000 != 0);
+    const CAmount required_fee = std::max(MIN_PAYMASTER_TX_FEE, rounded_fee);
+    if (!MoneyRange(maximum_fee.value) || maximum_fee.value < required_fee) {
+        error = "PAYMASTER_NETWORK_FEE_CAP_TOO_LOW";
+        return std::nullopt;
+    }
+    error.clear();
+    return DGBSatoshis{required_fee};
+}
+
 namespace {
 
 bool IsCanonicalP2TR(const CScript& script)
@@ -243,6 +269,31 @@ std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> re
 }
 
 namespace {
+CMutableTransaction BuildTransferSkeleton(const CollaborativeTransferParams& params)
+{
+    CMutableTransaction tx;
+    tx.SetDigiDollarType(::DD_TX_TRANSFER);
+    for (const CollaborativeInput& input : params.inputs) {
+        tx.vin.emplace_back(input.outpoint);
+    }
+    std::vector<CAmount> metadata_amounts;
+    metadata_amounts.reserve(params.dd_outputs.size());
+    for (const CollaborativeDDOutput& output : params.dd_outputs) {
+        tx.vout.emplace_back(0, output.script_pub_key);
+        metadata_amounts.push_back(output.amount);
+    }
+    tx.vout.insert(tx.vout.end(), params.dgb_outputs.begin(), params.dgb_outputs.end());
+    tx.vout.emplace_back(0, BuildTransferMetadata(metadata_amounts));
+    return tx;
+}
+} // namespace
+
+size_t EstimateCollaborativeTransferVSize(const CollaborativeTransferParams& params)
+{
+    return EstimateTransactionVSize(BuildTransferSkeleton(params));
+}
+
+namespace {
 CollaborativeTransferResult BuildTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
@@ -263,8 +314,6 @@ CollaborativeTransferResult BuildTransfer(
     CAmount total_dgb_in{0};
     std::set<COutPoint> unique_inputs;
     std::vector<CollaborativeInput> user_dd_inputs;
-    CMutableTransaction tx;
-    tx.SetDigiDollarType(::DD_TX_TRANSFER);
 
     for (const CollaborativeInput& input : params.inputs) {
         if (!IsKnownInputRole(input.role)) return Failure("PAYMASTER_INVALID_INPUT_ROLE");
@@ -300,13 +349,10 @@ CollaborativeTransferResult BuildTransfer(
                 return Failure("PAYMASTER_INVALID_DGB_INPUT");
             }
         }
-        tx.vin.emplace_back(input.outpoint);
     }
 
     const CAmount minimum_dd = GetMinimumDDOutput(chain_params.GetDigiDollarParams());
     CAmount total_dd_out{0};
-    std::vector<CAmount> metadata_amounts;
-    metadata_amounts.reserve(params.dd_outputs.size());
     for (const CollaborativeDDOutput& output : params.dd_outputs) {
         if (!IsKnownDDOutputRole(output.role)) return Failure("PAYMASTER_INVALID_DD_OUTPUT_ROLE");
         if (output.role == DDOutputRole::RECIPIENT) {
@@ -326,8 +372,6 @@ CollaborativeTransferResult BuildTransfer(
             !IsCanonicalP2TR(output.script_pub_key) || !AddAmount(total_dd_out, output.amount)) {
             return Failure("PAYMASTER_INVALID_DD_OUTPUT");
         }
-        tx.vout.emplace_back(0, output.script_pub_key);
-        metadata_amounts.push_back(output.amount);
     }
     if (recipient_count != (batch ? batch->size() : 1)) return Failure("PAYMASTER_RECIPIENT_COUNT");
     if (total_dd_in != total_dd_out) return Failure("PAYMASTER_DD_CONSERVATION");
@@ -340,12 +384,10 @@ CollaborativeTransferResult BuildTransfer(
             !AddAmount(total_dgb_out, output.nValue)) {
             return Failure("PAYMASTER_INVALID_DGB_OUTPUT");
         }
-        tx.vout.push_back(output);
     }
 
-    const CScript metadata = BuildTransferMetadata(metadata_amounts);
-    if (metadata.size() > MAX_OP_RETURN_RELAY) return Failure("PAYMASTER_METADATA_TOO_LARGE");
-    tx.vout.emplace_back(0, metadata);
+    CMutableTransaction tx = BuildTransferSkeleton(params);
+    if (tx.vout.back().scriptPubKey.size() > MAX_OP_RETURN_RELAY) return Failure("PAYMASTER_METADATA_TOO_LARGE");
 
     if (total_dgb_in < total_dgb_out) return Failure("PAYMASTER_DGB_CONSERVATION");
     const CAmount miner_fee = total_dgb_in - total_dgb_out;

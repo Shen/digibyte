@@ -519,7 +519,7 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
                 liquidity.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DGB,
                 liquidity_policy.target_admission_dgb);
             const int64_t operational_dgb_minimum = liquidity.have_policy
-                ? MinimumProviderOperationalDGBValue(liquidity.policy.maximum_network_fee)
+                ? MinimumProviderOperationalDGBValue(liquidity.policy)
                 : std::numeric_limits<int64_t>::max();
             const auto operational_dgb = CountLiquiditySlots(
                 liquidity.pool_entries, PoolPurpose::OPERATIONAL, PoolAsset::DGB,

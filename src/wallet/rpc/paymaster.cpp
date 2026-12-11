@@ -538,7 +538,9 @@ std::vector<DigiDollar::Paymaster::PaymentBatchRecipient> ParsePaymasterBatchRec
 DigiDollar::Paymaster::ProviderPolicy ParseProviderPolicy(const UniValue& value)
 {
     using namespace DigiDollar::Paymaster;
-    RPCTypeCheckObj(value,
+    UniValue fields{value};
+    if (!fields.exists("estimate_network_fee")) fields.pushKV("estimate_network_fee", false);
+    RPCTypeCheckObj(fields,
                     {{"funding_models", UniValueType(UniValue::VARR)},
                      {"sponsorship_scope", UniValueType(UniValue::VSTR)},
                      {"fee_rate_bps", UniValueType(UniValue::VNUM)},
@@ -546,7 +548,8 @@ DigiDollar::Paymaster::ProviderPolicy ParseProviderPolicy(const UniValue& value)
                      {"min_amount_cents", UniValueType(UniValue::VNUM)},
                      {"max_amount_cents", UniValueType(UniValue::VNUM)},
                      {"quote_ttl", UniValueType(UniValue::VNUM)},
-                     {"maximum_network_fee_dgb_satoshis", UniValueType(UniValue::VNUM)}},
+                     {"maximum_network_fee_dgb_satoshis", UniValueType(UniValue::VNUM)},
+                     {"estimate_network_fee", UniValueType(UniValue::VBOOL)}},
                     /*fAllowNull=*/false, /*fStrict=*/true);
     ProviderPolicy policy;
     for (const UniValue& model : value.find_value("funding_models").get_array().getValues()) {
@@ -576,6 +579,15 @@ DigiDollar::Paymaster::ProviderPolicy ParseProviderPolicy(const UniValue& value)
         policy.version = ProviderPolicy::MERCHANT_TARIFF_VERSION;
     else
         throw JSONRPCError(RPC_INVALID_PARAMETER, "sponsorship_scope must be public, restricted, merchant_voucher, or merchant_discount");
+    if (fields["estimate_network_fee"].get_bool()) {
+        if (policy.UsesMerchantTariff()) {
+            policy.version = ProviderPolicy::ESTIMATED_MERCHANT_TARIFF_VERSION;
+        } else if (policy.UsesMerchantVouchers()) {
+            policy.version = ProviderPolicy::ESTIMATED_MERCHANT_VOUCHER_VERSION;
+        } else {
+            policy.version = ProviderPolicy::ESTIMATED_VERSION;
+        }
+    }
     policy.fee_rate_bps = value.find_value("fee_rate_bps").getInt<uint32_t>();
     if (!value.find_value("maximum_user_paid_service_fee_cents").isNull()) {
         policy.maximum_user_paid_service_fee = DDCents{

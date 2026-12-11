@@ -257,6 +257,16 @@ bool BuildQuoteTransferParameters(
     CollaborativeTransferParams& transfer,
     std::string& error);
 
+/** Price the quote layout with conservative witness size and fixed-size
+ * placeholders for the provider outputs that will be allocated on admission. */
+std::optional<DGBSatoshis> EstimateProviderQuoteNetworkFee(
+    const PaymentIntent& intent,
+    const ProviderQuotePreflightResult& preflight,
+    const ProviderQuoteBuildParameters& parameters,
+    const CFeeRate& rate,
+    DGBSatoshis maximum_fee,
+    std::string& error);
+
 /** Deterministically construct the unsigned quote and exact PSBT template
  * from fully resolved inputs. No wallet key is accepted or used here; the
  * caller signs quote.identity_signature only after durable reservation. */

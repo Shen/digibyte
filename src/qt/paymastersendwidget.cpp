@@ -8,6 +8,7 @@
 #include <qt/paymasterinvoice.h>
 #include <qt/digidollarsendwidget.h>
 #include <qt/digidollarstatus.h>
+#include <qt/digibyteunits.h>
 
 #include <qt/walletmodel.h>
 #include <qt/transactiontablemodel.h>
@@ -3615,11 +3616,19 @@ bool PaymasterSendWidget::updatePaymasterSessionView(
         DigiDollarSendWidget::tr("Provider: %1\nPolicy: %2")
             .arg(snapshot.provider_id, snapshot.policy_hash));
     if (snapshot.has_costs) {
-        m_paymasterCostValue->setText(DigiDollarSendWidget::tr("Recipient %1 + service fee %2 = %3 maximum wallet outflow (limit %4)")
+        QString costs = DigiDollarSendWidget::tr("Recipient %1 + service fee %2 = %3 maximum wallet outflow (limit %4)")
             .arg(formatCents(snapshot.payment_cents),
                  DigiDollarSendWidget::tr("%1 (≈ %2%)").arg(formatCents(snapshot.service_fee_cents), PaymasterEffectivePercent(snapshot.service_fee_cents, snapshot.payment_cents)),
                  formatCents(snapshot.total_cents),
-                 orderFeeCap() ? formatCents(*orderFeeCap()) : DigiDollarSendWidget::tr("unavailable")));
+                 orderFeeCap() ? formatCents(*orderFeeCap()) : DigiDollarSendWidget::tr("unavailable"));
+        const UniValue& session = result.find_value("session");
+        qint64 network_fee{0};
+        if (ReadInt64(session.isObject() ? session : result, "network_fee_satoshis", network_fee) &&
+            network_fee > 0 && MoneyRange(network_fee)) {
+            costs += QLatin1Char('\n') + DigiDollarSendWidget::tr("DGB miner fee paid by the provider: %1")
+                .arg(DigiByteUnits::formatWithUnit(DigiByteUnits::Unit::DGB, network_fee));
+        }
+        m_paymasterCostValue->setText(costs);
     } else {
         m_paymasterCostValue->setText(DigiDollarSendWidget::tr("Exact service fee not available in this status snapshot"));
     }
@@ -3817,10 +3826,16 @@ PaymasterSendWidget::OfferReviewResult PaymasterSendWidget::confirmPaymasterSele
             changed_fields.push_back(DigiDollarSendWidget::tr("transaction or capacity commitment"));
         }
     }
+    qint64 network_fee{0};
+    const QString provider_fee = ReadInt64(result, "network_fee_satoshis", network_fee) &&
+        network_fee > 0 && MoneyRange(network_fee)
+        ? DigiDollarSendWidget::tr("DGB miner fee paid by the provider: %1")
+              .arg(DigiByteUnits::formatWithUnit(DigiByteUnits::Unit::DGB, network_fee)) + QLatin1Char('\n')
+        : QString{};
     const QString prompt = DigiDollarSendWidget::tr(
                                "Review the exact Paymaster offer before your wallet signs:\n\n"
                                "Provider: %1\nPayment model: %2\nRecipient: %3\n\n"
-                               "Total $DD outflow: %6\nRecipient receives: %4\nProvider receives: %5\n\n"
+                               "Total $DD outflow: %6\nRecipient receives: %4\nProvider receives: %5\n%8\n"
                                "Valid until: %7\n\nContinue to wallet unlock and signature?\n"
                                "Cancel closes this unsigned request and returns to payment settings after Core confirms that cancellation is safe.")
                                .arg(selection.provider_id, friendlyFundingModel(selection.funding_model), selection.recipient)
@@ -3829,7 +3844,8 @@ PaymasterSendWidget::OfferReviewResult PaymasterSendWidget::confirmPaymasterSele
                                .arg(formatCents(selection.user_total_cents))
                                .arg(QDateTime::fromSecsSinceEpoch(selection.expires_at)
                                         .toLocalTime()
-                                        .toString(Qt::ISODate));
+                                        .toString(Qt::ISODate))
+                               .arg(provider_fee);
     const QString details = DigiDollarSendWidget::tr("Technical authorization commitment: %1\nNew or changed fields: %2")
         .arg(selection.authorization_commitment, changed_fields.join(DigiDollarSendWidget::tr(", ")));
     const uint64_t wallet_generation = m_send.view().walletGeneration;

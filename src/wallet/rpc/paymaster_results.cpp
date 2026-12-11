@@ -284,6 +284,7 @@ UniValue ProviderPolicyToJSON(const DigiDollar::Paymaster::ProviderPolicy& polic
     result.pushKV("max_amount_cents", policy.max_payment.value);
     result.pushKV("quote_ttl", policy.quote_ttl);
     result.pushKV("maximum_network_fee_dgb_satoshis", policy.maximum_network_fee.value);
+    if (policy.EstimatesNetworkFee()) result.pushKV("estimate_network_fee", true);
     result.pushKV("policy_hash", GetProviderPolicyHash(policy).GetHex());
     return result;
 }
@@ -838,6 +839,7 @@ UniValue ToJSON(const PaymentResult& value)
     if (value.capacity_snapshot_id) result.pushKV("capacity_snapshot_id", value.capacity_snapshot_id->GetHex());
     if (value.payment_cents) result.pushKV("payment_cents", value.payment_cents->value);
     if (value.service_fee_cents) result.pushKV("service_fee_cents", value.service_fee_cents->value);
+    if (value.network_fee) result.pushKV("network_fee_satoshis", value.network_fee->value);
     if (value.user_total_cents) result.pushKV("user_total_cents", value.user_total_cents->value);
     if (value.requested_amount_cents) result.pushKV("requested_amount_cents", value.requested_amount_cents->value);
     if (value.processed) result.pushKV("processed", *value.processed);

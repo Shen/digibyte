@@ -3,6 +3,17 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Variable initial DGB fee (2026-12-11)
+
+A focused Windows x64 Release build passed 182 Paymaster transaction-builder,
+provider, wire, sponsorship and application tests. The fee tests cover integer
+rounding, missing rates, lower and upper caps, and reserved Taproot change.
+The Regtest public and merchant batch scenarios passed with estimation enabled.
+The public scenario compared a single recipient and two recipients at the same
+rate, refused a fresh quote above the cap, and reproduced the original PSBT and
+approval after the provider's rate changed. In both batches the confirmed
+miner fee matched the signed quote and the sole provider accounting event.
+
 ## Public sponsored batch (2026-12-11)
 
 A focused Windows x64 Release rebuild passed 167 client, transaction-builder,

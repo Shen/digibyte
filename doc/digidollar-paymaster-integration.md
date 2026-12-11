@@ -29,6 +29,10 @@ For an invoice, leave fee deduction/sweep disabled: `payment_cents` is received
 by the recipient, `service_fee_cents` is additional, and `user_total_cents` is
 the sum. `subtract_paymaster_fee_from_amount` instead makes the entered amount
 the exact total; unrepresentable rounded totals fail.
+`network_fee_satoshis` comes from the signed quote and is the miner fee paid
+by the provider in DGB. A merchant voucher authorizes that fee up to its
+signed ceiling and can also bind a discount on the DD service fee. Retrying
+an existing authorization keeps the same absolute DGB fee.
 `send_all_spendable_dd` uses spendable inputs, excluding protected reserves.
 Sweeps forbid explicit selected inputs. In the Qt compose form, accepting a
 changed manual selection ends wallet emptying and invalidates the offer preview;

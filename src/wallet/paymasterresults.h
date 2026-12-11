@@ -113,6 +113,7 @@ struct PaymentResult {
     std::optional<uint256> capacity_snapshot_id;
     std::optional<DigiDollar::Paymaster::DDCents> payment_cents;
     std::optional<DigiDollar::Paymaster::DDCents> service_fee_cents;
+    std::optional<DigiDollar::Paymaster::DGBSatoshis> network_fee;
     std::optional<DigiDollar::Paymaster::DDCents> user_total_cents;
     std::optional<DigiDollar::Paymaster::DDCents> requested_amount_cents;
     std::optional<bool> processed;

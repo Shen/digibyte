@@ -13,6 +13,7 @@
 #include <paymaster/protocol.h>
 #include <paymaster/txbuilder.h>
 #include <paymaster/wire.h>
+#include <policy/feerate.h>
 #include <test/util/setup_common.h>
 
 namespace {
@@ -90,6 +91,24 @@ struct CollaborativeFixture : BasicTestingSetup {
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_txbuilder_tests, CollaborativeFixture)
+
+BOOST_AUTO_TEST_CASE(estimated_miner_fee_rounds_up_and_respects_floor_and_cap)
+{
+    std::string error;
+    constexpr DGBSatoshis ceiling{20'000'000};
+    const auto small = CalculatePaymasterNetworkFee(250, CFeeRate{1'000}, ceiling, error);
+    BOOST_REQUIRE_MESSAGE(small.has_value(), error);
+    BOOST_CHECK_EQUAL(small->value, MIN_PAYMASTER_TX_FEE);
+    const auto rounded = CalculatePaymasterNetworkFee(2001, CFeeRate{5'000'001}, ceiling, error);
+    BOOST_REQUIRE_MESSAGE(rounded.has_value(), error);
+    BOOST_CHECK_EQUAL(rounded->value, 10'005'003);
+    BOOST_CHECK(!CalculatePaymasterNetworkFee(2001, CFeeRate{5'000'001}, DGBSatoshis{10'005'002}, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_NETWORK_FEE_CAP_TOO_LOW");
+    BOOST_CHECK(!CalculatePaymasterNetworkFee(250, CFeeRate{0}, ceiling, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_NETWORK_FEE_ESTIMATE_UNAVAILABLE");
+    BOOST_CHECK(!CalculatePaymasterNetworkFee(0, CFeeRate{1'000}, ceiling, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_NETWORK_FEE_SIZE_INVALID");
+}
 
 BOOST_AUTO_TEST_CASE(builds_fixed_unsigned_carrier_transfer)
 {

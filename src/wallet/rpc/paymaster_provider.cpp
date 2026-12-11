@@ -131,6 +131,7 @@ RPCHelpMan setpaymasterpolicy()
                                                                                                 {"max_amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Maximum recipient amount"},
                                                                                                 {"quote_ttl", RPCArg::Type::NUM, RPCArg::Optional::NO, "Quote lifetime in seconds"},
                                                                                                 {"maximum_network_fee_dgb_satoshis", RPCArg::Type::NUM, RPCArg::Optional::NO, "Positive absolute provider network-fee cap"},
+                                                                                                {"estimate_network_fee", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Estimate the initial DGB miner fee using the provider node rate (Regtest)"},
                                                                                             }},
         },
         RPCResult{RPCResult::Type::OBJ, "", /*optional=*/false, "Persisted canonical policy", {
@@ -142,6 +143,7 @@ RPCHelpMan setpaymasterpolicy()
                                                                                                   {RPCResult::Type::NUM, "max_amount_cents", "Maximum recipient amount"},
                                                                                                   {RPCResult::Type::NUM, "quote_ttl", "Quote lifetime in seconds"},
                                                                                                   {RPCResult::Type::NUM, "maximum_network_fee_dgb_satoshis", "Absolute provider network-fee cap"},
+                                                                                                  {RPCResult::Type::BOOL, "estimate_network_fee", /*optional=*/true, "Use the provider node rate for new payment quotes"},
                                                                                                   {RPCResult::Type::STR_HEX, "policy_hash", "Canonical provider policy hash"},
                                                                                               }},
         RPCExamples{HelpExampleCli("setpaymasterpolicy", "'{\"funding_models\":[\"sponsored\",\"user_paid\"],\"sponsorship_scope\":\"public\",\"fee_rate_bps\":50,\"maximum_user_paid_service_fee_cents\":100,\"min_amount_cents\":100,\"max_amount_cents\":100000,\"quote_ttl\":60,\"maximum_network_fee_dgb_satoshis\":20000000}'")},
@@ -1284,6 +1286,7 @@ RPCHelpMan getpaymasterinfo()
                                                                                                                                                     {RPCResult::Type::NUM, "max_amount_cents", "Maximum recipient amount"},
                                                                                                                                                     {RPCResult::Type::NUM, "quote_ttl", "Quote lifetime in seconds"},
                                                                                                                                                     {RPCResult::Type::NUM, "maximum_network_fee_dgb_satoshis", "Absolute provider network-fee cap"},
+                                                                                                                                                    {RPCResult::Type::BOOL, "estimate_network_fee", /*optional=*/true, "Use the provider node rate for new payment quotes"},
                                                                                                                                                     {RPCResult::Type::STR_HEX, "policy_hash", "Canonical provider policy hash"},
                                                                                                                                                 }},
                                                                         PaymasterTransportResult(),

@@ -310,11 +310,13 @@ struct ProviderPolicy {
     static constexpr uint16_t CURRENT_VERSION{2};
     static constexpr uint16_t MERCHANT_VOUCHER_VERSION{3};
     static constexpr uint16_t MERCHANT_TARIFF_VERSION{4};
+    static constexpr uint16_t ESTIMATED_VERSION{5};
+    static constexpr uint16_t ESTIMATED_MERCHANT_VOUCHER_VERSION{6};
+    static constexpr uint16_t ESTIMATED_MERCHANT_TARIFF_VERSION{7};
 
     static constexpr bool SupportsVersion(uint16_t version)
     {
-        return version == LEGACY_VERSION || version == CURRENT_VERSION ||
-               version == MERCHANT_VOUCHER_VERSION || version == MERCHANT_TARIFF_VERSION;
+        return version >= LEGACY_VERSION && version <= ESTIMATED_MERCHANT_TARIFF_VERSION;
     }
 
     uint16_t version{CURRENT_VERSION};
@@ -327,8 +329,12 @@ struct ProviderPolicy {
     DGBSatoshis maximum_network_fee;
     DDCents maximum_user_paid_service_fee;
 
-    bool UsesMerchantTariff() const { return version == MERCHANT_TARIFF_VERSION; }
-    bool UsesMerchantVouchers() const { return version == MERCHANT_VOUCHER_VERSION || UsesMerchantTariff(); }
+    bool EstimatesNetworkFee() const { return version >= ESTIMATED_VERSION; }
+    bool UsesMerchantTariff() const { return version == MERCHANT_TARIFF_VERSION || version == ESTIMATED_MERCHANT_TARIFF_VERSION; }
+    bool UsesMerchantVouchers() const
+    {
+        return version == MERCHANT_VOUCHER_VERSION || version == ESTIMATED_MERCHANT_VOUCHER_VERSION || UsesMerchantTariff();
+    }
     bool HasDiscoverableOffers() const { return sponsorship_scope == SponsorshipScope::PUBLIC || UsesMerchantVouchers(); }
 
     SERIALIZE_METHODS(ProviderPolicy, obj)
@@ -1046,7 +1052,9 @@ std::optional<DGBSatoshis> GetProviderNetworkFee(const ProviderPolicy& policy, s
 std::optional<DGBSatoshis> GetProviderNetworkFee(DGBSatoshis maximum_network_fee, std::string& error);
 /** Minimum funded operational DGB value with standard BIP86 change. */
 int64_t MinimumProviderOperationalDGBValue(DGBSatoshis maximum_network_fee);
+int64_t MinimumProviderOperationalDGBValue(const ProviderPolicy& policy);
 bool IsProviderOperationalDGBValue(DGBSatoshis value, DGBSatoshis maximum_network_fee);
+bool IsProviderOperationalDGBValue(DGBSatoshis value, const ProviderPolicy& policy);
 /** Models backed by usable shared DGB capacity. USER_PAID additionally needs
  * confirmed carrier admission and operational slots. */
 uint8_t SupportedProviderPoolFundingModels(const ProviderPoolReadiness& pool, const ProviderPolicy& policy);

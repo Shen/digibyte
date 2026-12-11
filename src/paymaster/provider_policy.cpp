@@ -100,7 +100,7 @@ bool ValidateProviderPolicy(const ProviderPolicy& policy, std::string& error)
         return false;
     }
     if ((policy.sponsorship_scope != SponsorshipScope::PUBLIC && policy.sponsorship_scope != SponsorshipScope::RESTRICTED) ||
-        (policy.version == ProviderPolicy::MERCHANT_VOUCHER_VERSION && policy.sponsorship_scope != SponsorshipScope::RESTRICTED) ||
+        (policy.UsesMerchantVouchers() && !policy.UsesMerchantTariff() && policy.sponsorship_scope != SponsorshipScope::RESTRICTED) ||
         (policy.UsesMerchantTariff() && policy.sponsorship_scope != SponsorshipScope::PUBLIC)) {
         error = "PAYMASTER_INVALID_SPONSORSHIP_SCOPE";
         return false;
@@ -144,6 +144,11 @@ bool ValidateProviderPolicy(const ProviderPolicy& policy, std::string& error)
     }
     if (policy.maximum_network_fee.value <= 0 ||
         !MoneyRange(policy.maximum_network_fee.value)) {
+        error = "PAYMASTER_INVALID_NETWORK_FEE_CAP";
+        return false;
+    }
+    if (policy.EstimatesNetworkFee() &&
+        MinimumProviderOperationalDGBValue(policy) == std::numeric_limits<int64_t>::max()) {
         error = "PAYMASTER_INVALID_NETWORK_FEE_CAP";
         return false;
     }
@@ -191,6 +196,21 @@ bool IsProviderOperationalDGBValue(DGBSatoshis value, DGBSatoshis maximum_networ
     if (!fee || value.value < std::max(MIN_ADMISSION_DGB_SATOSHIS, maximum_network_fee.value) ||
         !MoneyRange(value.value)) return false;
     return value.value == fee->value || value.value - fee->value >= ProviderOperationalDGBChangeDust();
+}
+
+int64_t MinimumProviderOperationalDGBValue(const ProviderPolicy& policy)
+{
+    if (!policy.EstimatesNetworkFee()) return MinimumProviderOperationalDGBValue(policy.maximum_network_fee);
+    const CAmount cap = policy.maximum_network_fee.value;
+    const CAmount dust = ProviderOperationalDGBChangeDust();
+    if (cap < MIN_PAYMASTER_TX_FEE || cap > MAX_MONEY - dust) return std::numeric_limits<int64_t>::max();
+    return cap + dust;
+}
+
+bool IsProviderOperationalDGBValue(DGBSatoshis value, const ProviderPolicy& policy)
+{
+    if (!policy.EstimatesNetworkFee()) return IsProviderOperationalDGBValue(value, policy.maximum_network_fee);
+    return MoneyRange(value.value) && value.value >= MinimumProviderOperationalDGBValue(policy);
 }
 
 bool CheckProviderTargets(const ProviderPoolTargets& targets, bool user_paid,

@@ -268,6 +268,10 @@ bool DecodeStoredCapacityResponse(
 
 bool CheckPaymasterProviderPolicyActivation(const ProviderPolicy& policy, std::string& error)
 {
+    if (policy.EstimatesNetworkFee() && Params().GetChainType() != ChainType::REGTEST) {
+        error = "PAYMASTER_ESTIMATED_NETWORK_FEE_REGTEST_ONLY";
+        return false;
+    }
     if (!policy.UsesMerchantVouchers()) return CheckNewSponsorshipScope(policy.sponsorship_scope, error);
     if (Params().GetChainType() != ChainType::REGTEST) {
         error = "PAYMASTER_MERCHANT_VOUCHER_REGTEST_ONLY";
@@ -1752,7 +1756,7 @@ bool ReserveAndBuildPaymasterCapacityProof(
             continue;
         }
         if (!dgb_index && entry.asset == PoolAsset::DGB &&
-            IsProviderOperationalDGBValue(entry.dgb_value, policy.maximum_network_fee)) {
+            IsProviderOperationalDGBValue(entry.dgb_value, policy)) {
             dgb_index = index;
         } else if (require_carrier && !carrier_index &&
                    entry.asset == PoolAsset::DD_CARRIER &&
@@ -1835,7 +1839,7 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
     error.clear();
     announcement = {};
     if (!ValidateProviderIdentityRecord(identity) || !ValidateProviderPolicy(policy, error) ||
-        (policy.UsesMerchantVouchers() && Params().GetChainType() != ChainType::REGTEST) ||
+        ((policy.UsesMerchantVouchers() || policy.EstimatesNetworkFee()) && Params().GetChainType() != ChainType::REGTEST) ||
         (permitted_funding_models & ~FUNDING_MODEL_ALL) != 0 ||
         !IsSupportedPaymasterEndpoint(endpoint, Params().GetChainType() == ChainType::REGTEST) || genesis_hash.IsNull() || reference_block.IsNull() || now <= 0) {
         if (error.empty()) error = "PAYMASTER_INVALID_ANNOUNCEMENT_PARAMETERS";

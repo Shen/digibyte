@@ -2289,6 +2289,7 @@ RPCHelpMan senddigidollar()
                          {RPCResult::Type::STR, "funding_model", /*optional=*/true, "Exact sponsored or user_paid funding model"},
                          {RPCResult::Type::NUM, "payment_cents", /*optional=*/true, "Recipient amount"},
                         {RPCResult::Type::NUM, "service_fee_cents", /*optional=*/true, "Exact rounded service fee"},
+                        {RPCResult::Type::NUM, "network_fee_satoshis", /*optional=*/true, "Exact DGB miner fee paid by the Paymaster provider"},
                         {RPCResult::Type::NUM, "user_total_cents", /*optional=*/true, "Exact total DD charge"},
                         {RPCResult::Type::NUM, "requested_amount_cents", /*optional=*/true, "Original requested amount; exact total outflow in subtract mode"},
                         {RPCResult::Type::BOOL, "subtract_paymaster_fee_from_amount", /*optional=*/true, "Whether the Paymaster fee is deducted from the requested amount"},

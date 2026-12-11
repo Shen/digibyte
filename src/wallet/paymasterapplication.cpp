@@ -829,7 +829,7 @@ LiquiditySlotCounts CountLiquiditySlots(
         if (asset == PoolAsset::DGB &&
             (entry.dgb_value.value < minimum_dgb_value ||
              (purpose == PoolPurpose::OPERATIONAL && provider_policy &&
-              !IsProviderOperationalDGBValue(entry.dgb_value, provider_policy->maximum_network_fee)))) {
+              !IsProviderOperationalDGBValue(entry.dgb_value, *provider_policy)))) {
             continue;
         }
         if (purpose == PoolPurpose::OPERATIONAL && asset == PoolAsset::DD_CARRIER &&
@@ -2392,7 +2392,7 @@ bool RunAutomaticDGBReplenishment(
         if (planned != ledger.records.end()) operation = *planned;
 
         const int64_t admission_value = MIN_ADMISSION_DGB_SATOSHIS;
-        const int64_t operational_value = MinimumProviderOperationalDGBValue(provider_policy.maximum_network_fee);
+        const int64_t operational_value = MinimumProviderOperationalDGBValue(provider_policy);
         if (operation) {
             size_t planned_admission{0};
             size_t planned_operational{0};
@@ -2930,7 +2930,7 @@ ProviderAutomationSnapshot CaptureProviderAutomationStatus(const CWallet& wallet
             activity.capacity_requests > 0 ||
             activity.reserved_outputs > 0;
         const int64_t minimum_operational_dgb = readiness.have_policy
-            ? MinimumProviderOperationalDGBValue(readiness.policy.maximum_network_fee) : std::numeric_limits<int64_t>::max();
+            ? MinimumProviderOperationalDGBValue(readiness.policy) : std::numeric_limits<int64_t>::max();
         const bool targets_accounted_for =
             CountLiquiditySlots(readiness.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DGB, policy.target_admission_dgb).missing == 0 &&
             CountLiquiditySlots(readiness.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DD_CARRIER, policy.target_admission_carriers).missing == 0 &&

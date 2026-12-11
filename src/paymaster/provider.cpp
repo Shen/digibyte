@@ -1932,7 +1932,7 @@ ProviderPoolReadiness EvaluateProviderPoolReadiness(
         } else if (entry.purpose == PoolPurpose::ADMISSION) {
             ++result.admission_carriers;
         } else if (entry.asset == PoolAsset::DGB &&
-                   IsProviderOperationalDGBValue(entry.dgb_value, policy.maximum_network_fee)) {
+                   IsProviderOperationalDGBValue(entry.dgb_value, policy)) {
             ++result.operational_dgb;
         } else if (entry.purpose == PoolPurpose::OPERATIONAL && entry.asset == PoolAsset::DD_CARRIER &&
                    IsProviderCarrierUsable(entry.carrier_value, &policy)) {
