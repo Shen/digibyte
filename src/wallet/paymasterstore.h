@@ -125,6 +125,7 @@ struct PaymasterTransactionObservation {
     CScript recipient_script;
     /** Verified amount for the single output, or total for a verified batch with no single vout. */
     DigiDollar::Paymaster::DDCents recipient_amount;
+    std::optional<DigiDollar::Paymaster::DGBSatoshis> replacement_network_fee;
 };
 
 /** The one outcome every frontend shows for a client session. */

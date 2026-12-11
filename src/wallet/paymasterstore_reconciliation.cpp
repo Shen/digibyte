@@ -296,6 +296,55 @@ std::string_view PaymasterSessionObservation::Status(SessionState state) const
     return PaymentConfirmed(state) ? "success" : "pending";
 }
 
+namespace {
+bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch, const ProviderAttempt& attempt,
+    ExactFinalArtifact& payment, ExactFinalObservation& observation, std::optional<DGBSatoshis>& replacement_fee,
+    bool& has_variants, int64_t now, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    AssertLockHeld(cs_main);
+    replacement_fee.reset();
+    PaymasterFeeReplacementHistory history;
+    std::vector<uint256> variants;
+    if (!LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
+    has_variants = !variants.empty();
+    if (!ObserveExactWalletArtifact(wallet, payment, observation, error)) return false;
+    for (size_t i{0}; i < variants.size(); ++i) {
+        const auto& variant = history.variants[i];
+        if (variant.final_transaction.empty()) continue;
+        ExactFinalArtifact artifact;
+        ExactFinalObservation candidate;
+        if (!DecodeExactFinalArtifact(variant.final_transaction, variants[i], artifact, error) ||
+            !ObserveExactWalletArtifact(wallet, artifact, candidate, error)) return false;
+        if (candidate.confirmation_depth == 0) {
+            const auto* node = wallet.chain().context();
+            const auto in_pool = [&](const CTxMemPool* pool) {
+                if (!pool) return false;
+                const auto transaction = pool->get(artifact.txid);
+                return transaction && transaction->GetWitnessHash() == artifact.wtxid;
+            };
+            candidate.in_mempool = node && (in_pool(node->mempool.get()) || in_pool(node->stempool.get()));
+        }
+        if (candidate.confirmation_depth > 0) {
+            if (!IsNodeValidatedFinalCopy(wallet, wallet.GetWalletTx(artifact.txid), CTransaction{artifact.transaction})) {
+                error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
+                return false;
+            }
+            if (observation.confirmation_depth > 0) {
+                error = "PAYMASTER_MUTUALLY_EXCLUSIVE_FINALS_CONFIRMED";
+                return false;
+            }
+        } else if (observation.confirmation_depth > 0 || !candidate.in_mempool) {
+            continue;
+        }
+        payment = std::move(artifact);
+        observation = candidate;
+        replacement_fee = variant.approval.terms.network_fee;
+    }
+    return true;
+}
+} // namespace
+
 bool PaymasterStore::GetSessionObservation(
     const PaymentSession& session, PaymasterSessionObservation& observation,
     std::string& error) const
@@ -355,26 +404,31 @@ bool PaymasterStore::GetSessionObservation(
         }
         observation.payment.recipient_amount = manifest.recipient_amount;
     }
-    const auto observe = [&](const ExactFinalArtifact& artifact,
+    const auto observe = [&](const ExactFinalArtifact& artifact, const ExactFinalObservation& exact,
                              PaymasterTransactionObservation& result) {
-        if (artifact.txid.IsNull()) return true;
-        ExactFinalObservation exact;
-        if (!ObserveExactWalletArtifact(m_wallet, artifact, exact, error)) return false;
+        if (artifact.txid.IsNull()) return;
+        result.txid = artifact.txid;
         result.details_available = true;
         const auto it = m_wallet.mapWallet.find(artifact.txid);
-        if (it == m_wallet.mapWallet.end()) return true;
-        result.observation_available = true;
+        result.observation_available = exact.in_mempool || it != m_wallet.mapWallet.end();
         result.confirmations = exact.confirmation_depth;
         result.in_mempool = exact.in_mempool;
-        if (exact.confirmation_depth > 0) {
+        if (exact.confirmation_depth > 0 && it != m_wallet.mapWallet.end()) {
             if (const auto* confirmed = it->second.state<TxStateConfirmed>()) {
                 result.block_hash = confirmed->confirmed_block_hash;
                 result.block_height = confirmed->confirmed_block_height;
             }
         }
-        return true;
     };
-    return observe(payment, observation.payment) && observe(recovery, observation.recovery);
+    ExactFinalObservation payment_observation;
+    ExactFinalObservation recovery_observation;
+    bool has_variants{false};
+    if ((attempt && !ObserveClientPaymentAlternatives(m_wallet, batch, *attempt, payment, payment_observation,
+            observation.payment.replacement_network_fee, has_variants, GetTime(), error)) ||
+        !ObserveExactWalletArtifact(m_wallet, recovery, recovery_observation, error)) return false;
+    observe(payment, payment_observation, observation.payment);
+    observe(recovery, recovery_observation, observation.recovery);
+    return true;
 }
 
 bool PaymasterStore::ReconcileClientPaymentHistory(const std::string& request_id, std::string& error)
@@ -874,12 +928,6 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
             }
             ExactFinalObservation payment_observation;
             ExactFinalObservation recovery_observation;
-            if (!ObserveExactWalletArtifact(m_wallet, payment_artifact,
-                                            payment_observation, error) ||
-                !ObserveExactWalletArtifact(m_wallet, recovery_artifact,
-                                            recovery_observation, error)) {
-                return false;
-            }
             if (observed_payment &&
                 !ValidateExactObservedTransaction(m_wallet, transaction, payment_artifact, error)) {
                 if (error.empty()) {
@@ -887,6 +935,14 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 }
                 return false;
             }
+            bool has_variants{false};
+            std::optional<DGBSatoshis> replacement_fee;
+            const bool payment_observed = !session.provider_side && observed_attempt
+                ? ObserveClientPaymentAlternatives(m_wallet, batch, *observed_attempt, payment_artifact,
+                    payment_observation, replacement_fee, has_variants, now, error)
+                : ObserveExactWalletArtifact(m_wallet, payment_artifact, payment_observation, error);
+            if (!payment_observed ||
+                !ObserveExactWalletArtifact(m_wallet, recovery_artifact, recovery_observation, error)) return false;
             if (observed_recovery &&
                 !ValidateExactObservedTransaction(m_wallet, transaction, recovery_artifact, error)) {
                 if (error.empty()) {
@@ -969,7 +1025,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
             };
             if (!write_session && !write_attempt && !client_fee_changed) {
                 record_success();
-                if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
+                if (allow_final_prune && !has_variants && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
                     prune.push_back(session.request_id);
                 }
                 continue;
@@ -1008,7 +1064,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 return false;
             }
             record_success();
-            if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
+            if (allow_final_prune && !has_variants && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
                 prune.push_back(session.request_id);
             }
         }
@@ -1529,6 +1585,15 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         if (records.attempt.session_id != session.session_id) {
             error = "PAYMASTER_ATTEMPT_SESSION_CONFLICT";
             return false;
+        }
+        if (!session.provider_side && !records.attempt.commit_key.IsNull()) {
+            PaymasterFeeReplacementHistory history;
+            const auto status = batch.ReadPaymasterFeeReplacementHistory(records.attempt.commit_key, history);
+            if (status == DatabaseReadStatus::FOUND) return true;
+            if (status != DatabaseReadStatus::NOT_FOUND) {
+                error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+                return false;
+            }
         }
         if (prune_unsigned &&
             ((records.attempt.state != AttemptState::QUOTE_EXPIRED && records.attempt.state != AttemptState::REJECTED) ||

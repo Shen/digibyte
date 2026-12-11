@@ -54,6 +54,14 @@ wallet confirmation and replay test passed after rebuilding the affected
 wallet objects. A live replacement confirmation, automatic reconciliation
 after a reorg, and transport still require end-to-end coverage.
 
+The client status and tip reconciliation now consult retained variants of
+the original order. A confirmed variant takes precedence over a pool
+entry, and the reported transaction and DGB fee follow the observed
+variant. The original signed artifact remains available for an exact retry.
+The focused rebuild passed 177 builder, wire, provider and application
+cases and two wallet regressions for durable retry and provider-first
+confirmation. Live replacement reporting still requires the transport path.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,
