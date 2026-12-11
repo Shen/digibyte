@@ -1408,6 +1408,7 @@ ProviderProcessingResult ProcessProviderFirstSignatureSubmit(
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
             ProviderFirstSignatureResponse candidate;
+            candidate.version = approval.version;
             candidate.genesis_hash = genesis;
             candidate.provider_id = approval.provider_id;
             candidate.request_id = approval.request_id;
@@ -1669,8 +1670,8 @@ ProviderReplayLookup LoadProviderRequestReplay(
             stream >> response;
             if (!request_stream.empty() ||
                 SerializeRedactedQuoteRequest(persisted_request) != persisted_attempt.quote_request ||
-                !DirectVersionMatchesSigningOrder(persisted_request.version, order) ||
-                !DirectVersionMatchesSigningOrder(response.version, order) ||
+                !QuoteVersionMatchesSigningOrder(persisted_request.version, persisted_request.intent, order) ||
+                !QuoteVersionMatchesSigningOrder(response.version, persisted_request.intent, order) ||
                 !stream.empty() || SerializeQuoteResponse(response) !=
                                        persisted_attempt.signed_quote) {
                 throw std::ios_base::failure("non-canonical persisted quote");
@@ -2343,7 +2344,12 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     }
 
     const auto order{SigningOrderForDirectVersion(quote_request->version)};
-    if (!CheckNewSponsorshipScope(quote_request->intent.sponsorship_scope, error) ||
+    const bool merchant{quote_request->version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION};
+    if (merchant != readiness.policy.UsesMerchantVouchers()) {
+        return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_MERCHANT_VOUCHER_POLICY", "quote");
+    }
+    if ((merchant ? !CheckPaymasterProviderPolicyActivation(readiness.policy, error)
+                  : !CheckNewSponsorshipScope(quote_request->intent.sponsorship_scope, error)) ||
         !ValidateQuoteRequestEnvelope(*quote_request, Params().GenesisBlock().GetHash(),
                                       now, order, error)) {
         if (!AcknowledgeRejectedDirectMessage(
@@ -2355,7 +2361,13 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
         return result;
     }
     std::optional<SponsorshipAuthorizationRecord> sponsorship;
-    const bool restricted = quote_request->intent.funding_model == FundingModel::SPONSORED &&
+    const auto& voucher{quote_request->merchant_voucher};
+    if (merchant && !ValidateMerchantVoucher(*voucher, readiness.identity.identity_key, Params().GenesisBlock().GetHash(),
+            quote_request->invoice_commitment, quote_request->intent.recipient_script, quote_request->intent.recipient_amount,
+            quote_request->intent.funding_model, voucher->maximum_network_fee, DDCents{0}, now, error)) {
+        return RejectProviderMessage(*context.paymaster, direct, error, "quote");
+    }
+    const bool restricted = !merchant && quote_request->intent.funding_model == FundingModel::SPONSORED &&
                             quote_request->intent.sponsorship_scope ==
                                 SponsorshipScope::RESTRICTED;
     const auto validate_restricted_request = [&] {
@@ -2450,6 +2462,9 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     const auto network_fee_plan = GetProviderNetworkFee(readiness.policy, error);
     if (!network_fee_plan) throw ApplicationError(ErrorKind::WALLET, error);
     const CAmount network_fee{network_fee_plan->value};
+    if (voucher && network_fee > voucher->maximum_network_fee.value) {
+        return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_MERCHANT_VOUCHER_FEE", "quote");
+    }
     if (!store.CheckProviderQuoteAdmission(
             *quote_request, Hash(redacted_request),
             direct.canonical_netgroup, needs_carrier,
@@ -2557,6 +2572,7 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     parameters.network_fee = DGBSatoshis{network_fee};
     parameters.created_at = now;
     parameters.expires_at = SaturatingAddSeconds(now, readiness.policy.quote_ttl);
+    if (voucher) parameters.expires_at = std::min(parameters.expires_at, quote_request->intent.expires_at);
     parameters.retry_until = SaturatingAddSeconds(now, DEFAULT_RETRY_SECONDS);
     ProviderQuoteBuildResult built;
     {
@@ -2612,7 +2628,9 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     attempt.commit_key = GetPaymasterCommitKey(attempt.provider_id, attempt.client_nonce,
                                                attempt.intent_hash, attempt.quote_id,
                                                attempt.template_commitment);
-    if (restricted) {
+    if (voucher) {
+        attempt.sponsorship_capability_hash = GetMerchantVoucherRedemptionKey(*voucher);
+    } else if (restricted) {
         attempt.sponsorship_capability_hash =
             GetSponsorshipCapabilityHash(*quote_request->restricted_capability);
         SponsorshipAuthorizationRecord authorization;
@@ -2635,9 +2653,13 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     attempt.quote_expires_at = response.quote.expires_at;
     attempt.retry_until = response.quote.retry_until;
     attempt.created_at = attempt.updated_at = now;
-    if (!store.CommitProviderQuote(
-            attempt, sponsorship, Params().GenesisBlock().GetHash(),
-            now, error)) {
+    const auto& genesis{Params().GenesisBlock().GetHash()};
+    const bool committed{voucher ? store.CommitProviderQuote(attempt, *voucher, genesis, now, error)
+                                 : store.CommitProviderQuote(attempt, sponsorship, genesis, now, error)};
+    if (!committed) {
+        if (voucher && error == "PAYMASTER_SPONSORSHIP_ALREADY_USED") {
+            return RejectProviderMessage(*context.paymaster, direct, error, "quote");
+        }
         throw ApplicationError(ErrorKind::WALLET, error);
     }
     const std::vector<unsigned char> response_bytes = SerializeQuoteResponse(response);

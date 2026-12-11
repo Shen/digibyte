@@ -25,7 +25,13 @@ A focused rebuild for the distinct merchant policy and signed discovery
 offer passed 94 native cases with 15,306 assertions. Offer selection requires
 the issuer's signed capabilities, the matching invoice and the exact payment
 amount. Ordinary selection omits the merchant-only offer. The provider
-configuration and customer payment entry points still need to be connected.
+configuration and issuance are exercised separately in descriptor Regtest.
+Fresh Windows x64 Release daemon and CLI builds configured a merchant provider,
+relayed its signed offer, issued two independent vouchers for one invoice,
+and rejected issuance by an ordinary provider and above the configured fee cap.
+The focused transport, wire, client selection and provider wallet tests passed
+126 cases with 19,817 assertions. The existing paid provider-first switch also
+passed on the relinked daemon. End-to-end customer redemption remains pending.
 
 ## Provider-first send and switch in Qt (2026-12-11)
 

@@ -334,6 +334,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "resolvepaymastersession", 2, "options" },
     { "listdigidollarsendsessions", 0, "options" },
     { "setpaymasterpolicy", 0, "policy" },
+    { "issuemerchantpaymastervoucher", 0, "invoice" },
     { "setpaymastersafetypolicy", 0, "policy" },
     { "setpaymasterclientsafetypolicy", 0, "policy" },
     { "setpaymasterliquiditypolicy", 0, "policy" },

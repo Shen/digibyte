@@ -667,7 +667,7 @@ ProviderReadiness GetProviderReadiness(CWallet& wallet, WalletContext& context,
     if (!result.have_policy) result.errors.push_back("PAYMASTER_POLICY_NOT_FOUND");
     if (result.have_policy) {
         std::string scope_error;
-        if (!DigiDollar::Paymaster::CheckNewSponsorshipScope(result.policy.sponsorship_scope, scope_error)) {
+        if (!CheckPaymasterProviderPolicyActivation(result.policy, scope_error)) {
             result.errors.push_back(scope_error);
             result.available_funding_models = 0;
         }
@@ -755,7 +755,7 @@ bool PublishCurrentProviderAnnouncement(
             : readiness.errors.front();
         return false;
     }
-    if (readiness.policy.sponsorship_scope == SponsorshipScope::RESTRICTED) {
+    if (!readiness.policy.HasDiscoverableOffers()) {
         if (published) *published = Announcement{};
         return true;
     }

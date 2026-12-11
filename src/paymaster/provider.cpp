@@ -820,8 +820,7 @@ ProviderSafetyStatus EvaluateProviderCapacityContinuationPreflight(
     }
 
     PaymasterQuoteRequest redacted_request{quote_request};
-    redacted_request.restricted_descriptor.reset();
-    redacted_request.restricted_capability.reset();
+    redacted_request.RedactSponsorshipAuthority();
     const uint256 canonical_quote_request_hash{
         CanonicalObjectHash(redacted_request)};
     const uint256 capacity_request_hash{

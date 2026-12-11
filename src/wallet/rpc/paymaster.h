@@ -60,6 +60,7 @@ RPCHelpMan walletprocesspaymasterpsbt();
 RPCHelpMan submitpaymasterdigidollar();
 RPCHelpMan createpaymasteridentity();
 RPCHelpMan createrestrictedpaymasterdescriptor();
+RPCHelpMan issuemerchantpaymastervoucher();
 RPCHelpMan setpaymasterpolicy();
 RPCHelpMan setpaymastersafetypolicy();
 RPCHelpMan getpaymastersafetystatus();

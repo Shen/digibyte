@@ -313,6 +313,7 @@ struct ProviderPolicy {
     DDCents maximum_user_paid_service_fee;
 
     bool UsesMerchantVouchers() const { return version == MERCHANT_VOUCHER_VERSION; }
+    bool HasDiscoverableOffers() const { return sponsorship_scope == SponsorshipScope::PUBLIC || UsesMerchantVouchers(); }
 
     SERIALIZE_METHODS(ProviderPolicy, obj)
     {

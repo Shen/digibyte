@@ -4612,10 +4612,10 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             pfrom.fDisconnect = true;
             return;
         }
-        const bool provider_first_message{std::visit([](const auto& payload) {
-            return payload.version == DigiDollar::Paymaster::PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
-        }, *direct_payload)};
-        if (provider_first_message != provider_first_channel) {
+        const uint16_t version{std::visit([](const auto& payload) { return payload.version; }, *direct_payload)};
+        if (DigiDollar::Paymaster::SigningOrderForDirectVersion(version) != signing_order ||
+            (version == DigiDollar::Paymaster::MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+             m_chainparams.GetChainType() != ChainType::REGTEST)) {
             pfrom.fDisconnect = true;
             return;
         }
@@ -7637,10 +7637,14 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             pto->GetId(), /*maximum=*/2, GetTime());
         const bool provider_first_channel{peer->m_paymaster_challenge &&
             peer->m_paymaster_challenge->version == DigiDollar::Paymaster::ChannelChallenge::PROVIDER_FIRST_VERSION};
+        const auto signing_order{provider_first_channel
+            ? DigiDollar::Paymaster::CollaborativeSigningOrder::PROVIDER_FIRST
+            : DigiDollar::Paymaster::CollaborativeSigningOrder::USER_FIRST};
         for (auto& message : outbound) {
             std::visit([&](const auto& payload) {
-                if ((payload.version == DigiDollar::Paymaster::PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION) !=
-                    provider_first_channel) {
+                if (DigiDollar::Paymaster::SigningOrderForDirectVersion(payload.version) != signing_order ||
+                    (payload.version == DigiDollar::Paymaster::MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+                     m_chainparams.GetChainType() != ChainType::REGTEST)) {
                     pto->fDisconnect = true;
                     return;
                 }

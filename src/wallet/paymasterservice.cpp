@@ -156,9 +156,8 @@ ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool
             throw ApplicationError(ErrorKind::INTERNAL, "Node context unavailable");
         }
         std::string error;
-        const bool restricted = readiness.policy.sponsorship_scope ==
-                                SponsorshipScope::RESTRICTED;
-        if (readiness.ready && !restricted) {
+        const bool publish{readiness.ready && readiness.policy.HasDiscoverableOffers()};
+        if (publish) {
             uint256 reference_block;
             {
                 LOCK(cs_main);
@@ -207,7 +206,7 @@ ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool
             wallet->GetName(), initial_state);
         // The network message thread relays it to negotiated gossip peers
         // under the shared fan-out and per-peer byte budget.
-        if (readiness.ready && !restricted) context.paymaster->QueueAnnouncementRelay(announcement);
+        if (publish) context.paymaster->QueueAnnouncementRelay(announcement);
     }
     ProviderStartResult result;
     const auto lifecycle = CaptureProviderLifecycleStatus(*wallet, context, readiness, true);

@@ -216,6 +216,13 @@ struct PaymasterQuoteRequest {
     uint256 invoice_commitment;
     std::optional<MerchantVoucher> merchant_voucher;
 
+    void RedactSponsorshipAuthority()
+    {
+        restricted_descriptor.reset();
+        restricted_capability.reset();
+        merchant_voucher.reset();
+    }
+
     SERIALIZE_METHODS(PaymasterQuoteRequest, obj)
     {
         READWRITE(obj.version, obj.intent,

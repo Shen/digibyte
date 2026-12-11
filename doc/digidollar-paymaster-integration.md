@@ -46,6 +46,13 @@ When the call returns `processed=true`, its `psbt` contains the retained
 provider witnesses only. Receipt of those witnesses leaves the transaction
 unpublished. The default `user_first` workflow remains available on Regtest.
 
+A merchant voucher issuer on Regtest uses `sponsorship_scope="merchant_voucher"`
+with sponsored funding and finite `restricted_sponsored` safety limits. The
+provider signs vouchers with `issuemerchantpaymastervoucher` for an exact DD
+address, amount and invoice commitment. Its signed directory entry advertises
+the required capability and range. The voucher bytes are returned to the
+issuer and passed privately to the customer.
+
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the
 provider witnesses. This releases the client's inputs and service-fee hold

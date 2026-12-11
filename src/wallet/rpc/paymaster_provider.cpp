@@ -18,6 +18,7 @@
 #include <hash.h>
 #include <index/txindex.h>
 #include <interfaces/chain.h>
+#include <interfaces/wallet.h>
 #include <key.h>
 #include <key_io.h>
 #include <logging.h>
@@ -39,6 +40,7 @@
 #include <rpc/server.h>
 #include <rpc/util.h>
 #include <streams.h>
+#include <util/any.h>
 #include <util/chaintype.h>
 #include <version.h>
 #include <wallet/coincontrol.h>
@@ -121,7 +123,7 @@ RPCHelpMan setpaymasterpolicy()
         {
             {"policy", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Complete provider policy", {
                                                                                                 {"funding_models", RPCArg::Type::ARR, RPCArg::Optional::NO, "Non-empty funding model allowlist", {{"model", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "sponsored or user_paid"}}},
-                                                                                                {"sponsorship_scope", RPCArg::Type::STR, RPCArg::Optional::NO, "public or restricted"},
+                                                                                                {"sponsorship_scope", RPCArg::Type::STR, RPCArg::Optional::NO, "public or merchant_voucher (Regtest); restricted is reserved for historical records"},
                                                                                                 {"fee_rate_bps", RPCArg::Type::NUM, RPCArg::Optional::NO, "User-paid rate in basis points"},
                                                                                                 {"maximum_user_paid_service_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum user-paid DD service fee; zero means no cap"},
                                                                                                 {"min_amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Minimum recipient amount"},
@@ -132,7 +134,7 @@ RPCHelpMan setpaymasterpolicy()
         },
         RPCResult{RPCResult::Type::OBJ, "", /*optional=*/false, "Persisted canonical policy", {
                                                                                                   {RPCResult::Type::ARR, "funding_models", "Enabled funding models", {{RPCResult::Type::STR, "", "sponsored or user_paid"}}},
-                                                                                                  {RPCResult::Type::STR, "sponsorship_scope", "public or restricted"},
+                                                                                                  {RPCResult::Type::STR, "sponsorship_scope", "public, restricted or merchant_voucher"},
                                                                                                   {RPCResult::Type::NUM, "fee_rate_bps", "User-paid rate in basis points"},
                                                                                                   {RPCResult::Type::NUM, "maximum_user_paid_service_fee_cents", "Maximum user-paid DD service fee; zero means no cap"},
                                                                                                   {RPCResult::Type::NUM, "min_amount_cents", "Minimum recipient amount"},
@@ -350,6 +352,58 @@ RPCHelpMan createrestrictedpaymasterdescriptor()
             const auto key_bytes = ParseHexV(request.params[0], "sponsor_authorization_key");
             if (key_bytes.size() != 32) throw JSONRPCError(RPC_INVALID_PARAMETER, "sponsor_authorization_key must be exactly 32 bytes");
             return ToJSON(CreateRestrictedDescriptor(context, *wallet, XOnlyPubKey{MakeUCharSpan(key_bytes)}, request.params[1].get_str(), request.params[2].isNull() ? 300 : request.params[2].getInt<int64_t>()));
+        }),
+    };
+}
+
+RPCHelpMan issuemerchantpaymastervoucher()
+{
+    return RPCHelpMan{
+        "issuemerchantpaymastervoucher",
+        "Issue a single-use provider-signed invoice voucher on Regtest. The voucher is returned privately.\n" +
+            HELP_REQUIRING_PASSPHRASE,
+        {{"invoice", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Exact invoice terms", {
+            {"commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "32-byte invoice commitment"},
+            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "DigiDollar recipient address"},
+            {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Exact recipient amount in DD cents"},
+            {"maximum_network_fee_satoshis", RPCArg::Type::NUM, RPCArg::Optional::NO, "Maximum DGB subsidy in satoshis"},
+            {"expires_in", RPCArg::Type::NUM, RPCArg::Optional::NO, "Voucher lifetime in seconds, up to 86400"},
+        }}},
+        RPCResult{RPCResult::Type::OBJ, "", "Signed invoice voucher", {
+            {RPCResult::Type::STR_HEX, "voucher", "Canonical voucher bytes"},
+            {RPCResult::Type::STR_HEX, "provider_id", "Voucher issuer and sponsor"},
+            {RPCResult::Type::NUM_TIME, "expires_at", "Exclusive expiry time"},
+        }},
+        RPCExamples{""},
+        PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            JSONRPCRequest wallet_request{request};
+            if (const auto* node{util::AnyPtr<node::NodeContext>(request.context)}; node && node->wallet_loader) {
+                wallet_request.context = node->wallet_loader->context();
+            }
+            auto wallet = GetWalletForJSONRPCRequest(wallet_request);
+            if (!wallet) return UniValue::VNULL;
+            const auto& invoice{request.params[0].get_obj()};
+            RPCTypeCheckObj(invoice, {{"commitment", UniValue::VSTR}, {"address", UniValue::VSTR},
+                {"amount_cents", UniValue::VNUM}, {"maximum_network_fee_satoshis", UniValue::VNUM},
+                {"expires_in", UniValue::VNUM}}, /*fAllowNull=*/false, /*fStrict=*/true);
+            const CDigiDollarAddress address{invoice.find_value("address").get_str()};
+            if (!address.IsValidForCurrentNetwork()) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid DigiDollar address");
+            const auto commitment{ParseHashV(invoice.find_value("commitment"), "commitment")};
+            EnsureWalletIsUnlocked(*wallet);
+            std::string error;
+            const auto voucher{IssuePaymasterMerchantVoucher(*wallet, commitment,
+                GetScriptForDestination(address.GetDigiDollarDestination()),
+                DDCents{invoice.find_value("amount_cents").getInt<int64_t>()},
+                DGBSatoshis{invoice.find_value("maximum_network_fee_satoshis").getInt<int64_t>()},
+                invoice.find_value("expires_in").getInt<int64_t>(), GetTime(), error)};
+            if (!voucher) throw JSONRPCError(RPC_WALLET_ERROR, error);
+            CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+            stream << *voucher;
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("voucher", HexStr(MakeUCharSpan(stream)));
+            result.pushKV("provider_id", voucher->provider_id.GetHex());
+            result.pushKV("expires_at", voucher->expires_at);
+            return result;
         }),
     };
 }

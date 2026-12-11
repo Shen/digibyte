@@ -266,13 +266,76 @@ bool DecodeStoredCapacityResponse(
 
 } // namespace
 
+bool CheckPaymasterProviderPolicyActivation(const ProviderPolicy& policy, std::string& error)
+{
+    if (!policy.UsesMerchantVouchers()) return CheckNewSponsorshipScope(policy.sponsorship_scope, error);
+    if (Params().GetChainType() != ChainType::REGTEST) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_REGTEST_ONLY";
+        return false;
+    }
+    return ValidateProviderPolicy(policy, error);
+}
+
+std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
+    CWallet& wallet, const uint256& invoice, const CScript& recipient, DDCents amount,
+    DGBSatoshis maximum_network_fee, int64_t lifetime, int64_t now, std::string& error)
+{
+    LOCK(wallet.cs_wallet);
+    if (!CheckPaymasterProviderRestoreGuard(wallet, error)) return std::nullopt;
+    WalletBatch batch{wallet.GetDatabase()};
+    ProviderPolicy policy;
+    ProviderSafetyPolicy safety;
+    if (!batch.ReadPaymasterPolicy(policy) || !policy.UsesMerchantVouchers() ||
+        !batch.ReadPaymasterProviderSafetyPolicy(safety)) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_POLICY";
+        return std::nullopt;
+    }
+    if (!CheckPaymasterProviderPolicyActivation(policy, error) || !ValidateProviderSafetyPolicy(safety, policy, error)) {
+        return std::nullopt;
+    }
+    const auto fee = GetProviderNetworkFee(policy, error);
+    if (!fee) return std::nullopt;
+    if (maximum_network_fee.value < fee->value || maximum_network_fee.value > policy.maximum_network_fee.value ||
+        maximum_network_fee.value > safety.restricted_sponsored.maximum_network_fee_per_transaction.value) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
+        return std::nullopt;
+    }
+    if (amount.value < policy.min_payment.value || amount.value > policy.max_payment.value ||
+        now <= 0 || lifetime <= 0 || lifetime > DEFAULT_RETRY_SECONDS) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_ISSUE_PARAMETERS";
+        return std::nullopt;
+    }
+    CKey issuer;
+    ProviderIdentityRecord identity;
+    if (!GetPaymasterIdentityKey(wallet, issuer, identity, error)) return std::nullopt;
+
+    MerchantVoucher voucher;
+    voucher.genesis_hash = Params().GenesisBlock().GetHash();
+    voucher.provider_id = identity.provider_id;
+    do { voucher.nonce = GetRandHash(); } while (voucher.nonce.IsNull());
+    voucher.invoice_commitment = invoice;
+    voucher.recipient_script = recipient;
+    voucher.amount = amount;
+    voucher.maximum_network_fee = maximum_network_fee;
+    voucher.issued_at = now;
+    voucher.expires_at = SaturatingAddSeconds(now, lifetime);
+    voucher.issuer_signature.resize(64);
+    if (!ValidateMerchantVoucherTerms(voucher, voucher.genesis_hash, identity.provider_id, invoice,
+                                      recipient, amount, FundingModel::SPONSORED, now, error)) return std::nullopt;
+    if (!issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature, nullptr, GetRandHash())) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_SIGNING";
+        return std::nullopt;
+    }
+    return voucher;
+}
+
 bool SetPaymasterProviderPolicy(CWallet& wallet,
                                 const ProviderPolicy& policy,
                                 int64_t now,
                                 std::string& error)
 {
     error.clear();
-    if (!CheckNewSponsorshipScope(policy.sponsorship_scope, error)) return false;
+    if (!CheckPaymasterProviderPolicyActivation(policy, error)) return false;
     LOCK(wallet.cs_wallet);
     if (!CheckPaymasterProviderWallet(wallet, error)) return false;
     if (!ValidateProviderPolicy(policy, error)) return false;
@@ -1569,7 +1632,8 @@ bool ReserveAndBuildPaymasterCapacityProof(
         error = batch.HasPaymasterProviderBudgetLedger() ? "PAYMASTER_INVALID_PROVIDER_BUDGET_LEDGER" : "PAYMASTER_PROVIDER_BUDGET_LEDGER_NOT_FOUND";
         return false;
     }
-    if (!CheckNewSponsorshipScope(policy.sponsorship_scope, error) ||
+    if (!CheckPaymasterProviderPolicyActivation(policy, error) ||
+        (policy.UsesMerchantVouchers() && request.version != PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION) ||
         !ValidateProviderPolicy(policy, error) ||
         !ValidateProviderSafetyPolicy(safety_policy, policy, error) ||
         !PolicyAllowsFundingModel(policy, request.funding_model) ||
@@ -1766,7 +1830,7 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
                                        policy.maximum_user_paid_service_fee});
     }
     if ((effective_models & FUNDING_MODEL_SPONSORED) != 0 &&
-        (policy.sponsorship_scope == SponsorshipScope::PUBLIC || policy.UsesMerchantVouchers())) {
+        policy.HasDiscoverableOffers()) {
         announcement.offers.push_back({GetOfferId(identity, policy_hash, FundingModel::SPONSORED), policy_hash,
                                        FundingModel::SPONSORED, policy.sponsorship_scope, 0,
                                        policy.min_payment, policy.max_payment});

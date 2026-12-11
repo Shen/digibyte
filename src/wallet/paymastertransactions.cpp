@@ -449,9 +449,7 @@ SelectCapacityProofMessages(
 std::vector<unsigned char> SerializeRedactedQuoteRequest(
     DigiDollar::Paymaster::PaymasterQuoteRequest quote_request)
 {
-    quote_request.restricted_descriptor.reset();
-    quote_request.restricted_capability.reset();
-    quote_request.merchant_voucher.reset();
+    quote_request.RedactSponsorshipAuthority();
     return SerializeQuoteRequest(quote_request);
 }
 

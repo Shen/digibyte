@@ -46,6 +46,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
         parser.add_argument("--provider-first", action="store_true")
+        parser.add_argument("--merchant-voucher-offer", action="store_true")
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--lose-provider-response", action="store_true")
 
@@ -71,14 +72,19 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         return policy
 
     def configure_provider(self, wallet, cli, display_name, fee_rate_bps,
-                           operational_slots=1, sponsored=False):
+                           operational_slots=1, sponsored=False, merchant=False):
         identity = wallet.createpaymasteridentity(display_name)
+        sponsored = sponsored or merchant
         models = ["sponsored"] if sponsored else ["user_paid"]
         if sponsored:
             fee_rate_bps = 0
-        persisted = cli.setpaymasterpolicy(self.policy(fee_rate_bps, models))
+        policy = self.policy(fee_rate_bps, models)
+        if merchant:
+            policy["sponsorship_scope"] = "merchant_voucher"
+        persisted = cli.setpaymasterpolicy(policy)
         assert_equal(persisted["fee_rate_bps"], fee_rate_bps)
-        cli.setpaymastersafetypolicy(provider_safety_policy(models))
+        assert_equal(persisted["sponsorship_scope"], policy["sponsorship_scope"])
+        cli.setpaymastersafetypolicy(provider_safety_policy(models, "restricted" if merchant else "public"))
         assert_equal(cli.setpaymasterenabled(True)["enabled"], True)
         wallet.setpaymasterruntimesettings({
             "operation_mode": "manual",
@@ -516,7 +522,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             })
 
         cheap_identity = self.configure_provider(
-            cheap, cheap_cli, "Capacity-limited cheap provider", 50, sponsored=self.options.sponsored)
+            cheap, cheap_cli, "Capacity-limited cheap provider", 50, sponsored=self.options.sponsored,
+            merchant=self.options.merchant_voucher_offer)
         standby_identity = self.configure_provider(
             standby, standby_cli, "Standby provider", 200, operational_slots=2, sponsored=self.options.sponsored)
         self.sync_mempools()
@@ -532,6 +539,28 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.wait_until(lambda: {
             entry["provider_id"] for entry in client_node.listpaymasters()
         }.issuperset(provider_ids))
+
+        if self.options.merchant_voucher_offer:
+            merchant_id = cheap_identity["provider_id"]
+            invoice = {
+                "commitment": "ab" * 32,
+                "address": recipient.getdigidollaraddress(),
+                "amount_cents": 500,
+                "maximum_network_fee_satoshis": 10_000_000,
+                "expires_in": 600,
+            }
+            first = cheap_cli.issuemerchantpaymastervoucher(invoice)
+            second = cheap.issuemerchantpaymastervoucher(invoice)
+            assert_equal(first["provider_id"], merchant_id)
+            assert_equal(second["provider_id"], merchant_id)
+            assert first["voucher"] != second["voucher"]
+            assert invoice["commitment"] in first["voucher"]
+            assert_raises_rpc_error(-4, "PAYMASTER_MERCHANT_VOUCHER_POLICY", standby.issuemerchantpaymastervoucher, invoice)
+            assert_raises_rpc_error(-4, "PAYMASTER_MERCHANT_VOUCHER_FEE", cheap.issuemerchantpaymastervoucher,
+                                    dict(invoice, maximum_network_fee_satoshis=20_000_001))
+            assert merchant_id not in {offer["provider_id"] for offer in fallback_client.getpaymasteroffers(500)}
+            assert all(first["voucher"] not in str(entry) for entry in client_node.listpaymasters())
+            return
 
         if self.options.provider_first:
             self.wait_until(lambda: {offer["provider_id"] for offer in fallback_client.getpaymasteroffers(500)}.issuperset(provider_ids))

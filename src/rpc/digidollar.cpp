@@ -7187,6 +7187,9 @@ void RegisterDigiDollarRPCCommands(CRPCTable &t)
         {"digidollar", &calculatecollateralrequirement},
         {"digidollar", &getdigidollardeploymentinfo},
         {"digidollar", &listpaymasters},
+#ifdef ENABLE_WALLET
+        {"digidollar", &wallet::issuemerchantpaymastervoucher},
+#endif
 
         // Core transaction commands (moved to wallet RPC table)
         // {"digidollar", &mintdigidollar},
