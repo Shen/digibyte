@@ -2,6 +2,24 @@
   "task_baseline": "33c680cba1",
   "official_baseline": "d7265fb05e26e1e799876bcd526225e4826c3ba8",
   "shared_changes": {
+    "src/qt/qrimagewidget.cpp": {
+      "purpose": "Support the bounded DigiDollar invoice size in the approved receive QR flow. The commitment fields alone exceed the ordinary 255-character URI limit.",
+      "reused_api": "QRImageWidget::setQR and the existing libqrencode image and export paths.",
+      "ordinary_callers": "DGB and other existing two-argument callers keep the same size limit and renderer.",
+      "regressions": "Render a full bound DigiDollar invoice and exercise the separate ordinary DGB QR limit."
+    },
+    "src/qt/qrimagewidget.h": {
+      "purpose": "Expose an explicit size limit for the DigiDollar QR call sites.",
+      "reused_api": "Existing QRImageWidget overload and image type.",
+      "ordinary_callers": "Existing two-argument QR call sites and Qt meta-object compilation.",
+      "regressions": "Compile shared QR callers and verify both limit paths."
+    },
+    "src/qt/digibyte.cpp": {
+      "purpose": "Connect the separate DigiDollar invoice signal when the wallet UI becomes ready.",
+      "reused_api": "Existing PaymentServer connections and uiReady scheduling.",
+      "ordinary_callers": "Qt startup, queued ordinary DGB URIs and wallet-disabled builds.",
+      "regressions": "Compile the main UI and exercise ordinary DGB and DigiDollar PaymentServer dispatch."
+    },
     "src/qt/digidollarreceiverequest.cpp": {
       "purpose": "Render and copy canonical ordinary and merchant DigiDollar invoices.",
       "reused_api": "Existing receive dialog, QRImageWidget, and the shared DigiDollar invoice codec.",
