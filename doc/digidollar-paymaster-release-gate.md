@@ -13,11 +13,15 @@ keeps that version and input sequence. New wallet signatures and the
 exact-transaction relay path check the next active block. Historical
 confirmation remains observable.
 
-The focused Windows build compiled the changed consensus, quote, PSBT,
-wallet signing, and relay units against the isolated headers. The
-standalone expiry case passed encoding and rejection at the height
-boundaries. The marked replacement wallet test compiled. A clean daemon
-and the combined live wallet, pool and expiry-reserve tests are pending.
+Clean Windows x64 Release builds of `digibyted` and `digibyte-cli` passed
+with the v143 toolset and the installed static vcpkg dependencies. The
+reference daemon was built from `5c16633ef4`, the isolated daemon from
+`f256820633`. SHA-256 for the two daemons, respectively:
+
+```text
+7773b5be33b0e8051b8a26e29035dfc38b836440adb520fc9413e3db78fdd0f8
+cdf4eb593f029c065516a4374662ff017e03db0ce5dd34d1efdefc943f75e0a6
+```
 
 The wallet's expiry checks use the same buried DigiDollar activation as
 block and mempool validation. The maturity proof checks the expiry rule
@@ -27,9 +31,10 @@ processed that tip outside a rescan.
 An unspent match for every input rules out confirmation of any
 authenticated same-input variant. The isolated Windows tests passed
 H+239 versus H+240, a mismatched chainstate tip, later activation, a
-spent input and a source created after H. Regtest status
-reports the observed maturity proof. The provider and client still retain
-their reservations until a reversible release transition is available.
+spent input and a source created after H. The live wallet test also
+withdrew the proof after disconnecting H+240 and recovered it when that
+block returned. The provider and client retain their reservations until
+a reversible release transition is available.
 
 Run the configured expiry cases from the test checkout with `DIGIBYTED`
 and `DIGIBYTECLI` pointing at the built executables for the isolated branch.
@@ -44,14 +49,22 @@ python test/functional/wallet_paymaster_failover.py --configfile=test/config.ini
 python test/functional/wallet_paymaster_failover.py --configfile=test/config.ini --descriptors --expiry-scenario=unconfirmed
 ```
 
-The configured cases cover a public-pool descendant, block templates,
-restart, reindex, activation reorg, and a separate Dandelion stem path.
-The merchant cases retain the exact two recipient amounts and quote fee
-cap. They confirm each variant independently at H, or examine both
-unconfirmed variants at H, H+239 and H+240. The unconfirmed case
-checks that disconnecting the maturity block withdraws the proof and
-leaves the client inputs locked. Syntax checks and the ordinary-network
-RBF case passed. The configured runs remain pending.
+All three merchant runs passed on the isolated daemon. Original and
+replacement each confirmed at H with 100 and 401 DD cents paid to the
+two recipients, one voucher redemption, and one charge at the fee of
+the winning variant. Both unconfirmed variants were rejected for the next
+block at tip H. That run kept the highest provider fee reserved at H+239,
+recorded no provider charge or client fee, and verified the proof at H+240.
+The Dandelion run passed stem-only admission, eviction at H, and
+readmission following disconnection of H.
+
+The two-node public-pool run passed the same-block comparison at H and
+H+1, eviction of a DGB descendant at H, block template exclusion, restart,
+and reindex. It also checked the default-disabled schedule, rollback below
+activation, invalid heights, and rejection of the option on mainnet,
+public testnet and Signet. The ordinary node accepted the late block, and
+the isolated node rejected it with `bad-dd-expired` during submission
+and reindex.
 
 ## Regtest expiry activation plumbing (2026-12-11)
 
@@ -62,10 +75,9 @@ Release compile checked the changed chain-parameter, initialization,
 consensus, validation and mining units. The isolated expiry unit passed
 with the disabled case, inclusive H and malformed encoding.
 
-The activation commit changes the `Consensus::Params` layout. Its daemon
-requires a clean rebuild before running configured activation and relay
-tests. The binary comparison below covers the preceding fixed-height
-experiment.
+The activation commit changes the `Consensus::Params` layout. Use a clean
+daemon rebuild to test this configuration. The binary comparison below
+covers the preceding fixed-height experiment.
 
 ## Regtest expiry compatibility experiment (2026-12-11)
 

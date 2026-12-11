@@ -858,6 +858,9 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
         mining_address = recipients[0].getnewaddress()
 
+        def provider_budget():
+            return provider.getpaymastersafetystatus()["restricted_sponsored"]
+
         def mine_empty_until(height):
             while node.getblockcount() < height:
                 node.generateblock(mining_address, [], invalid_call=False)
@@ -879,6 +882,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(view["expiry_maturity_verified"], False)
             locked = client.listlockunspent()
             assert all(outpoint in locked for outpoint in reserved_inputs)
+            assert_equal(provider_budget()["reserved_network_fee_satoshis"], replacement_fee)
             mine_empty_until(expiry_height + 240)
             self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"])
 
@@ -896,6 +900,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"])
 
             assert_equal(client.getdigidollarsendsession(lookup)["payment_confirmed"], False)
+            assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], 0)
+            assert_equal(provider_budget()["spent_network_fee_last_day_satoshis"], 0)
             assert_equal(recipients[0].getdigidollarbalance()["total"], 0)
             assert_equal(recipients[1].getdigidollarbalance()["total"], second_balance)
             finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
@@ -916,6 +922,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                          [(expected["vout"], expected["amount_cents"])])
         assert_equal(client.getdigidollarbalance()["total"], 999)
         self.assert_batch_transfer_finance(provider, txid, fee)
+        self.wait_until(lambda: provider_budget()["spent_network_fee_last_day_satoshis"] == fee)
+        assert_equal(provider_budget()["reserved_network_fee_satoshis"], 0)
 
     def publish_batch_fee_replacement(self, provider, client, lookup, predecessor, fee):
         assert_equal(client.getmempoolentry(predecessor)["bip125-replaceable"], True)

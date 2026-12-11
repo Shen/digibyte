@@ -12,6 +12,7 @@ from test_framework.messages import COIN, MSG_DANDELION, CInv, COutPoint, CTrans
 from test_framework.p2p import P2PInterface
 from test_framework.script import CScript, CScriptNum, OP_1, OP_RETURN
 from test_framework.test_framework import DigiByteTestFramework
+from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
@@ -151,6 +152,11 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         assert_equal(node.getblockcount(), 114)
         assert_equal(candidate.getbestblockhash(), empty["hash"])
 
+        expiry_disabled = [arg for arg in self.extra_args[1] if not arg.startswith("-ddtransferexpiryheight=")]
+        self.restart_node(1, extra_args=expiry_disabled)
+        assert_equal(candidate.testmempoolaccept([bumped], 0)[0]["allowed"], True)
+        self.restart_node(1)
+
         node.invalidateblock(late["hash"])
         root.nVersion = 0x02000770
         unmarked = self.build_variant(sender, provider, root, 12_000_000)
@@ -162,20 +168,48 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         self.restart_node(1, extra_args=self.extra_args[1] + ["-reindex"])
         self.wait_until(lambda: candidate.getbestblockhash() == control["hash"])
         assert_equal(candidate.getblockcount(), 114)
+        candidate.invalidateblock(good["hash"])
         candidate.invalidateblock(empty["hash"])
         assert_equal(candidate.getblockcount(), 112)
         assert_equal(candidate.testmempoolaccept([early], 0)[0]["reject-reason"], "bad-dd-expired")
         candidate.invalidateblock(candidate.getbestblockhash())
         assert_equal(candidate.getblockcount(), 111)
-        assert_equal(candidate.testmempoolaccept([early], 0)[0]["allowed"], True)
+        # A disconnected control block can resurrect a conflicting transfer.
+        self.restart_node(1, extra_args=self.extra_args[1] + ["-persistmempool=0"])
+        assert_equal(candidate.getblockcount(), 111)
+        assert_equal(candidate.getrawmempool(), [])
+        before_activation = candidate.testmempoolaccept([early], 0)[0]
+        assert before_activation["allowed"], before_activation
+        self.check_expiry_startup_options(candidate, expiry_disabled)
+
+    def check_expiry_startup_options(self, candidate, base_args):
+        self.stop_node(1)
+        for invalid_height in ("-1", "2147483647", "1.5"):
+            candidate.assert_start_raises_init_error(
+                base_args + [f"-ddtransferexpiryheight={invalid_height}"],
+                expected_msg="Invalid height value .* for -ddtransferexpiryheight",
+                match=ErrorMatch.PARTIAL_REGEX,
+            )
+        no_network = ["-connect=0", "-listen=0", "-dnsseed=0", "-fixedseeds=0", "-discover=0", "-listenonion=0"]
+        for chain in ("main", "test", "signet"):
+            candidate.assert_start_raises_init_error(
+                base_args + ["-regtest=0", f"-chain={chain}", "-ddtransferexpiryheight=113"] + no_network,
+                expected_msg="-ddtransferexpiryheight is only accepted on regtest",
+                match=ErrorMatch.PARTIAL_REGEX,
+            )
+        self.start_node(1)
 
     def exercise_stem_expiry(self, node, candidate, sender, provider, root, mining_address):
         self.generatetoaddress(node, 1, mining_address)
         assert_equal(candidate.getblockcount(), 112)
         self.disconnect_nodes(1, 0)
-        stem_peer = candidate.add_p2p_connection(P2PInterface())
         discovery = CInv(MSG_DANDELION, (1 << 256) - 1)
-        stem_peer.send_and_ping(msg_getdata([discovery]))
+
+        def connect_stem_peer():
+            stem_peer = candidate.add_p2p_connection(P2PInterface())
+            stem_peer.send_and_ping(msg_getdata([discovery]))
+
+        connect_stem_peer()
 
         root.nVersion = 0x02800770
         root.vin[0].nSequence = 0x80000000 | 113
@@ -192,8 +226,12 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
 
         candidate.invalidateblock(empty["hash"])
         assert_equal(candidate.getblockcount(), 112)
+        # A fresh peer has no inventory entry for this exact transaction.
+        candidate.disconnect_p2ps()
+        connect_stem_peer()
         with candidate.assert_debug_log(expected_msgs=["DANDELION SUCCESS", "is in stempool"]):
             assert_equal(candidate.sendrawtransaction(raw, 0), txid)
+        assert_equal(candidate.getrawmempool(), [])
 
     def run_test(self):
         node, peer = self.nodes
