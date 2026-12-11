@@ -223,6 +223,10 @@ public:
      * Sessions open before it cannot prove from local records that they
      * stayed unsigned. Read failures and unknown versions fail. */
     bool GetClientRestoredAt(int64_t& restored_at, std::string& error) const;
+    /** A restored wallet can omit later authorization for a session that was
+     * still open in its backup. Earlier terminal records establish closure. */
+    bool CheckClientRestoreUncertainty(const DigiDollar::Paymaster::PaymentSession& session,
+                                       bool& uncertain, std::string& error) const;
     bool GetClientAuthorizationState(
         const DigiDollar::Paymaster::PaymentSession& session,
         const DigiDollar::Paymaster::ProviderAttempt& attempt, int64_t now,

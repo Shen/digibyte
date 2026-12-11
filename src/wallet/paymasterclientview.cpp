@@ -487,23 +487,21 @@ bool LoadClientSessionView(PaymasterStore& store,
     // local records cannot prove that a session still open at the restore
     // stayed unsigned. A session already closed in the backup could not be
     // signed later. Same-input recovery still defeats any such signature.
-    int64_t restored_at{0};
-    if (!store.GetClientRestoredAt(restored_at, error)) return false;
-    if (!session.provider_side && restored_at > 0 && session.created_at <= restored_at &&
-        !(IsTerminal(session.state) && session.updated_at < restored_at)) {
-        view.authorization_may_exist = true;
-    }
+    bool restore_uncertain{false};
+    if (!store.CheckClientRestoreUncertainty(session, restore_uncertain, error)) return false;
+    if (restore_uncertain) view.authorization_may_exist = true;
     const bool local_cancelable = !summary_only && view.artifact == "user_psbt" &&
         session.pending_phase == PendingPhase::CLIENT_SIGNATURE_LOCAL &&
         store.CanAbandonLocalClientSignature(session.request_id);
     view.allowed_actions.push_back("refresh");
     if (!summary_only && !IsTerminal(session.state) && !view.recovery) {
-        if (view.artifact == "none" && early_session) {
+        if (view.artifact == "none" && early_session && !restore_uncertain) {
             // Resume is deliberately a capability token for the idempotent
             // send RPC, not a new resolvepaymastersession mutation.
             view.allowed_actions.push_back("resume");
         }
-        if (view.attempt && view.artifact == "none" &&
+        if (view.attempt && view.attempt->SigningOrder() == CollaborativeSigningOrder::USER_FIRST &&
+            view.artifact == "none" && !restore_uncertain &&
             (view.attempt->state == AttemptState::CANDIDATE ||
              view.attempt->state == AttemptState::QUOTED ||
              view.attempt->state == AttemptState::QUOTE_EXPIRED) &&
@@ -514,7 +512,7 @@ bool LoadClientSessionView(PaymasterStore& store,
             view.allowed_actions.push_back("fallback");
         }
         if (local_cancelable ||
-            (view.artifact == "none" && early_session &&
+            (view.artifact == "none" && early_session && !restore_uncertain &&
              std::all_of(attempts.begin(), attempts.end(), IsUnsignedAttempt))) {
             view.allowed_actions.push_back("abandon_unsigned");
         }
@@ -542,7 +540,7 @@ bool LoadClientSessionView(PaymasterStore& store,
     }
 
     view.requires_attention =
-        session.state == SessionState::CONFLICTED ||
+        restore_uncertain || session.state == SessionState::CONFLICTED ||
         (session.state == SessionState::FAILED &&
          view.authorization_may_exist) ||
         (view.artifact == "final_transaction" &&

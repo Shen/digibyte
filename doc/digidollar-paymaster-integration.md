@@ -46,6 +46,13 @@ When the call returns `processed=true`, its `psbt` contains the retained
 provider witnesses only. Receipt of those witnesses leaves the transaction
 unpublished. The default `user_first` workflow remains available on Regtest.
 
+Use `abandon_unsigned` with `resolvepaymastersession` to close the order
+locally while the client signature is absent, including after receipt of the
+provider witnesses. This releases the client's inputs and service-fee hold
+offline. The provider keeps its own reservation when its signature may
+have left its wallet. A restored session with uncertain signature history
+does not offer unsigned closure.
+
 ## Preparation, explicit authorization, execution and resumption
 
 `paymaster` and `auto` never fall through to an ordinary direct payment. For a

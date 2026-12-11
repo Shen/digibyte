@@ -355,6 +355,15 @@ bool PaymasterStore::GetClientRestoredAt(int64_t& restored_at, std::string& erro
     return ReadPaymasterClientRestoredAt(m_wallet.GetDatabase(), restored_at, error);
 }
 
+bool PaymasterStore::CheckClientRestoreUncertainty(const PaymentSession& session, bool& uncertain, std::string& error) const
+{
+    int64_t restored_at{0};
+    if (!GetClientRestoredAt(restored_at, error)) return false;
+    uncertain = restored_at > 0 && session.created_at <= restored_at &&
+        !(IsTerminal(session.state) && session.updated_at < restored_at);
+    return true;
+}
+
 bool PaymasterStore::GetClientAuthorizationState(
     const PaymentSession& session, const ProviderAttempt& attempt, int64_t now,
     ClientAuthorizationState& state, std::string& error) const
@@ -1477,6 +1486,16 @@ bool PaymasterStore::AbandonClientAttemptForFallback(const std::string& request_
         error = "PAYMASTER_ATTEMPT_NOT_FOUND";
         return false;
     }
+    if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        error = "PAYMASTER_PROVIDER_FIRST_REQUIRES_NEW_ORDER";
+        return false;
+    }
+    bool restore_uncertain{false};
+    if (!CheckClientRestoreUncertainty(session, restore_uncertain, error)) return false;
+    if (restore_uncertain) {
+        error = "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN";
+        return false;
+    }
     if (attempt.state == AttemptState::REJECTED &&
         session.state == SessionState::INPUTS_RESERVED) {
         return RequireNoClientAuthorizationEvidence(batch, session, error);
@@ -1604,12 +1623,11 @@ bool ReadBoundClientSignature(WalletBatch& batch, const std::string& request_id,
 }
 
 bool ProveLocalClientSignature(WalletBatch& batch, const PaymentSession& session,
-                               int64_t restored_at, uint256& attempt_id, std::string& error)
+                               uint256& attempt_id, std::string& error)
 {
     ProviderAttempt attempt;
     if (session.provider_side || session.state != SessionState::PENDING_PROVIDER ||
         session.pending_phase != PendingPhase::CLIENT_SIGNATURE_LOCAL ||
-        (restored_at > 0 && session.created_at <= restored_at) ||
         session.attempt_ids.empty() || session.user_inputs.empty() ||
         !batch.ReadPaymasterAttempt(session.attempt_ids.back(), attempt) ||
         attempt.session_id != session.session_id || attempt.state != AttemptState::USER_SIGNED ||
@@ -1672,11 +1690,11 @@ bool PaymasterStore::CanAbandonLocalClientSignature(const std::string& request_i
     WalletBatch batch{m_wallet.GetDatabase()};
     PaymentSession session;
     uint256 local_signature_attempt;
-    int64_t restored_at{0};
+    bool restore_uncertain{false};
     std::string error;
     return batch.ReadPaymasterSession(request_id, session) &&
-           GetClientRestoredAt(restored_at, error) &&
-           ProveLocalClientSignature(batch, session, restored_at, local_signature_attempt, error);
+           CheckClientRestoreUncertainty(session, restore_uncertain, error) && !restore_uncertain &&
+           ProveLocalClientSignature(batch, session, local_signature_attempt, error);
 }
 
 bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
@@ -1695,6 +1713,12 @@ bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
     if (!batch.ReadPaymasterSession(request_id, session) ||
         session.provider_side) {
         error = "PAYMASTER_SESSION_NOT_FOUND";
+        return false;
+    }
+    bool restore_uncertain{false};
+    if (!CheckClientRestoreUncertainty(session, restore_uncertain, error)) return false;
+    if (restore_uncertain) {
+        error = "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN";
         return false;
     }
     if (session.state == SessionState::FAILED) {
@@ -1722,9 +1746,7 @@ bool PaymasterStore::AbandonUnsignedClientSession(const std::string& request_id,
     uint256 local_signature_attempt;
     const bool closing_local_signature = session.pending_phase == PendingPhase::CLIENT_SIGNATURE_LOCAL;
     if (closing_local_signature) {
-        int64_t restored_at{0};
-        if (!GetClientRestoredAt(restored_at, error) ||
-            !ProveLocalClientSignature(batch, session, restored_at, local_signature_attempt, error)) return false;
+        if (!ProveLocalClientSignature(batch, session, local_signature_attempt, error)) return false;
     } else {
         if (!CanCloseUnsigned(ClosureSide::CLIENT, session.state) || session.pending_phase != PendingPhase::NONE ||
             !session.final_txid.IsNull() || !session.recovery_txid.IsNull()) {

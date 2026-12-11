@@ -4373,6 +4373,7 @@ BOOST_AUTO_TEST_CASE(provider_first_client_persists_approval_and_response_withou
     BOOST_CHECK(database.m_records == before);
     BOOST_REQUIRE_MESSAGE(store.AcceptClientAuthorization(request_id, attempt.attempt_id, approval.client_manifest_id, now,
                                                            &approval, error), error);
+    const auto pending_records{database.m_records};
     BOOST_REQUIRE_MESSAGE(AddTaprootSigningKey(m_wallet, environment.identity_key, error), error);
     auto psbt{trusted.psbt};
     BOOST_REQUIRE_MESSAGE(SignCollaborativePSBTForParty(m_wallet, psbt, trusted, SigningParty::PROVIDER,
@@ -4404,6 +4405,34 @@ BOOST_AUTO_TEST_CASE(provider_first_client_persists_approval_and_response_withou
     BOOST_CHECK(SerializePaymasterSecurityObject(saved_response) == SerializePaymasterSecurityObject(response));
     BOOST_CHECK(saved_attempt.user_signed_psbt.empty());
     BOOST_CHECK(saved_attempt.final_transaction.empty());
+
+    wallet::CWallet pending{m_node.chain.get(), "provider-first-pending", std::make_unique<MockableDatabase>(pending_records)};
+    PaymasterStore pending_store{pending};
+    BOOST_REQUIRE_MESSAGE(pending_store.AbandonUnsignedClientSession(request_id, now + 2, error), error);
+    BOOST_CHECK(!pending_store.StoreClientProviderFirstResponse(attempt.attempt_id, response, now + 2, error));
+    BOOST_CHECK(!IsPaymasterInputReserved(pending, input));
+
+    wallet::CWallet restored{m_node.chain.get(), "provider-first-client-restored", std::make_unique<MockableDatabase>(pending_records)};
+    bool marked{false};
+    BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(restored.GetDatabase(), now + 2, marked, error), error);
+    BOOST_CHECK(marked);
+    const auto restored_records{GetMockableDatabase(restored).m_records};
+    PaymasterStore restored_store{restored};
+    BOOST_CHECK(!restored_store.AbandonUnsignedClientSession(request_id, now + 3, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN");
+    BOOST_CHECK(GetMockableDatabase(restored).m_records == restored_records);
+
+    PaymasterStore reopened_store{reopened};
+    auto& reopened_db{GetMockableDatabase(reopened)};
+    const auto signed_records{reopened_db.m_records};
+    reopened_db.m_fail_commit = true;
+    BOOST_CHECK(!reopened_store.AbandonUnsignedClientSession(request_id, now + 2, error));
+    reopened_db.m_fail_commit = false;
+    BOOST_CHECK(reopened_db.m_records == signed_records);
+    BOOST_REQUIRE_MESSAGE(reopened_store.AbandonUnsignedClientSession(request_id, now + 2, error), error);
+    BOOST_REQUIRE_MESSAGE(reopened_store.AbandonUnsignedClientSession(request_id, now + 3, error), error);
+    BOOST_CHECK(!reopened_store.StoreClientProviderFirstResponse(attempt.attempt_id, response, now + 3, error));
+    BOOST_CHECK(!IsPaymasterInputReserved(reopened, input));
 }
 
 BOOST_FIXTURE_TEST_CASE(provider_first_mature_conflict_releases_only_exact_reservation, TestChain100Setup)

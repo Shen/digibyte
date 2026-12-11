@@ -95,9 +95,44 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             assert_equal(PSBT_IN_TAP_KEY_SIG in psbt_in.map, False)
             provider_witnesses += provider_input
         assert_equal(provider_witnesses, 1 if self.options.sponsored else 2)
-        assert_equal(merchant.getdigidollarbalance()["total"], 500)
-        assert_equal(self.nodes[0].getrawmempool(), [])
-        assert_equal(self.nodes[1].getrawmempool(), [])
+        return selected
+
+    @staticmethod
+    def balances(provider, client, merchant):
+        return (
+            provider.getbalance(),
+            provider.getdigidollarbalance()["total"],
+            client.getbalance(),
+            client.getdigidollarbalance()["total"],
+            merchant.getdigidollarbalance()["total"],
+        )
+
+    def abandon_provider_first_offline(self, provider, client, merchant, request, selected, offer, balances):
+        provider_node, client_node = self.nodes
+        lookup = {"request_id": request}
+        funding = "public_sponsored" if self.options.sponsored else "user_paid"
+        provider_hold = provider.getpaymastersafetystatus()[funding]["reserved_network_fee_satoshis"]
+        assert provider_hold > 0
+        assert_equal(client.getpaymasterclientsafetystatus()["reserved_service_fee_cents"], offer["service_fee_cents"])
+        client_node.setnetworkactive(False)
+        self.wait_until(lambda: not client_node.getpeerinfo())
+        status = client.resolvepaymastersession(lookup, "refresh")
+        assert "abandon_unsigned" in status["allowed_actions"], status
+        assert "fallback" not in status["allowed_actions"], status
+        abandoned = client.resolvepaymastersession(lookup, "abandon_unsigned")
+        assert_equal(abandoned["unsigned_closed"], True)
+        assert_equal(abandoned["allowed_actions"], ["refresh"])
+        assert_equal(client.resolvepaymastersession(lookup, "refresh")["unsigned_closed"], True)
+        budget = client.getpaymasterclientsafetystatus()
+        assert_equal(budget["active_reservations"], 0)
+        assert_equal(budget["reserved_service_fee_cents"], 0)
+        assert_equal(budget["spent_service_fee_last_day_cents"], 0)
+        assert_equal([{"txid": entry["txid"], "vout": entry["vout"]} for entry in client.listdigidollarunspent()], selected)
+        assert_equal(provider.getpaymastersafetystatus()[funding]["reserved_network_fee_satoshis"], provider_hold)
+        assert_equal(self.balances(provider, client, merchant), balances)
+        assert_equal(balances[-1], 500)
+        assert_equal(provider_node.getrawmempool(), [])
+        assert_equal(client_node.getrawmempool(), [])
 
     def run_test(self):
         model = "sponsored" if self.options.sponsored else "user_paid"
@@ -132,7 +167,9 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
 
         request = "550e8400-e29b-41d4-a716-446655440070"
         if self.options.provider_first:
-            self.exchange_provider_first(provider, client, merchant, offer, request, pool)
+            balances = self.balances(provider, client, merchant)
+            selected = self.exchange_provider_first(provider, client, merchant, offer, request, pool)
+            self.abandon_provider_first_offline(provider, client, merchant, request, selected, offer, balances)
             return
         recipient = merchant.getdigidollaraddress()
         options, _, send = harness.wait_for_quote(request, recipient, 500)

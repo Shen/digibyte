@@ -3,6 +3,17 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Offline provider-first cancellation (2026-12-11)
+
+A focused Windows x64 Release rebuild passed 11 native cases with 365
+assertions. These covered cancellation before and after the provider reply,
+a failed cancellation commit, a late reply, and refusal to cancel an open
+session from an older backup. The relinked daemon passed the paid and publicly
+sponsored descriptor Regtests after disconnecting the client. The client
+released its input and service-fee hold, balances were restored, neither
+mempool contained the transaction, and the provider's fee hold persisted.
+The existing descriptor failover Regtest also passed.
+
 ## Negotiated provider-first signing on Regtest (2026-12-11)
 
 A focused Windows x64 Release rebuild passed nine native cases with 374
