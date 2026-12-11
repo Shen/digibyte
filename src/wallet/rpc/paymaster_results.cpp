@@ -595,6 +595,21 @@ UniValue ToJSON(const ClientPaymentOrder& order)
     result.pushKV("canonical_request_hash", order.canonical_request_hash.GetHex());
     CTxDestination recipient;
     if (ExtractDestination(order.recipient_script, recipient)) result.pushKV("to_address", EncodeDigiDollarAddress(recipient));
+    if (!order.batch_recipients.empty()) {
+        UniValue recipients{UniValue::VARR};
+        for (size_t index{0}; index < order.batch_recipients.size(); ++index) {
+            const auto& entry = order.batch_recipients[index];
+            CTxDestination destination;
+            UniValue output{UniValue::VOBJ};
+            if (ExtractDestination(entry.script_pub_key, destination)) {
+                output.pushKV("address", EncodeDigiDollarAddress(destination));
+            }
+            output.pushKV("amount_cents", entry.amount.value);
+            output.pushKV("vout", index);
+            recipients.push_back(std::move(output));
+        }
+        result.pushKV("recipients", std::move(recipients));
+    }
     result.pushKV("requested_amount_cents", order.requested_amount.value);
     result.pushKV("maximum_paymaster_fee_cents", order.maximum_service_fee.value);
     result.pushKV("maximum_provider_attempts", order.maximum_attempts);

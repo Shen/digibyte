@@ -59,6 +59,7 @@ struct ClientOrderRequest {
     DigiDollar::Paymaster::PrivacyProfile privacy{DigiDollar::Paymaster::PrivacyProfile::STANDARD};
     DigiDollar::Paymaster::SelectionMode selection{DigiDollar::Paymaster::SelectionMode::LOWEST_TOTAL_COST};
     CScript recipient_script;
+    std::vector<DigiDollar::Paymaster::PaymentBatchRecipient> batch_recipients;
     CAmount requested_amount{0};
     //! Exact recipient payment fixed by the caller; otherwise derived from the
     //! requested amount and, when subtracted, the quoted service fee.

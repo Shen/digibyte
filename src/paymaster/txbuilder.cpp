@@ -392,4 +392,14 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     return BuildUnsignedCollaborativeTransfer(params, chain_params, chainman.ActiveChainstate().CoinsTip());
 }
 
+CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
+    const CollaborativeTransferParams& params,
+    const CChainParams& chain_params,
+    const ChainstateManager& chainman,
+    Span<const PaymentBatchRecipient> recipients)
+{
+    LOCK(cs_main);
+    return BuildUnsignedCollaborativeTransfer(params, chain_params, chainman.ActiveChainstate().CoinsTip(), recipients);
+}
+
 } // namespace DigiDollar::Paymaster

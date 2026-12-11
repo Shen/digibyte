@@ -926,6 +926,21 @@ bool ValidateProviderBudgetState(
         error = "PAYMASTER_BUDGET_RESERVATION_CONFLICT";
         return false;
     }
+    const bool batch_attempt = IsSponsoredBatchQuoteRequest(attempt.quote_request);
+    if (batch_attempt != (first->version == ProviderBudgetReservation::SPONSORED_BATCH_VERSION)) {
+        error = "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH";
+        return false;
+    }
+    if (batch_attempt) {
+        PaymasterQuoteRequest request;
+        PaymasterQuoteResponse response;
+        CollaborativePSBTTemplate trusted_template;
+        if (!DecodePaymasterAuthorizationArtifacts(attempt, request, response, trusted_template, error) ||
+            !first->MatchesRecipientBuckets(GetRecipientBudgetBuckets(ledger, request.intent))) {
+            if (error.empty()) error = "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH";
+            return false;
+        }
+    }
     return ValidateProviderBudgetReservationBinding(
         attempt.provider_manifest, attempt, *first, policy, expected_state,
         allow_historical_policy, error);

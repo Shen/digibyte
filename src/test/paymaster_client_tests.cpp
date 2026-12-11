@@ -12,6 +12,7 @@
 #include <paymaster/provider.h>
 #include <paymaster/reservation.h>
 #include <script/standard.h>
+#include <streams.h>
 #include <test/util/setup_common.h>
 
 #include <algorithm>
@@ -45,6 +46,44 @@ CScript TaprootScript(const CKey& key)
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_client_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(sponsored_batch_replay_requires_the_original_recipient_order)
+{
+    CKey first, second;
+    first.MakeNewKey(true);
+    second.MakeNewKey(true);
+    ClientPaymentOrder order;
+    order.version = ClientPaymentOrder::SPONSORED_BATCH_VERSION;
+    order.genesis_hash = uint256S("01");
+    order.request_id = "550e8400-e29b-41d4-a716-446655440095";
+    order.session_id = uint256S("02");
+    order.user_inputs = {COutPoint{uint256S("03"), 0}};
+    order.batch_recipients = {{TaprootScript(first), DDCents{500}}, {TaprootScript(second), DDCents{300}}};
+    order.requested_amount = DDCents{800};
+    order.maximum_attempts = 1;
+    const auto base = CanonicalClientRequestHash(order.request_id, order.recipient_script,
+        order.requested_amount, order.maximum_service_fee, order.user_inputs, order.fee_mode,
+        order.privacy, order.selection, order.maximum_attempts, false, false, std::nullopt, std::nullopt, std::nullopt);
+    order.canonical_request_hash = SponsoredBatchClientRequestHash(base, order.batch_recipients);
+    PaymentSession session;
+    session.request_id = order.request_id;
+    session.session_id = order.session_id;
+    session.canonical_request_hash = order.canonical_request_hash;
+    session.requested_amount = order.requested_amount;
+    session.fee_mode_requested = order.fee_mode;
+    session.user_inputs = order.user_inputs;
+
+    DataStream stream;
+    stream << order;
+    ClientPaymentOrder restored;
+    stream >> restored;
+    BOOST_CHECK(stream.empty());
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ValidateClientPaymentOrder(restored, session, nullptr, order.genesis_hash, error), error);
+    std::swap(restored.batch_recipients[0], restored.batch_recipients[1]);
+    BOOST_CHECK(!ValidateClientPaymentOrder(restored, session, nullptr, order.genesis_hash, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_ORDER_BINDING_MISMATCH");
+}
 
 BOOST_AUTO_TEST_CASE(merchant_voucher_offer_requires_a_signed_matching_announcement)
 {

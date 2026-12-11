@@ -4614,7 +4614,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
         const uint16_t version{std::visit([](const auto& payload) { return payload.version; }, *direct_payload)};
         if (DigiDollar::Paymaster::SigningOrderForDirectVersion(version) != signing_order ||
-            (version == DigiDollar::Paymaster::MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+            (DigiDollar::Paymaster::IsRegtestOnlyDirectProtocolVersion(version) &&
              m_chainparams.GetChainType() != ChainType::REGTEST)) {
             pfrom.fDisconnect = true;
             return;
@@ -7643,7 +7643,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         for (auto& message : outbound) {
             std::visit([&](const auto& payload) {
                 if (DigiDollar::Paymaster::SigningOrderForDirectVersion(payload.version) != signing_order ||
-                    (payload.version == DigiDollar::Paymaster::MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+                    (DigiDollar::Paymaster::IsRegtestOnlyDirectProtocolVersion(payload.version) &&
                      m_chainparams.GetChainType() != ChainType::REGTEST)) {
                     pto->fDisconnect = true;
                     return;

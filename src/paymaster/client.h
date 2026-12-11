@@ -38,6 +38,8 @@ uint256 CanonicalClientRequestHash(
 uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash);
 uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash, const uint256& previous_session_id);
 uint256 MerchantVoucherClientRequestHash(const uint256& public_request_hash, const uint256& voucher_commitment);
+uint256 SponsoredBatchClientRequestHash(const uint256& public_request_hash,
+                                        const std::vector<PaymentBatchRecipient>& recipients);
 
 /** Replay metadata describes existing authority; it grants no acceptance,
  * signature, refreshed deadline or provider selection. */
@@ -98,6 +100,7 @@ struct PaymentIntentParameters {
     int64_t expires_at{0};
     uint256 sponsorship_authorization_hash;
     bool merchant_voucher{false};
+    std::vector<PaymentBatchRecipient> batch_recipients;
 };
 
 /** Return whether an endpoint is usable for the selected privacy profile.

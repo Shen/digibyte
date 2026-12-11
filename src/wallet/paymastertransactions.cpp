@@ -133,7 +133,7 @@ static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, co
         result.attempt_id = attempt.attempt_id;
         result.attempt_state = attempt.state;
         result.privacy_profile = attempt.privacy_profile;
-        result.to_address = std::move(recipient_address);
+        if (!recipient_address.empty()) result.to_address = std::move(recipient_address);
         result.expires_at = intent.expires_at;
         if (!attempt.template_commitment.IsNull()) result.template_commitment = attempt.template_commitment;
         if (!attempt.capacity_snapshot.snapshot_id.IsNull()) {

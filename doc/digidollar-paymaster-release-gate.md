@@ -3,6 +3,22 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Public sponsored batch (2026-12-11)
+
+A focused Windows x64 Release rebuild passed 167 client, transaction-builder,
+wire, sponsorship and provider tests. Coverage includes legacy single-recipient
+encodings, the maximum batch amount and metadata limit, ordered input-proof
+and output bindings, exact replay after serialization, and one miner-fee
+reservation that counts every recipient toward the concurrent quote limit.
+
+The relinked daemon passed `wallet_paymaster_failover.py --descriptors
+--sponsored-batch`. A wallet with no DGB published after the provider went
+offline. One transaction paid 100 and 401 DD cents at output indexes zero and
+one, with zero service fee. Reordering the accepted request failed. The
+receipt became unconfirmed on block invalidation and returned with the same
+TXID and outputs when the block was reconsidered. The provider recorded one
+miner-fee event matching the confirmed transaction.
+
 ## Merchant invoice voucher vectors (2026-12-11)
 
 A focused Windows x64 Release rebuild passed three native wire cases with

@@ -139,7 +139,7 @@ bool ValidateRoleLayout(const PaymentIntent& intent,
         error = "PAYMASTER_AUTH_UNKNOWN_INPUT_ROLE";
         return false;
     }
-    return true;
+    return !intent.IsSponsoredBatch() || ValidateSponsoredBatchQuoteOutputs(intent, quote, error);
 }
 
 bool ToInputRole(ReservationRole role, InputRole& result)
@@ -559,6 +559,7 @@ bool ValidateClientAuthorizationManifest(
         manifest.recipient_amount.value > MAX_DD_OUTPUT_CENTS ||
         manifest.service_fee.value < 0 ||
         manifest.service_fee.value > MAX_DD_OUTPUT_CENTS ||
+        (intent.IsSponsoredBatch() && (manifest.subtract_paymaster_fee_from_amount || manifest.send_all_spendable_dd)) ||
         (manifest.send_all_spendable_dd &&
          !manifest.subtract_paymaster_fee_from_amount)) {
         error = "PAYMASTER_CLIENT_AUTH_AMOUNT_INVALID";

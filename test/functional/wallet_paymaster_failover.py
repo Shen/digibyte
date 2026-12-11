@@ -55,6 +55,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--merchant-invoice-form", action="store_true",
                             help="Use the same automatic invoice preparation and approval RPC as the Qt send form")
         parser.add_argument("--sponsored", action="store_true")
+        parser.add_argument("--sponsored-batch", action="store_true")
         parser.add_argument("--lose-provider-response", action="store_true")
 
     def skip_test_if_missing_module(self):
@@ -592,6 +593,107 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
         assert_equal(events[0]["dd_income_cents"], expected_fee)
 
+    def sponsored_batch_payment(self, provider, client, first_wallet, second_wallet, provider_id):
+        provider_node, standby_node, observer, client_node = self.nodes
+        recipients = [
+            {"address": first_wallet.getdigidollaraddress(), "amount_cents": 100},
+            {"address": second_wallet.getdigidollaraddress(), "amount_cents": 401},
+        ]
+        second_balance = second_wallet.getdigidollarbalance()["total"]
+        offers = []
+
+        def find_offer():
+            offers.extend(offer for offer in client.getpaymasteroffers(501, {"signing_order": "provider_first"})
+                          if offer["provider_id"] == provider_id and offer["funding_model"] == "sponsored")
+            return bool(offers)
+
+        self.wait_until(find_offer)
+        options = {
+            "request_id": "550e8400-e29b-41d4-a716-446655442501",
+            "recipients": recipients,
+            "signing_order": "provider_first",
+            "offer_id": offers[0]["offer_id"],
+            "maximum_paymaster_fee_cents": 0,
+            "selected_inputs": [{"txid": entry["txid"], "vout": entry["vout"]}
+                                for entry in client.listdigidollarunspent()],
+        }
+        assert_raises_rpc_error(-8, "PAYMASTER_BATCH_DUPLICATE_RECIPIENT", client.requestpaymasterquote,
+                                provider_id, dict(options, recipients=[recipients[0], recipients[0]]))
+        assert_raises_rpc_error(-8, "PAYMASTER_BATCH_OPTIONS", client.requestpaymasterquote,
+                                provider_id, dict(options, amount_cents=501))
+        assert_raises_rpc_error(-8, "PAYMASTER_BATCH_OPTIONS", client.requestpaymasterquote,
+                                provider_id, dict(options, fee_mode="auto"))
+        terms = {}
+
+        def have_quote():
+            terms.update(client.requestpaymasterquote(provider_id, options))
+            if terms.get("authorization_commitment"):
+                return True
+            progress = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
+            assert_equal(progress.get("rejected", False), False)
+            return False
+
+        self.wait_until(have_quote)
+        assert_equal(terms["payment_cents"], 501)
+        assert_equal(terms["service_fee_cents"], 0)
+        assert_equal(terms["user_total_cents"], 501)
+        expected_outputs = [dict(entry, vout=index) for index, entry in enumerate(recipients)]
+        assert_equal(terms["resume_order"]["recipients"], expected_outputs)
+        assert_equal(client.requestpaymasterquote(provider_id, options)["authorization_commitment"],
+                     terms["authorization_commitment"])
+        assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", client.requestpaymasterquote,
+                                provider_id, dict(options, recipients=recipients[::-1]))
+
+        def have_provider_signature():
+            result = client.walletprocesspaymasterpsbt(terms["psbt"], terms["authorization_commitment"])
+            if result.get("processed"):
+                return True
+            progress = wait_for_paymaster_idle(self, provider.processpaymastersubmits)
+            assert_equal(progress.get("rejected", False), False)
+            return False
+
+        self.wait_until(have_provider_signature)
+        provider_node.setnetworkactive(False)
+        self.wait_until(lambda: not provider_node.getpeerinfo())
+        lookup = {"session_id": terms["session_id"]}
+        published = client.resolvepaymastersession(lookup, "publish",
+            {"authorization_commitment": terms["authorization_commitment"]})
+        active = [standby_node, observer, client_node]
+        self.sync_mempools(active)
+        miner_fee = int(client_node.getmempoolentry(published["txid"])["fees"]["base"] * 100_000_000)
+        confirmation_block = self.generatetoaddress(client_node, 1, first_wallet.getnewaddress(), sync_fun=self.no_op)[0]
+        self.sync_blocks(active)
+        self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
+        confirmed = client.getdigidollarsendsession(lookup)
+        assert_equal(confirmed["txid"], published["txid"])
+        assert_equal(confirmed["resume_order"]["recipients"], expected_outputs)
+        for wallet, expected in zip((first_wallet, second_wallet), expected_outputs):
+            outputs = [entry for entry in wallet.listdigidollarunspent() if entry["txid"] == confirmed["txid"]]
+            assert_equal(len(outputs), 1)
+            assert_equal(outputs[0]["vout"], expected["vout"])
+            assert_equal(outputs[0]["amount"], expected["amount_cents"])
+        assert_equal(first_wallet.getdigidollarbalance()["total"], 100)
+        assert_equal(second_wallet.getdigidollarbalance()["total"], second_balance + 401)
+        assert_equal(client.getdigidollarbalance()["total"], 999)
+        assert_equal(client.getbalance(), 0)
+        for node in active:
+            node.invalidateblock(confirmation_block)
+        self.wait_until(lambda: not client.getdigidollarsendsession(lookup)["payment_confirmed"])
+        for node in active:
+            node.reconsiderblock(confirmation_block)
+        self.sync_blocks(active)
+        self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
+        assert_equal(client.getdigidollarsendsession(lookup)["resume_order"]["recipients"], expected_outputs)
+        provider_node.setnetworkactive(True)
+        self.reconnect_block_relay(0, 1)
+        self.sync_blocks()
+        self.wait_until(lambda: provider.getpaymasterfinancestatus({"period": "all"})["public_sponsored_transfers"] == 1)
+        finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
+        events = [entry for entry in finance["events"] if entry["transaction_id"] == published["txid"]]
+        assert_equal(len(events), 1)
+        assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
+        assert_equal(events[0]["dd_income_cents"], 0)
+
     def run_test(self):
         cheap_node, standby_node, _, client_node = self.nodes
 
@@ -651,14 +753,19 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         merchant_scope = "merchant_discount" if self.options.merchant_discount_payment else "merchant_voucher" if merchant_offer else None
         cheap_identity = self.configure_provider(
             cheap, cheap_cli, "Capacity-limited cheap provider", 200 if self.options.merchant_discount_payment else 50,
-            sponsored=self.options.sponsored, merchant_scope=merchant_scope)
-        standby_identity = self.configure_provider(
-            standby, standby_cli, "Standby provider", 200, operational_slots=2, sponsored=self.options.sponsored)
+            sponsored=self.options.sponsored or self.options.sponsored_batch, merchant_scope=merchant_scope)
+        if not self.options.sponsored_batch:
+            standby_identity = self.configure_provider(
+                standby, standby_cli, "Standby provider", 200, operational_slots=2, sponsored=self.options.sponsored)
         self.sync_mempools()
         self.generatetoaddress(cheap_node, 1, cheap.getnewaddress())
         self.sync_blocks()
 
         assert_equal(cheap.startpaymaster()["ready"], True)
+        if self.options.sponsored_batch:
+            self.sponsored_batch_payment(cheap, fallback_client, recipient, blocking, cheap_identity["provider_id"])
+            return
+
         assert_equal(standby.startpaymaster()["ready"], True)
         provider_ids = {
             cheap_identity["provider_id"],

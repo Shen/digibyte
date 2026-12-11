@@ -74,6 +74,14 @@ uint256 MerchantVoucherClientRequestHash(const uint256& public_request_hash, con
     return hasher.GetSHA256();
 }
 
+uint256 SponsoredBatchClientRequestHash(const uint256& public_request_hash,
+                                        const std::vector<PaymentBatchRecipient>& recipients)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Sponsored Batch Order v1");
+    hasher << public_request_hash << recipients;
+    return hasher.GetSHA256();
+}
+
 bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const PaymentSession& session, const PaymentIntent* intent,
     const uint256& expected_genesis, std::string& error)
@@ -83,12 +91,22 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const bool provider_first{signing_order == CollaborativeSigningOrder::PROVIDER_FIRST};
     const bool replacement{order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION};
     const bool merchant{order.version == ClientPaymentOrder::MERCHANT_VOUCHER_VERSION};
+    const bool batch{order.version == ClientPaymentOrder::SPONSORED_BATCH_VERSION};
+    const bool fixed_order{merchant || batch};
+    if (batch) {
+        const auto total = ValidatePaymentBatch(order.batch_recipients, /*minimum_dd=*/100, error);
+        if (!total) return false;
+        if (!order.recipient_script.empty() || *total != order.requested_amount) {
+            error = "PAYMASTER_CLIENT_ORDER_INVALID";
+            return false;
+        }
+    }
     if ((!provider_first && order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) ||
         session.provider_side ||
         replacement != !order.previous_session_id.IsNull() || order.previous_session_id == session.session_id ||
         (replacement && (order.preferred_provider.IsNull() || order.maximum_attempts != 1 || order.subtract_fee || order.send_all)) ||
         merchant != !order.merchant_voucher_commitment.IsNull() ||
-        (merchant && (order.maximum_attempts != 1 || order.subtract_fee || order.send_all || order.fee_mode != FeeMode::PAYMASTER)) ||
+        (fixed_order && (order.maximum_attempts != 1 || order.subtract_fee || order.send_all || order.fee_mode != FeeMode::PAYMASTER)) ||
         order.preferred_provider.IsNull() != order.preferred_offer.IsNull() ||
         order.genesis_hash != expected_genesis ||
         order.request_id != session.request_id || !IsCanonicalRequestId(order.request_id) ||
@@ -105,7 +123,7 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
         order.requested_amount != session.requested_amount ||
         order.subtract_fee != session.subtract_paymaster_fee_from_amount ||
         order.send_all != session.send_all_spendable_dd || (order.send_all && !order.subtract_fee) ||
-        !IsP2TR(order.recipient_script) || order.user_inputs.empty() ||
+        (!batch && (!order.batch_recipients.empty() || !IsP2TR(order.recipient_script))) || order.user_inputs.empty() ||
         order.user_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
         std::any_of(order.user_inputs.begin(), order.user_inputs.end(), [](const COutPoint& input) { return input.IsNull(); }) ||
         std::set<COutPoint>(order.user_inputs.begin(), order.user_inputs.end()).size() != order.user_inputs.size() ||
@@ -119,11 +137,14 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
             order.requested_amount, order.maximum_service_fee, order.user_inputs,
             order.fee_mode, order.privacy, order.selection, order.maximum_attempts,
             order.subtract_fee, order.send_all, std::nullopt, std::nullopt, std::nullopt)};
-    const auto request_hash{merchant ? MerchantVoucherClientRequestHash(public_request_hash, order.merchant_voucher_commitment)
+    const auto request_hash{batch ? SponsoredBatchClientRequestHash(public_request_hash, order.batch_recipients)
+        : merchant ? MerchantVoucherClientRequestHash(public_request_hash, order.merchant_voucher_commitment)
         : provider_first ? ProviderFirstClientRequestHash(public_request_hash, order.previous_session_id) : public_request_hash};
     if (request_hash != session.canonical_request_hash ||
         (intent && (!PaymentIntentMatchesSigningOrder(*intent, signing_order) || intent->genesis_hash != expected_genesis ||
             merchant != (intent->version == PaymentIntent::MERCHANT_VOUCHER_VERSION) ||
+            batch != intent->IsSponsoredBatch() ||
+            (batch && (intent->batch_recipients != order.batch_recipients || intent->recipient_amount != order.requested_amount)) ||
             (merchant && (intent->sponsorship_authorization_hash != order.merchant_voucher_commitment ||
                           intent->recipient_amount != order.requested_amount)) ||
             intent->session_id != session.session_id ||
@@ -204,6 +225,7 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     std::string& error)
 {
     const OfferTerms& terms = offer.terms;
+    const bool batch = !parameters.batch_recipients.empty();
     const auto expected_fee = ComputePaymasterFee(
         offer.payment, terms.fee_rate_bps,
         terms.maximum_user_paid_service_fee);
@@ -218,7 +240,8 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
          parameters.selection_mode != SelectionMode::PRIVACY_WEIGHTED) ||
         parameters.user_dd_inputs.empty() ||
         parameters.user_dd_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
-        !IsP2TR(parameters.recipient_script) ||
+        (!batch && !IsP2TR(parameters.recipient_script)) ||
+        (batch && (parameters.merchant_voucher || order != CollaborativeSigningOrder::PROVIDER_FIRST)) ||
         (!parameters.user_dd_change_script.empty() && !IsP2TR(parameters.user_dd_change_script)) ||
         offer.payment.value < 100 || offer.payment.value > MAX_DD_OUTPUT_CENTS ||
         offer.payment.value < terms.min_payment.value || offer.payment.value > terms.max_payment.value ||
@@ -244,8 +267,9 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
 
     PaymentIntent intent;
     if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
-        intent.version = parameters.merchant_voucher
-            ? PaymentIntent::MERCHANT_VOUCHER_VERSION : PaymentIntent::PROVIDER_FIRST_VERSION;
+        intent.version = batch ? PaymentIntent::SPONSORED_BATCH_VERSION
+            : parameters.merchant_voucher ? PaymentIntent::MERCHANT_VOUCHER_VERSION
+                                          : PaymentIntent::PROVIDER_FIRST_VERSION;
     }
     intent.genesis_hash = parameters.genesis_hash;
     intent.provider_id = offer.provider_id;
@@ -259,6 +283,7 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     intent.user_dd_inputs = parameters.user_dd_inputs;
     intent.recipient_script = parameters.recipient_script;
     intent.recipient_amount = offer.payment;
+    intent.batch_recipients = parameters.batch_recipients;
     intent.user_dd_change_script = parameters.user_dd_change_script;
     intent.offer_id = terms.offer_id;
     intent.funding_model = terms.funding_model;
@@ -270,6 +295,7 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     intent.policy_hash = terms.policy_hash;
     intent.sponsorship_authorization_hash = parameters.sponsorship_authorization_hash;
     intent.expires_at = parameters.expires_at;
+    if (batch && !ValidateIntentRecipients(intent, error)) return std::nullopt;
     error.clear();
     return intent;
 }

@@ -86,13 +86,15 @@ uint256 CanonicalClientRequestHash(
                                    error.empty() ? "PAYMASTER_INVALID_RESTRICTED_IDENTITY" : error);
         }
     }
-    const CDigiDollarAddress address{input.address};
+    const CScript recipient_script = input.batch_recipients.empty()
+        ? GetScriptForDestination(CDigiDollarAddress{input.address}.GetDigiDollarDestination()) : CScript{};
     const auto hash{CanonicalClientRequestHash(
-        input.request_id, GetScriptForDestination(address.GetDigiDollarDestination()),
+        input.request_id, recipient_script,
         order_amount, DDCents{input.fee_cap}, inputs, input.mode,
         input.privacy, input.selection, input.maximum_attempts,
         input.subtract_fee, input.send_all, identity_key, descriptor, capability)};
     if (input.merchant_voucher) return MerchantVoucherClientRequestHash(hash, GetMerchantVoucherSignatureHash(*input.merchant_voucher));
+    if (!input.batch_recipients.empty()) return SponsoredBatchClientRequestHash(hash, input.batch_recipients);
     return input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
         ? ProviderFirstClientRequestHash(hash, input.previous_session_id) : hash;
 }
@@ -106,6 +108,9 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
     if (input.merchant_voucher) {
         order.version = ClientPaymentOrder::MERCHANT_VOUCHER_VERSION;
         order.merchant_voucher_commitment = GetMerchantVoucherSignatureHash(*input.merchant_voucher);
+    } else if (!input.batch_recipients.empty()) {
+        order.version = ClientPaymentOrder::SPONSORED_BATCH_VERSION;
+        order.batch_recipients = input.batch_recipients;
     } else if (!input.previous_session_id.IsNull()) {
         order.version = ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION;
         order.previous_session_id = input.previous_session_id;
@@ -115,8 +120,9 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
     order.genesis_hash = Params().GenesisBlock().GetHash();
     order.request_id = input.request_id;
     order.canonical_request_hash = CanonicalClientRequestHash(input, amount, inputs);
-    const CDigiDollarAddress address{input.address};
-    order.recipient_script = GetScriptForDestination(address.GetDigiDollarDestination());
+    if (input.batch_recipients.empty()) {
+        order.recipient_script = GetScriptForDestination(CDigiDollarAddress{input.address}.GetDigiDollarDestination());
+    }
     order.requested_amount = amount;
     order.maximum_service_fee = DDCents{input.fee_cap};
     order.user_inputs = inputs;
@@ -281,7 +287,7 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
          input.maximum_attempts != 1 || input.subtract_fee || input.send_all)) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_REPLACEMENT_ORDER");
     }
-    if (!CDigiDollarAddress{input.address}.IsValidForCurrentNetwork())
+    if (input.batch_recipients.empty() && !CDigiDollarAddress{input.address}.IsValidForCurrentNetwork())
         throw ApplicationError(ErrorKind::INVALID_ADDRESS, "Invalid DigiDollar address for this network");
     if (!IsCanonicalRequestId(input.request_id))
         throw ApplicationError(ErrorKind::INVALID_INPUT, "request_id must be a canonical lowercase UUID");
@@ -297,6 +303,13 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
     if (input.send_all && !input.subtract_fee)
         throw ApplicationError(ErrorKind::INVALID_INPUT, "send_all_spendable_dd requires subtract_paymaster_fee_from_amount");
     const bool restricted = input.identity_key || input.descriptor || input.capability;
+    if (!input.batch_recipients.empty() &&
+        (!input.address.empty() || restricted || input.merchant_voucher || !input.previous_session_id.IsNull() ||
+         input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST || input.mode != FeeMode::PAYMASTER ||
+         input.maximum_attempts != 1 || input.subtract_fee || input.send_all || !input.preferred_provider ||
+         Params().GetChainType() != ChainType::REGTEST)) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_BATCH_OPTIONS");
+    }
     if (input.merchant_voucher.has_value() != !input.invoice_commitment.IsNull() ||
         (input.merchant_voucher && (restricted || input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST ||
             input.mode != FeeMode::PAYMASTER || input.maximum_attempts != 1 || input.subtract_fee || input.send_all ||
@@ -754,14 +767,23 @@ void ValidateClientQuotePreparation(ClientQuoteOperation& operation)
     if (input.merchant_voucher && input.merchant_voucher->provider_id != input.provider_id) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_ISSUER");
     }
+    if (!input.batch_recipients.empty()) {
+        std::string error;
+        const auto total = ValidatePaymentBatch(input.batch_recipients, Params(), error);
+        if (!total || total->value != input.payment || input.preferred_provider != input.provider_id ||
+            input.preferred_offer != input.offer_id) {
+            throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_BATCH_OPTIONS" : error);
+        }
+    }
     LoadClientPaymentReplay(*wallet, operation.store, input, DDCents{input.requested_amount}, &input.inputs);
     std::string readiness_error;
     if (!CheckPaymasterClientReadiness(*wallet, context, readiness_error))
         throw ApplicationError(ErrorKind::GENERAL, readiness_error);
     if (!CheckPaymasterPrivacyReadiness(input.privacy, context, readiness_error))
         throw ApplicationError(ErrorKind::GENERAL, readiness_error);
-    const CDigiDollarAddress address{input.address};
-    operation.recipient_script = GetScriptForDestination(address.GetDigiDollarDestination());
+    if (input.batch_recipients.empty()) {
+        operation.recipient_script = GetScriptForDestination(CDigiDollarAddress{input.address}.GetDigiDollarDestination());
+    }
     operation.now = GetTime();
 }
 
@@ -803,6 +825,7 @@ std::optional<PaymentResult> TryResumeClientQuoteAuthorization(ClientQuoteOperat
             replayed.privacy = privacy;
             replayed.selection = selection;
             replayed.recipient_script = recipient_script;
+            replayed.batch_recipients = input.batch_recipients;
             replayed.requested_amount = requested_amount;
             replayed.recipient_payment = payment;
             replayed.subtract_fee = subtract_fee;
@@ -968,6 +991,8 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
     if (operation.input.merchant_voucher) {
         canonical_request_hash = MerchantVoucherClientRequestHash(canonical_request_hash,
             GetMerchantVoucherSignatureHash(*operation.input.merchant_voucher));
+    } else if (!operation.input.batch_recipients.empty()) {
+        canonical_request_hash = SponsoredBatchClientRequestHash(canonical_request_hash, operation.input.batch_recipients);
     } else if (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash, operation.input.previous_session_id);
     }
@@ -1018,8 +1043,9 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
         candidate.service_fee = DDCents{0};
         candidate.user_total = DDCents{payment};
     } else {
+        const auto funding = operation.input.batch_recipients.empty() ? FUNDING_MODEL_ALL : FUNDING_MODEL_SPONSORED;
         const auto candidates = BuildOfferCandidates(
-            context.paymaster->GetDirectory().List(now), DDCents{payment}, FUNDING_MODEL_ALL,
+            context.paymaster->GetDirectory().List(now), DDCents{payment}, funding,
             effective_fee_cap, reputation, now, error, Params().GetChainType() == ChainType::REGTEST);
         if (!error.empty()) throw ApplicationError(ErrorKind::INVALID_INPUT, error);
         const auto candidate_it = std::find_if(candidates.begin(), candidates.end(),
@@ -1281,6 +1307,7 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
         }
         parameters.user_dd_inputs = selected_inputs;
         parameters.recipient_script = recipient_script;
+        parameters.batch_recipients = input.batch_recipients;
         parameters.user_dd_change_script = change_script;
         parameters.expires_at = std::min(
             SaturatingAddSeconds(now, DEFAULT_QUOTE_TTL_SECONDS),

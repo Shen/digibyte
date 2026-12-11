@@ -7,6 +7,7 @@
 #ifndef DIGIBYTE_PAYMASTER_TYPES_H
 #define DIGIBYTE_PAYMASTER_TYPES_H
 
+#include <script/script.h>
 #include <serialize.h>
 #include <uint256.h>
 
@@ -87,6 +88,12 @@ constexpr bool IsSupportedDirectProtocolVersion(uint16_t version)
     return version == LEGACY_DIRECT_PROTOCOL_VERSION || version == PROTOCOL_VERSION;
 }
 
+constexpr bool IsRegtestOnlyDirectProtocolVersion(uint16_t version)
+{
+    return version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION ||
+           version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
+}
+
 /** SENDPMASTERS capability used by the outbound half of a short-lived
  * paymaster connection. The accepting peer uses it to classify its locally
  * INBOUND half as the same isolated direct channel.
@@ -101,6 +108,7 @@ static constexpr uint32_t ANNOUNCEMENT_CAP_PROVIDER_FIRST{1U << 0};
 static constexpr uint32_t ANNOUNCEMENT_CAP_MERCHANT_VOUCHER{1U << 1};
 static constexpr uint32_t MAX_RATE_BPS{10000};
 static constexpr int64_t MAX_DD_OUTPUT_CENTS{10000000};
+inline constexpr size_t MAX_PAYMENT_BATCH_RECIPIENTS{32};
 static constexpr int64_t ANNOUNCEMENT_TTL_SECONDS{600};
 static constexpr int64_t DEFAULT_QUOTE_TTL_SECONDS{60};
 static constexpr int64_t DEFAULT_RETRY_SECONDS{24 * 60 * 60};
@@ -163,6 +171,14 @@ struct DGBSatoshis {
 };
 
 using PaymasterId = uint256;
+
+struct PaymentBatchRecipient {
+    CScript script_pub_key;
+    DDCents amount;
+
+    SERIALIZE_METHODS(PaymentBatchRecipient, obj) { READWRITE(obj.script_pub_key, obj.amount); }
+    friend bool operator==(const PaymentBatchRecipient&, const PaymentBatchRecipient&) = default;
+};
 
 enum class FundingModel : uint8_t { USER_PAID, SPONSORED };
 enum class SponsorshipScope : uint8_t { PUBLIC, RESTRICTED };

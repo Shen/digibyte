@@ -518,7 +518,9 @@ bool BuildTrustedQuoteTemplate(
         return false;
     }
 
-    const auto built = BuildUnsignedCollaborativeTransfer(params, chain_params, chainman);
+    const auto built = intent.IsSponsoredBatch()
+        ? BuildUnsignedCollaborativeTransfer(params, chain_params, chainman, intent.batch_recipients)
+        : BuildUnsignedCollaborativeTransfer(params, chain_params, chainman);
     if (!built.success) {
         error = built.error;
         return false;

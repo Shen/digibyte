@@ -52,6 +52,8 @@ constexpr uint16_t ProviderFirstQuoteVersion(const PaymentIntent& intent)
         ? MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION : PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
 }
 
+bool IsSponsoredBatchQuoteRequest(Span<const unsigned char> request);
+
 constexpr bool QuoteVersionMatchesSigningOrder(uint16_t version, const PaymentIntent& intent,
                                                CollaborativeSigningOrder order)
 {

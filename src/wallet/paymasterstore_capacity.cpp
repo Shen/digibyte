@@ -1387,7 +1387,7 @@ bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
          intent.selection_mode != SelectionMode::PRIVACY_WEIGHTED) ||
         intent.user_dd_inputs.empty() ||
         intent.user_dd_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
-        !intent.user_input_proofs.empty() || !IsBIP86Script(intent.recipient_script) ||
+        !intent.user_input_proofs.empty() || (!intent.IsSponsoredBatch() && !IsBIP86Script(intent.recipient_script)) ||
         (!intent.user_dd_change_script.empty() && !IsBIP86Script(intent.user_dd_change_script)) ||
         intent.recipient_amount.value < 100 || intent.recipient_amount.value > MAX_DD_OUTPUT_CENTS ||
         intent.expires_at <= now ||
@@ -1395,6 +1395,7 @@ bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
         error = "PAYMASTER_INVALID_INTENT_DRAFT";
         return false;
     }
+    if (intent.IsSponsoredBatch() && !ValidateIntentRecipients(intent, error)) return false;
     std::string binding_error;
     if (!ValidateSponsorshipBinding(intent.funding_model, intent.sponsorship_scope,
                                     /*fee_rate_bps=*/0, DDCents{0},

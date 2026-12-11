@@ -1419,6 +1419,52 @@ BOOST_AUTO_TEST_CASE(public_sponsorship_requires_explicit_finite_safety_limits)
     BOOST_CHECK(ValidateProviderSafetyPolicy(safety, user_paid_only, error));
 }
 
+BOOST_AUTO_TEST_CASE(sponsored_batch_reserves_one_fee_and_counts_every_recipient)
+{
+    ProviderSafetyPolicy policy = SafetyPolicy(SafetyLimits());
+    policy.maximum_active_quotes_per_recipient = 1;
+    ProviderBudgetLedger ledger = ProviderLedger();
+    const uint256 first = uint256S("a1");
+    const uint256 second = uint256S("b1");
+    const uint256 third = uint256S("c1");
+    const uint256 commit = uint256S("10");
+    const uint256 netgroup = uint256S("20");
+    const std::vector<uint256> recipients{first, second};
+    constexpr auto funding = FundingModel::SPONSORED;
+    constexpr auto scope = SponsorshipScope::PUBLIC;
+    const DGBSatoshis fee{50};
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ReserveProviderBudgetForRecipients(ledger, policy, funding, scope, commit,
+        fee, recipients, 1000, error, netgroup), error);
+    BOOST_REQUIRE_MESSAGE(ReserveProviderBudgetForRecipients(ledger, policy, funding, scope, commit,
+        fee, recipients, 1000, error, netgroup), error);
+    BOOST_REQUIRE_EQUAL(ledger.reservations.size(), 1U);
+    const std::vector<uint256> reordered{second, first};
+    BOOST_CHECK(!ReserveProviderBudgetForRecipients(ledger, policy, funding, scope, commit,
+        fee, reordered, 1000, error, netgroup));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BUDGET_RESERVATION_CONFLICT");
+    const std::vector<uint256> overlap{third, second};
+    BOOST_CHECK(!ReserveProviderBudgetForRecipients(ledger, policy, funding, scope, uint256S("11"),
+        fee, overlap, 1000, error, netgroup));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
+
+    DataStream stream;
+    stream << ledger;
+    ProviderBudgetLedger restored;
+    stream >> restored;
+    BOOST_REQUIRE_MESSAGE(ValidateProviderBudgetLedger(restored, error), error);
+    BOOST_REQUIRE_EQUAL(restored.reservations.size(), 1U);
+    BOOST_CHECK(restored.reservations.front().MatchesRecipientBuckets(recipients));
+    const auto unrelated = EvaluateProviderSafetyStatus(restored, policy, funding, scope, third, fee, 1000);
+    BOOST_CHECK(unrelated.can_accept_quote);
+    BOOST_CHECK_EQUAL(unrelated.reserved_network_fee.value, fee.value);
+    BOOST_CHECK(!EvaluateProviderSafetyStatus(restored, policy, funding, scope, second, fee, 1000).can_accept_quote);
+    BOOST_REQUIRE_MESSAGE(SpendProviderBudget(restored, commit, 1001, error), error);
+    const auto spent = EvaluateProviderSafetyStatus(restored, policy, funding, scope, second, fee, 1001);
+    BOOST_CHECK(spent.can_accept_quote);
+    BOOST_CHECK_EQUAL(spent.spent_network_fee_last_day.value, fee.value);
+}
+
 BOOST_AUTO_TEST_CASE(provider_budget_enforces_per_transaction_reserved_and_quote_ceilings)
 {
     ProviderSafetyPolicy safety = SafetyPolicy(SafetyLimits(100, 1000, 1000, 2000, 10, 20));

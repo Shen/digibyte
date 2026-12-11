@@ -337,6 +337,10 @@ bool ValidatePaymasterQuoteForClient(const PaymasterQuote& quote,
                                      DDCents maximum_service_fee,
                                      int64_t now,
                                      std::string& error);
+
+/** Verify the signed invoice amounts against the quote's DD metadata and output order. */
+bool ValidateSponsoredBatchQuoteOutputs(const PaymentIntent& intent,
+                                        const PaymasterQuote& quote, std::string& error);
 bool ValidatePaymasterResult(const PaymasterResult& result,
                              const uint256& expected_genesis,
                              const PaymasterId& expected_provider,

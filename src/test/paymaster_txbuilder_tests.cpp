@@ -129,6 +129,20 @@ BOOST_AUTO_TEST_CASE(binds_public_batch_to_ordered_recipient_outputs)
         BOOST_CHECK_EQUAL(amount, recipients[index].amount.value);
         BOOST_CHECK(tx.vout[index].scriptPubKey == recipients[index].script_pub_key);
     }
+    PaymentIntent intent;
+    intent.version = PaymentIntent::SPONSORED_BATCH_VERSION;
+    intent.recipient_amount = DDCents{1500};
+    intent.batch_recipients = recipients;
+    intent.user_dd_change_script = params.dd_outputs.back().script_pub_key;
+    PaymasterQuote quote;
+    quote.unsigned_transaction = result.tx;
+    quote.dgb_change_script = params.dgb_outputs.front().scriptPubKey;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ValidateSponsoredBatchQuoteOutputs(intent, quote, error), error);
+    auto tampered = quote;
+    std::swap(tampered.unsigned_transaction.vout[0], tampered.unsigned_transaction.vout[1]);
+    BOOST_CHECK(!ValidateSponsoredBatchQuoteOutputs(intent, tampered, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BATCH_RECIPIENT_OUTPUT");
 
     BOOST_CHECK_EQUAL(BuildUnsignedCollaborativeTransfer(params, Params(), coins).error, "PAYMASTER_RECIPIENT_COUNT");
     std::swap(params.dd_outputs[0], params.dd_outputs[1]);

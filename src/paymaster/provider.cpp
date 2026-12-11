@@ -24,6 +24,7 @@
 #include <streams.h>
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -37,6 +38,13 @@ static constexpr int64_t QUOTE_REQUEST_WINDOW_SECONDS{60};
 static constexpr size_t MAX_BUDGET_LEDGER_ENTRIES{8192};
 static constexpr size_t MAX_QUOTE_REQUEST_EVENTS{8192};
 static constexpr size_t MAX_CAPACITY_ADMISSION_EVENTS{8192};
+
+bool ValidRecipientBuckets(Span<const uint256> buckets)
+{
+    return !buckets.empty() && buckets.size() <= MAX_PAYMENT_BATCH_RECIPIENTS &&
+           std::none_of(buckets.begin(), buckets.end(), [](const uint256& bucket) { return bucket.IsNull(); }) &&
+           std::set<uint256>(buckets.begin(), buckets.end()).size() == buckets.size();
+}
 
 bool AddAmount(int64_t& total, int64_t value)
 {
@@ -179,6 +187,32 @@ bool CheckClientServiceFee(const ClientSafetyPolicy& policy, DDCents recipient_a
     return true;
 }
 
+bool ProviderBudgetReservation::HasValidRecipientBuckets() const
+{
+    if (recipient_bucket.IsNull()) return false;
+    if (version == CURRENT_VERSION) return additional_recipient_buckets.empty();
+    return version == SPONSORED_BATCH_VERSION && funding_model == FundingModel::SPONSORED &&
+           sponsorship_scope == SponsorshipScope::PUBLIC &&
+           additional_recipient_buckets.size() < MAX_PAYMENT_BATCH_RECIPIENTS &&
+           ValidRecipientBuckets(additional_recipient_buckets) &&
+           std::find(additional_recipient_buckets.begin(), additional_recipient_buckets.end(), recipient_bucket) ==
+               additional_recipient_buckets.end();
+}
+
+bool ProviderBudgetReservation::HasRecipientBucket(const uint256& bucket) const
+{
+    return recipient_bucket == bucket ||
+           std::find(additional_recipient_buckets.begin(), additional_recipient_buckets.end(), bucket) !=
+               additional_recipient_buckets.end();
+}
+
+bool ProviderBudgetReservation::MatchesRecipientBuckets(Span<const uint256> buckets) const
+{
+    return !buckets.empty() && recipient_bucket == buckets.front() &&
+           std::equal(additional_recipient_buckets.begin(), additional_recipient_buckets.end(),
+                      std::next(buckets.begin()), buckets.end());
+}
+
 bool ValidateProviderBudgetLedger(const ProviderBudgetLedger& ledger, std::string& error)
 {
     error.clear();
@@ -192,9 +226,9 @@ bool ValidateProviderBudgetLedger(const ProviderBudgetLedger& ledger, std::strin
     }
     std::set<uint256> commit_keys;
     for (const ProviderBudgetReservation& reservation : ledger.reservations) {
-        if (reservation.version != ProviderBudgetReservation::CURRENT_VERSION ||
+        if (!reservation.HasValidRecipientBuckets() ||
             reservation.commit_key.IsNull() || !commit_keys.insert(reservation.commit_key).second ||
-            reservation.network_fee.value <= 0 || reservation.recipient_bucket.IsNull() ||
+            reservation.network_fee.value <= 0 ||
             reservation.netgroup_bucket.IsNull() ||
             reservation.reserved_at <= 0 || reservation.updated_at < reservation.reserved_at ||
             reservation.updated_at > ledger.accounting_time_high_water ||
@@ -308,6 +342,17 @@ uint256 GetRecipientBudgetBucket(const ProviderBudgetLedger& ledger,
         .Write(MakeUCharSpan(payload).data(), payload.size())
         .Finalize(bucket.begin());
     return bucket;
+}
+
+std::vector<uint256> GetRecipientBudgetBuckets(const ProviderBudgetLedger& ledger, const PaymentIntent& intent)
+{
+    if (!intent.IsSponsoredBatch()) return {GetRecipientBudgetBucket(ledger, intent.recipient_script)};
+    std::vector<uint256> buckets;
+    buckets.reserve(intent.batch_recipients.size());
+    for (const auto& recipient : intent.batch_recipients) {
+        buckets.push_back(GetRecipientBudgetBucket(ledger, recipient.script_pub_key));
+    }
+    return buckets;
 }
 
 uint256 GetNetgroupBudgetBucket(const ProviderBudgetLedger& ledger,
@@ -669,11 +714,11 @@ bool RecordProviderQuoteRequest(ProviderBudgetLedger& ledger,
     return true;
 }
 
-ProviderSafetyStatus EvaluateProviderSafetyStatus(const ProviderBudgetLedger& ledger,
+static ProviderSafetyStatus EvaluateProviderSafetyForRecipients(const ProviderBudgetLedger& ledger,
                                                   const ProviderSafetyPolicy& policy,
                                                   FundingModel model,
                                                   SponsorshipScope scope,
-                                                  const uint256& recipient_bucket,
+                                                  Span<const uint256> recipient_buckets,
                                                   DGBSatoshis proposed_network_fee,
                                                   int64_t now,
                                                   const uint256& netgroup_bucket)
@@ -696,7 +741,8 @@ ProviderSafetyStatus EvaluateProviderSafetyStatus(const ProviderBudgetLedger& le
         status.errors.push_back(validation_error);
         return status;
     }
-    if (now <= 0 || proposed_network_fee.value <= 0 || recipient_bucket.IsNull()) {
+    if (now <= 0 || proposed_network_fee.value <= 0 || !ValidRecipientBuckets(recipient_buckets) ||
+        (recipient_buckets.size() > 1 && (model != FundingModel::SPONSORED || scope != SponsorshipScope::PUBLIC))) {
         status.errors.push_back("PAYMASTER_INVALID_BUDGET_RESERVATION");
         return status;
     }
@@ -706,7 +752,8 @@ ProviderSafetyStatus EvaluateProviderSafetyStatus(const ProviderBudgetLedger& le
     int64_t projected_day{0};
     uint32_t projected_count_hour{0};
     uint32_t projected_count_day{0};
-    uint32_t recipient_active{0};
+    std::map<uint256, uint32_t> recipient_active;
+    for (const auto& bucket : recipient_buckets) recipient_active.emplace(bucket, 0);
     bool arithmetic_ok{true};
     for (const ProviderCapacityAdmission& admission :
          ledger.capacity_admissions) {
@@ -723,7 +770,9 @@ ProviderSafetyStatus EvaluateProviderSafetyStatus(const ProviderBudgetLedger& le
     for (const ProviderBudgetReservation& reservation : ledger.reservations) {
         if (reservation.state == BudgetReservationState::RESERVED) {
             ++status.active_quotes;
-            if (reservation.recipient_bucket == recipient_bucket) ++recipient_active;
+            for (auto& [bucket, active] : recipient_active) {
+                if (reservation.HasRecipientBucket(bucket)) ++active;
+            }
             if (!netgroup_bucket.IsNull() &&
                 (reservation.netgroup_bucket.IsNull() ||
                  reservation.netgroup_bucket == netgroup_bucket)) {
@@ -778,12 +827,25 @@ ProviderSafetyStatus EvaluateProviderSafetyStatus(const ProviderBudgetLedger& le
         status.active_quotes >= policy.maximum_active_quotes_total ||
         (!netgroup_bucket.IsNull() &&
          status.active_quotes_for_netgroup >= policy.maximum_active_quotes_per_netgroup) ||
-        recipient_active >= policy.maximum_active_quotes_per_recipient) {
+        std::any_of(recipient_active.begin(), recipient_active.end(), [&](const auto& entry) {
+            return entry.second >= policy.maximum_active_quotes_per_recipient;
+        })) {
         status.errors.push_back("PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
         return status;
     }
     status.can_accept_quote = true;
     return status;
+}
+
+ProviderSafetyStatus EvaluateProviderSafetyStatus(const ProviderBudgetLedger& ledger,
+                                                  const ProviderSafetyPolicy& policy,
+                                                  FundingModel model, SponsorshipScope scope,
+                                                  const uint256& recipient_bucket,
+                                                  DGBSatoshis proposed_network_fee, int64_t now,
+                                                  const uint256& netgroup_bucket)
+{
+    return EvaluateProviderSafetyForRecipients(ledger, policy, model, scope, {&recipient_bucket, 1},
+        proposed_network_fee, now, netgroup_bucket);
 }
 
 ProviderSafetyStatus EvaluateProviderCapacityContinuationPreflight(
@@ -829,13 +891,12 @@ ProviderSafetyStatus EvaluateProviderCapacityContinuationPreflight(
     const uint256 request_key{GetProviderRequestSlotKey(
         capacity_request.provider_id, capacity_request.request_id,
         capacity_request.session_id)};
-    const uint256 expected_recipient_bucket{GetRecipientBudgetBucket(
-        ledger, quote_request.intent.recipient_script)};
+    const auto expected_recipient_buckets = GetRecipientBudgetBuckets(ledger, quote_request.intent);
     if (request_key.IsNull() || quote_request_hash.IsNull() ||
         quote_request_hash != canonical_quote_request_hash ||
         capacity_request_hash.IsNull() || netgroup_bucket.IsNull() ||
         recipient_bucket.IsNull() ||
-        recipient_bucket != expected_recipient_bucket ||
+        expected_recipient_buckets.empty() || recipient_bucket != expected_recipient_buckets.front() ||
         capacity_request.genesis_hash != quote_request.intent.genesis_hash ||
         capacity_request.provider_id != quote_request.intent.provider_id ||
         capacity_request.request_id != quote_request.intent.request_id ||
@@ -892,9 +953,9 @@ ProviderSafetyStatus EvaluateProviderCapacityContinuationPreflight(
             simulated_commit.GetSHA256(), effective_now, error)) {
         return rejected(std::move(error));
     }
-    return EvaluateProviderSafetyStatus(
+    return EvaluateProviderSafetyForRecipients(
         candidate, policy, quote_request.intent.funding_model,
-        quote_request.intent.sponsorship_scope, recipient_bucket,
+        quote_request.intent.sponsorship_scope, expected_recipient_buckets,
         proposed_network_fee, effective_now, netgroup_bucket);
 }
 
@@ -909,6 +970,17 @@ bool ReserveProviderBudget(ProviderBudgetLedger& ledger,
                            std::string& error,
                            const uint256& netgroup_bucket)
 {
+    return ReserveProviderBudgetForRecipients(ledger, policy, model, scope, commit_key,
+        network_fee, {&recipient_bucket, 1}, now, error, netgroup_bucket);
+}
+
+bool ReserveProviderBudgetForRecipients(ProviderBudgetLedger& ledger,
+                                        const ProviderSafetyPolicy& policy,
+                                        FundingModel model, SponsorshipScope scope,
+                                        const uint256& commit_key, DGBSatoshis network_fee,
+                                        Span<const uint256> recipient_buckets, int64_t now,
+                                        std::string& error, const uint256& netgroup_bucket)
+{
     error.clear();
     std::string ledger_error;
     if (!ValidateProviderBudgetLedger(ledger, ledger_error)) {
@@ -919,7 +991,7 @@ bool ReserveProviderBudget(ProviderBudgetLedger& ledger,
         error = "PAYMASTER_INVALID_FUNDING_MODEL_OR_SCOPE";
         return false;
     }
-    if (commit_key.IsNull() || netgroup_bucket.IsNull() || now <= 0) {
+    if (commit_key.IsNull() || netgroup_bucket.IsNull() || now <= 0 || !ValidRecipientBuckets(recipient_buckets)) {
         error = "PAYMASTER_INVALID_BUDGET_RESERVATION";
         return false;
     }
@@ -927,14 +999,14 @@ bool ReserveProviderBudget(ProviderBudgetLedger& ledger,
         if (reservation.commit_key != commit_key) continue;
         if (reservation.funding_model == model && reservation.sponsorship_scope == scope &&
             reservation.network_fee == network_fee &&
-            reservation.recipient_bucket == recipient_bucket &&
+            reservation.MatchesRecipientBuckets(recipient_buckets) &&
             reservation.netgroup_bucket == netgroup_bucket &&
             reservation.state != BudgetReservationState::RELEASED) return true;
         error = "PAYMASTER_BUDGET_RESERVATION_CONFLICT";
         return false;
     }
-    const ProviderSafetyStatus status = EvaluateProviderSafetyStatus(
-        ledger, policy, model, scope, recipient_bucket, network_fee, now,
+    const ProviderSafetyStatus status = EvaluateProviderSafetyForRecipients(
+        ledger, policy, model, scope, recipient_buckets, network_fee, now,
         netgroup_bucket);
     if (!status.can_accept_quote) {
         error = status.errors.empty() ? "PAYMASTER_SAFETY_LIMIT_EXHAUSTED" : status.errors.front();
@@ -960,7 +1032,11 @@ bool ReserveProviderBudget(ProviderBudgetLedger& ledger,
     reservation.funding_model = model;
     reservation.sponsorship_scope = scope;
     reservation.network_fee = network_fee;
-    reservation.recipient_bucket = recipient_bucket;
+    reservation.recipient_bucket = recipient_buckets.front();
+    if (recipient_buckets.size() > 1) {
+        reservation.version = ProviderBudgetReservation::SPONSORED_BATCH_VERSION;
+        reservation.additional_recipient_buckets.assign(std::next(recipient_buckets.begin()), recipient_buckets.end());
+    }
     reservation.netgroup_bucket = netgroup_bucket;
     reservation.state = BudgetReservationState::RESERVED;
     reservation.reserved_at = effective_now;
@@ -1074,7 +1150,8 @@ bool ValidateProviderBudgetReservationBinding(
         return false;
     }
 
-    if (reservation.version != ProviderBudgetReservation::CURRENT_VERSION ||
+    if ((reservation.version != ProviderBudgetReservation::CURRENT_VERSION &&
+         !reservation.HasValidRecipientBuckets()) ||
         manifest.budget_reservation_id != expected_commit_key ||
         !(manifest.maximum_network_fee == reservation.network_fee) ||
         !(manifest.maximum_network_fee == manifest.network_fee) ||

@@ -157,6 +157,7 @@ bool ClientOrderMatchesRequest(const PaymentSession& session, const ProviderAtte
         intent.privacy_profile != request.privacy ||
         intent.selection_mode != request.selection ||
         intent.recipient_script != request.recipient_script ||
+        intent.batch_recipients != request.batch_recipients ||
         quote.service_fee.value > request.fee_cap ||
         (request.inputs && *request.inputs != session.user_inputs) ||
         (request.provider_id && attempt.provider_id != *request.provider_id) ||
@@ -303,14 +304,15 @@ bool LoadClientIntentDisplayBinding(const PaymentSession& session,
         }
     }
 
+    if (intent.IsSponsoredBatch() && !ValidateIntentRecipients(intent, error)) return false;
     const auto address = DigiDollarAddressForScript(intent.recipient_script);
-    if (!address ||
+    if ((!intent.IsSponsoredBatch() && !address) ||
         (!intent.user_dd_change_script.empty() &&
          !DigiDollarAddressForScript(intent.user_dd_change_script))) {
         error = "PAYMASTER_PERSISTED_RECIPIENT_INVALID";
         return false;
     }
-    recipient_address = *address;
+    recipient_address = address.value_or(std::string{});
     if (display_intent) *display_intent = std::move(intent);
     return true;
 }
@@ -365,6 +367,7 @@ bool LoadClientSessionView(PaymasterStore& store,
         }
         view.recipient_address = std::move(recipient_address);
     }
+    if (view.recipient_address && view.recipient_address->empty()) view.recipient_address.reset();
 
     if (view.attempt && !view.attempt->commit_key.IsNull()) {
         PaymasterResult provider_result;

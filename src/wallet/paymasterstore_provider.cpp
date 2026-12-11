@@ -142,12 +142,15 @@ bool PaymasterStore::CheckProviderQuoteAdmission(
         error = "PAYMASTER_CAPACITY_RESPONSE_BINDING_MISMATCH";
         return false;
     }
-    const uint256 recipient_bucket = GetRecipientBudgetBucket(
-        budget_ledger, request.intent.recipient_script);
+    const auto recipient_buckets = GetRecipientBudgetBuckets(budget_ledger, request.intent);
+    if (recipient_buckets.empty()) {
+        error = "PAYMASTER_INVALID_RECIPIENT_BUDGET_BUCKET";
+        return false;
+    }
     const ProviderSafetyStatus status =
         EvaluateProviderCapacityContinuationPreflight(
             budget_ledger, safety_policy, capacity_request, request,
-            request_hash, requires_carrier, recipient_bucket,
+            request_hash, requires_carrier, recipient_buckets.front(),
             proposed_network_fee, now, netgroup_bucket);
     if (!status.can_accept_quote) {
         error = status.errors.empty() ? "PAYMASTER_SAFETY_LIMIT_EXHAUSTED" : status.errors.front();
@@ -463,13 +466,12 @@ bool PaymasterStore::CommitProviderQuoteInternal(
         return false;
     }
 
-    const uint256 recipient_bucket = GetRecipientBudgetBucket(
-        budget_ledger, request.intent.recipient_script);
+    const auto recipient_buckets = GetRecipientBudgetBuckets(budget_ledger, request.intent);
     const uint256 capacity_admission_key = GetProviderRequestSlotKey(
         attempt.provider_id, request.intent.request_id,
         request.intent.session_id);
     const uint256 quote_request_hash = Hash(attempt.quote_request);
-    if (recipient_bucket.IsNull() || capacity_admission_key.IsNull() ||
+    if (recipient_buckets.empty() || capacity_admission_key.IsNull() ||
         quote_request_hash.IsNull()) {
         error = "PAYMASTER_INVALID_RECIPIENT_BUDGET_BUCKET";
         return false;
@@ -520,10 +522,10 @@ bool PaymasterStore::CommitProviderQuoteInternal(
             !PromoteProviderCapacityAdmission(
                 budget_ledger, capacity_admission_key, quote_request_hash,
                 existing.commit_key, effective_now, error) ||
-            !ReserveProviderBudget(
+            !ReserveProviderBudgetForRecipients(
                 budget_ledger, safety_policy, request.intent.funding_model,
                 request.intent.sponsorship_scope, existing.commit_key,
-                response.quote.network_fee, recipient_bucket, effective_now,
+                response.quote.network_fee, recipient_buckets, effective_now,
                 error, existing.provider_netgroup_bucket) ||
             !ValidateProviderBudgetState(
                 existing, safety_policy, budget_ledger,
@@ -574,10 +576,10 @@ bool PaymasterStore::CommitProviderQuoteInternal(
         !PromoteProviderCapacityAdmission(
             budget_ledger, capacity_admission_key, quote_request_hash,
             attempt.commit_key, effective_now, error) ||
-        !ReserveProviderBudget(
+        !ReserveProviderBudgetForRecipients(
             budget_ledger, safety_policy, request.intent.funding_model,
             request.intent.sponsorship_scope, attempt.commit_key,
-            response.quote.network_fee, recipient_bucket, effective_now,
+            response.quote.network_fee, recipient_buckets, effective_now,
             error, attempt.provider_netgroup_bucket) ||
         !ValidateProviderBudgetState(
             attempt, safety_policy, budget_ledger,

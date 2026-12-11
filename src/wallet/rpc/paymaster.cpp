@@ -113,7 +113,14 @@ RPCResult PaymasterResumeOrderResult()
         {RPCResult::Type::STR, "request_id", "Original request UUID"},
         {RPCResult::Type::STR_HEX, "session_id", "Original session"},
         {RPCResult::Type::STR_HEX, "canonical_request_hash", "Existing immutable order hash"},
-        {RPCResult::Type::STR, "to_address", "Original recipient"},
+        {RPCResult::Type::STR, "to_address", /*optional=*/true, "Original single recipient"},
+        {RPCResult::Type::ARR, "recipients", /*optional=*/true, "Ordered recipients of the sponsored batch", {
+            {RPCResult::Type::OBJ, "", "Exact recipient output", {
+                {RPCResult::Type::STR, "address", "DigiDollar recipient address"},
+                {RPCResult::Type::NUM, "amount_cents", "Recipient amount in DD cents"},
+                {RPCResult::Type::NUM, "vout", "Output index in the committed transaction"},
+            }},
+        }},
         {RPCResult::Type::NUM, "requested_amount_cents", "Original entered amount"},
         {RPCResult::Type::NUM, "maximum_paymaster_fee_cents", "Original fee ceiling"},
         {RPCResult::Type::NUM, "maximum_provider_attempts", "Original attempt limit"},

@@ -12,6 +12,7 @@
 #include <pubkey.h>
 #include <script/script.h>
 #include <serialize.h>
+#include <span.h>
 #include <uint256.h>
 
 #include <cstdint>
@@ -28,6 +29,7 @@ struct ProviderAttempt;
 struct ProviderAuthorizationManifest;
 struct PaymasterCapacityRequest;
 struct PaymasterQuoteRequest;
+struct PaymentIntent;
 
 static constexpr uint8_t FUNDING_MODEL_USER_PAID{1U << static_cast<uint8_t>(FundingModel::USER_PAID)};
 static constexpr uint8_t FUNDING_MODEL_SPONSORED{1U << static_cast<uint8_t>(FundingModel::SPONSORED)};
@@ -127,6 +129,7 @@ struct ProviderSafetyPolicy {
 /** Persistent reservation of the provider's worst-case DGB miner fee. */
 struct ProviderBudgetReservation {
     static constexpr uint16_t CURRENT_VERSION{2};
+    static constexpr uint16_t SPONSORED_BATCH_VERSION{3};
 
     uint16_t version{CURRENT_VERSION};
     uint256 commit_key;
@@ -138,6 +141,11 @@ struct ProviderBudgetReservation {
     BudgetReservationState state{BudgetReservationState::RESERVED};
     int64_t reserved_at{0};
     int64_t updated_at{0};
+    std::vector<uint256> additional_recipient_buckets;
+
+    bool HasValidRecipientBuckets() const;
+    bool HasRecipientBucket(const uint256& bucket) const;
+    bool MatchesRecipientBuckets(Span<const uint256> buckets) const;
 
     SERIALIZE_METHODS(ProviderBudgetReservation, obj)
     {
@@ -147,6 +155,11 @@ struct ProviderBudgetReservation {
                   obj.network_fee, obj.recipient_bucket, obj.netgroup_bucket,
             Using<EnumByteFormatter<static_cast<uint8_t>(BudgetReservationState::RELEASED)>>(obj.state),
             obj.reserved_at, obj.updated_at);
+        if (obj.version == SPONSORED_BATCH_VERSION) {
+            READWRITE(Using<BoundedVectorFormatter<MAX_PAYMENT_BATCH_RECIPIENTS - 1>>(obj.additional_recipient_buckets));
+        } else {
+            SER_READ(obj, obj.additional_recipient_buckets.clear());
+        }
     }
 };
 
@@ -862,6 +875,7 @@ const FundingSafetyLimits& GetFundingSafetyLimits(const ProviderSafetyPolicy& po
                                                   SponsorshipScope scope);
 uint256 GetRecipientBudgetBucket(const ProviderBudgetLedger& ledger,
                                  const CScript& recipient_script);
+std::vector<uint256> GetRecipientBudgetBuckets(const ProviderBudgetLedger& ledger, const PaymentIntent& intent);
 /** Pseudonymize canonical NetGroupManager::GetGroup() bytes before
  * persistence. The canonical bytes are stable across process restarts but
  * must never themselves be stored in the wallet database. */
@@ -926,6 +940,12 @@ bool ReserveProviderBudget(ProviderBudgetLedger& ledger,
                            int64_t now,
                            std::string& error,
                            const uint256& netgroup_bucket = {});
+bool ReserveProviderBudgetForRecipients(ProviderBudgetLedger& ledger,
+                                        const ProviderSafetyPolicy& policy,
+                                        FundingModel model, SponsorshipScope scope,
+                                        const uint256& commit_key, DGBSatoshis network_fee,
+                                        Span<const uint256> recipient_buckets, int64_t now,
+                                        std::string& error, const uint256& netgroup_bucket);
 bool SpendProviderBudget(ProviderBudgetLedger& ledger,
                          const uint256& commit_key,
                          int64_t now,

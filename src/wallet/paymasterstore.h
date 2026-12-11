@@ -121,6 +121,7 @@ struct PaymasterTransactionObservation {
     int block_height{-1};
     std::optional<uint32_t> recipient_vout;
     CScript recipient_script;
+    /** Verified amount for the single output, or total for a verified batch with no single vout. */
     DigiDollar::Paymaster::DDCents recipient_amount;
 };
 

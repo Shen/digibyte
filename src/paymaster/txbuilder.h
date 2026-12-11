@@ -59,16 +59,6 @@ struct CollaborativeDDOutput {
     DDOutputRole role{DDOutputRole::RECIPIENT};
 };
 
-inline constexpr size_t MAX_PAYMENT_BATCH_RECIPIENTS{32};
-
-struct PaymentBatchRecipient {
-    CScript script_pub_key;
-    DDCents amount;
-
-    SERIALIZE_METHODS(PaymentBatchRecipient, obj) { READWRITE(obj.script_pub_key, obj.amount); }
-    friend bool operator==(const PaymentBatchRecipient&, const PaymentBatchRecipient&) = default;
-};
-
 /** Validate the ordered public-sponsored batch and return its exact total.
  * The batch leaves room for one ordinary DD change output in standard relay metadata.
  */
@@ -117,6 +107,12 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
     const ChainstateManager& chainman);
+
+CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
+    const CollaborativeTransferParams& params,
+    const CChainParams& chain_params,
+    const ChainstateManager& chainman,
+    Span<const PaymentBatchRecipient> recipients);
 
 /** Validation-view overload used by focused tests and callers that already
  * hold a stable coins view. The creating transactions remain independently

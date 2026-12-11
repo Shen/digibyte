@@ -250,9 +250,11 @@ bool paymaster_store::internal::RestoreClientRecoveryFeeReservations(
 
 bool PaymasterSessionObservation::PaymentConfirmed(SessionState state) const
 {
+    const bool verified_recipients = payment.recipient_vout.has_value() ||
+        (payment.recipient_script.empty() && payment.recipient_amount.value > 0);
     return state != SessionState::FAILED && state != SessionState::CONFLICTED &&
            state != SessionState::CANCELED_SAFE && payment.details_available &&
-           payment.recipient_vout.has_value() && payment.observation_available &&
+           verified_recipients && payment.observation_available &&
            payment.confirmations > 0 && recovery.confirmations <= 0;
 }
 
@@ -334,23 +336,23 @@ bool PaymasterStore::GetSessionObservation(
             if (error.empty()) error = "PAYMASTER_FINAL_SESSION_BINDING_MISMATCH";
             return false;
         }
-        const CTransaction transaction{validated};
         const auto& manifest = attempt->client_manifest;
-        // BuildPaymasterQuote puts RECIPIENT first, before change and fee
-        // outputs. Bind that exact index as well as its script and DD amount;
-        // equal-valued change to the same address is not a second recipient.
-        constexpr uint32_t recipient_index{0};
-        CAmount amount{0};
-        if (transaction.vout.empty() ||
-            transaction.vout[recipient_index].scriptPubKey != manifest.recipient_script ||
-            !DigiDollar::ExtractDDAmountFromTransaction(
-                transaction, COutPoint{payment.txid, recipient_index}, amount) ||
-            amount != manifest.recipient_amount.value) {
-            error = "PAYMASTER_RECIPIENT_OUTPUT_MISMATCH";
-            return false;
+        // Final validation already checks the exact DD outputs and order for a batch.
+        if (!IsSponsoredBatchQuoteRequest(attempt->quote_request)) {
+            const CTransaction transaction{validated};
+            constexpr uint32_t recipient_index{0};
+            CAmount amount{0};
+            if (transaction.vout.empty() ||
+                transaction.vout[recipient_index].scriptPubKey != manifest.recipient_script ||
+                !DigiDollar::ExtractDDAmountFromTransaction(
+                    transaction, COutPoint{payment.txid, recipient_index}, amount) ||
+                amount != manifest.recipient_amount.value) {
+                error = "PAYMASTER_RECIPIENT_OUTPUT_MISMATCH";
+                return false;
+            }
+            observation.payment.recipient_vout = recipient_index;
+            observation.payment.recipient_script = manifest.recipient_script;
         }
-        observation.payment.recipient_vout = recipient_index;
-        observation.payment.recipient_script = manifest.recipient_script;
         observation.payment.recipient_amount = manifest.recipient_amount;
     }
     const auto observe = [&](const ExactFinalArtifact& artifact,
@@ -411,15 +413,16 @@ bool PaymasterStore::ReconcileClientPaymentHistory(const std::string& request_id
     }
     const auto& manifest = attempt->client_manifest;
     const CAmount outflow = manifest.recipient_amount.value + manifest.service_fee.value;
+    const bool batch_payment = IsSponsoredBatchQuoteRequest(attempt->quote_request);
     if (!wallet_tx) {
         // Older result polls wrote a send before node/wallet acceptance. Only
         // this authenticated exact row may be removed; unrelated/malformed
         // history and all transaction/reservation/fee authority are retained.
-        return dd_wallet->EraseUnsubmittedPaymasterSendHistory(artifact.txid,
+        return batch_payment || dd_wallet->EraseUnsubmittedPaymasterSendHistory(artifact.txid,
             manifest.recipient_script, outflow, error);
     }
     return dd_wallet->RecordPaymasterSendHistory(artifact.txid, manifest.recipient_script,
-        outflow, error);
+        outflow, error, /*comment=*/{}, /*multiple_recipients=*/batch_payment);
 }
 
 bool PaymasterStore::ListClientDurableFinalTransactions(

@@ -11,6 +11,7 @@
 
 #include <paymaster/wire.h>
 
+#include <crypto/common.h>
 #include <hash.h>
 #include <paymaster/directory.h>
 #include <streams.h>
@@ -123,6 +124,11 @@ uint256 GetCapacityControlHash(const PaymasterCapacityProof& proof,
            << static_cast<uint8_t>(proof.requires_carrier ? 1U : 0U)
            << outpoint << expires_at;
     return hasher.GetSHA256();
+}
+
+bool IsSponsoredBatchQuoteRequest(Span<const unsigned char> request)
+{
+    return request.size() >= sizeof(uint16_t) && ReadLE16(request.data()) == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
 }
 
 uint256 GetChannelAuthHash(const ChannelChallenge& challenge)
@@ -714,6 +720,16 @@ bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
             !ValidateSponsorshipBinding(response.quote.funding_model, response.quote.sponsorship_scope,
                                         response.quote.fee_rate_bps, response.quote.service_fee,
                                         response.quote.sponsorship_authorization_hash, error, /*merchant_voucher=*/true)) {
+            error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
+            return false;
+        }
+    } else if (response.version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION) {
+        if (order != CollaborativeSigningOrder::PROVIDER_FIRST ||
+            response.quote.funding_model != FundingModel::SPONSORED ||
+            response.quote.sponsorship_scope != SponsorshipScope::PUBLIC ||
+            !ValidateSponsorshipBinding(response.quote.funding_model, response.quote.sponsorship_scope,
+                                        response.quote.fee_rate_bps, response.quote.service_fee,
+                                        response.quote.sponsorship_authorization_hash, error)) {
             error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
             return false;
         }

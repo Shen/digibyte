@@ -74,7 +74,7 @@ bool ValidateQuoteBinding(const PaymasterQuote& quote,
         error = "PAYMASTER_QUOTE_BINDING_MISMATCH";
         return false;
     }
-    return true;
+    return !intent.IsSponsoredBatch() || ValidateSponsoredBatchQuoteOutputs(intent, quote, error);
 }
 
 bool ValidateQuoteResources(const PaymasterQuote& quote, int64_t quote_ttl,
@@ -240,6 +240,53 @@ bool ValidateIntentRecipients(const PaymentIntent& intent, std::string& error)
     }
     error = "PAYMASTER_INVALID_INTENT_PAYMENT";
     return false;
+}
+
+bool ValidateSponsoredBatchQuoteOutputs(const PaymentIntent& intent,
+                                        const PaymasterQuote& quote, std::string& error)
+{
+    if (!ValidateIntentRecipients(intent, error)) return false;
+    const bool dd_change = !intent.user_dd_change_script.empty();
+    const auto& outputs = quote.unsigned_transaction.vout;
+    const size_t dd_output_count = intent.batch_recipients.size() + dd_change;
+    if (!intent.IsSponsoredBatch() || quote.funding_model != FundingModel::SPONSORED ||
+        quote.sponsorship_scope != SponsorshipScope::PUBLIC || quote.service_fee.value != 0 ||
+        quote.reserved_carrier || quote.carrier_return_script || quote.provider_fee_script ||
+        outputs.size() != dd_output_count + quote.dgb_change_script.has_value() + 1 ||
+        outputs.back().nValue != 0 || outputs.back().scriptPubKey.empty() ||
+        outputs.back().scriptPubKey.front() != OP_RETURN) {
+        error = "PAYMASTER_BATCH_QUOTE_OUTPUT_LAYOUT";
+        return false;
+    }
+
+    const CTransaction transaction{quote.unsigned_transaction};
+    const uint256& txid = transaction.GetHash();
+    for (uint32_t index{0}; index < intent.batch_recipients.size(); ++index) {
+        const auto& recipient = intent.batch_recipients[index];
+        CAmount amount{0};
+        if (outputs[index].scriptPubKey != recipient.script_pub_key ||
+            !ExtractDDAmountFromTransaction(transaction, COutPoint{txid, index}, amount) ||
+            amount != recipient.amount.value) {
+            error = "PAYMASTER_BATCH_RECIPIENT_OUTPUT";
+            return false;
+        }
+    }
+    if (dd_change) {
+        const uint32_t index = intent.batch_recipients.size();
+        CAmount change{0};
+        if (outputs[index].scriptPubKey != intent.user_dd_change_script ||
+            !ExtractDDAmountFromTransaction(transaction, COutPoint{txid, index}, change) || change < 100) {
+            error = "PAYMASTER_USER_CHANGE_MISMATCH";
+            return false;
+        }
+    }
+    if (quote.dgb_change_script &&
+        (outputs[dd_output_count].nValue <= 0 || outputs[dd_output_count].scriptPubKey != *quote.dgb_change_script)) {
+        error = "PAYMASTER_DGB_CHANGE_MISMATCH";
+        return false;
+    }
+    error.clear();
+    return true;
 }
 
 bool ValidatePaymentIntent(const PaymentIntent& intent,
