@@ -62,6 +62,13 @@ The focused rebuild passed 177 builder, wire, provider and application
 cases and two wallet regressions for durable retry and provider-first
 confirmation. Live replacement reporting still requires the transport path.
 
+The provider's tip reconciliation restores the highest saved liability
+when the previously booked transaction leaves the active chain. The pool
+keeps the common inputs reserved while the variants remain live. Both
+client confirmation and provider budget settlement check inclusion of the
+exact witness hash in the active block. The focused set of 177 cases and
+the two wallet regressions passed again after rebuilding the touched units.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

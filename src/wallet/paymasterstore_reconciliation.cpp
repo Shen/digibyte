@@ -60,6 +60,15 @@ bool paymaster_store::internal::IsNodeValidatedFinalCopy(const CWallet& wallet,
         const CTransactionRef pooled = pool->get(txid);
         if (pooled && pooled->GetWitnessHash() == wtxid) return true;
     }
+    return IsActiveChainFinalCopy(wallet, record, copy);
+}
+
+bool paymaster_store::internal::IsActiveChainFinalCopy(const CWallet& wallet,
+    const CWalletTx* record, const CTransaction& copy)
+{
+    AssertLockHeld(cs_main);
+    const auto* node = wallet.chain().context();
+    if (!node || !node->chainman) return false;
     // A block never changes its transactions, so the copy in the active-chain
     // block that the wallet row names is the one consensus accepted.
     const auto* confirmed = record ? record->state<TxStateConfirmed>() : nullptr;
@@ -69,7 +78,7 @@ bool paymaster_store::internal::IsNodeValidatedFinalCopy(const CWallet& wallet,
     CBlock block;
     if (!node->chainman->m_blockman.ReadBlockFromDisk(block, *index)) return false;
     return std::any_of(block.vtx.begin(), block.vtx.end(), [&](const CTransactionRef& included) {
-        return included->GetHash() == txid && included->GetWitnessHash() == wtxid;
+        return included->GetHash() == copy.GetHash() && included->GetWitnessHash() == copy.GetWitnessHash();
     });
 }
 
@@ -326,7 +335,7 @@ bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch,
             candidate.in_mempool = node && (in_pool(node->mempool.get()) || in_pool(node->stempool.get()));
         }
         if (candidate.confirmation_depth > 0) {
-            if (!IsNodeValidatedFinalCopy(wallet, wallet.GetWalletTx(artifact.txid), CTransaction{artifact.transaction})) {
+            if (!IsActiveChainFinalCopy(wallet, wallet.GetWalletTx(artifact.txid), CTransaction{artifact.transaction})) {
                 error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
                 return false;
             }
@@ -1586,7 +1595,7 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             error = "PAYMASTER_ATTEMPT_SESSION_CONFLICT";
             return false;
         }
-        if (!session.provider_side && !records.attempt.commit_key.IsNull()) {
+        if (!records.attempt.commit_key.IsNull()) {
             PaymasterFeeReplacementHistory history;
             const auto status = batch.ReadPaymasterFeeReplacementHistory(records.attempt.commit_key, history);
             if (status == DatabaseReadStatus::FOUND) return true;

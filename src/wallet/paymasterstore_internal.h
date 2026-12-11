@@ -269,6 +269,8 @@ struct ExactFinalObservation {
 //! named by `record`, the wallet row for this txid (may be null).
 bool IsNodeValidatedFinalCopy(const CWallet& wallet, const CWalletTx* record,
                               const CTransaction& copy) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+bool IsActiveChainFinalCopy(const CWallet& wallet, const CWalletTx* record,
+                           const CTransaction& copy) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 //! Observe the wallet row for an exact final. A row holding another witness
 //! for the same template is accepted only as the node-validated copy.
 bool ObserveExactWalletArtifact(const CWallet& wallet,

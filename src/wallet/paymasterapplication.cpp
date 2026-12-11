@@ -447,6 +447,17 @@ bool RefreshPoolConfirmationHeights(CWallet& wallet,
     }
     bool changed{false};
     for (auto& entry : entries) {
+        if (entry.state == PoolEntryState::COMMITTED && !entry.reservation_id.IsNull()) {
+            PaymasterFeeReplacementHistory history;
+            const auto replacements = batch.ReadPaymasterFeeReplacementHistory(entry.reservation_id, history);
+            // A confirmed variant may disappear while another signed variant
+            // still spends these same inputs. Keep their reservation owner.
+            if (replacements == DatabaseReadStatus::FOUND) continue;
+            if (replacements != DatabaseReadStatus::NOT_FOUND) {
+                error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+                return false;
+            }
+        }
         if (entry.state == PoolEntryState::RESERVED && entry.purpose == PoolPurpose::OPERATIONAL) {
             ProviderFirstSignatureRequest approval;
             const auto exposure = batch.ReadPaymasterProviderFirstApproval(entry.reservation_id, approval);
