@@ -13,6 +13,7 @@ struct ClientRecoveryOptions {
     std::optional<uint256> offer_id;
     std::optional<int64_t> maximum_fee;
     std::optional<uint256> authorization_commitment;
+    std::optional<uint256> publication_commitment;
     bool prepare_only{false};
     bool retry_transport{false};
 };

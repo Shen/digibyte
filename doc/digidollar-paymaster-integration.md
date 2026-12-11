@@ -53,6 +53,16 @@ offline. The provider keeps its own reservation when its signature may
 have left its wallet. A restored session with uncertain signature history
 does not offer unsigned closure.
 
+When `resolvepaymastersession` reports `publish` in `allowed_actions`,
+call it with action `publish` and the same `authorization_commitment` in
+its options. The client signs and stores the complete transaction before
+asking the local node to broadcast it. The provider service can be stopped.
+The response carries the exact transaction for retransmission or export.
+A lost response can be retried with the same commitment. Publication needs
+wallet broadcasting and a ready node. High privacy remains unavailable for
+publication because the current Dandelion relay can fall back to ordinary
+relay. Use the session status to check for confirmation.
+
 ## Preparation, explicit authorization, execution and resumption
 
 `paymaster` and `auto` never fall through to an ordinary direct payment. For a

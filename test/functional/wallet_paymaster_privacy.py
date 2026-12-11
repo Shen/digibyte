@@ -25,6 +25,7 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         self.add_wallet_options(parser, legacy=False)
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--provider-first", action="store_true")
+        parser.add_argument("--publish-provider-first", action="store_true")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -95,7 +96,47 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             assert_equal(PSBT_IN_TAP_KEY_SIG in psbt_in.map, False)
             provider_witnesses += provider_input
         assert_equal(provider_witnesses, 1 if self.options.sponsored else 2)
-        return selected
+        return selected, approval
+
+    def publish_provider_first(self, provider, client, merchant, request, approval, offer):
+        lookup = {"request_id": request}
+        options = {"authorization_commitment": approval}
+        assert_equal(provider.stoppaymaster()["running"], False)
+        if self.options.sponsored:
+            client_node = self.nodes[1]
+            self.restart_node(1, self.extra_args[1] + ["-walletbroadcast=0"])
+            client = client_node.get_wallet_rpc("client")
+            blocked = client.resolvepaymastersession(lookup, "refresh")
+            assert "publish" not in blocked["allowed_actions"], blocked
+            assert "abandon_unsigned" in blocked["allowed_actions"], blocked
+            assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
+                                    client.resolvepaymastersession, lookup, "publish", options)
+            self.restart_node(1, self.extra_args[1])
+            self.connect_nodes(1, 0)
+            client = client_node.get_wallet_rpc("client")
+            merchant = client_node.get_wallet_rpc("merchant")
+        status = client.resolvepaymastersession(lookup, "refresh")
+        assert "publish" in status["allowed_actions"], status
+        assert "abandon_unsigned" in status["allowed_actions"], status
+        assert_equal(self.nodes[1].getrawmempool(), [])
+        assert_raises_rpc_error(-4, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH",
+                                client.resolvepaymastersession, lookup, "publish",
+                                {"authorization_commitment": "01" * 32})
+        published = client.resolvepaymastersession(lookup, "publish", options)
+        assert_equal(published["broadcast"], True)
+        assert "abandon_unsigned" not in published["allowed_actions"], published
+        retried = client.resolvepaymastersession(lookup, "publish", options)
+        assert_equal(retried["raw_transaction"], published["raw_transaction"])
+        assert_equal(retried["txid"], published["txid"])
+        assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
+                                client.resolvepaymastersession, lookup, "abandon_unsigned")
+        self.mine_and_observe(provider, published["txid"])
+        self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
+        assert_equal(merchant.getdigidollarbalance()["total"], 1000)
+        assert_equal(client.getdigidollarbalance()["total"], 2000 - offer["service_fee_cents"])
+        budget = client.getpaymasterclientsafetystatus()
+        assert_equal(budget["spent_service_fee_last_day_cents"], offer["service_fee_cents"])
+        assert_equal(budget["active_reservations"], 0)
 
     @staticmethod
     def balances(provider, client, merchant):
@@ -140,7 +181,7 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         harness.fund_and_configure(funding_models=[model])
         provider, client = harness.provider, harness.client
         provider_node, client_node = self.nodes
-        client_node.createwallet("merchant", descriptors=True)
+        client_node.createwallet("merchant", descriptors=True, load_on_startup=True)
         merchant = client_node.get_wallet_rpc("merchant")
 
         provider.mintdigidollar(4000, 0)
@@ -166,10 +207,13 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert_equal(service_fee == 0, self.options.sponsored)
 
         request = "550e8400-e29b-41d4-a716-446655440070"
-        if self.options.provider_first:
+        if self.options.provider_first or self.options.publish_provider_first:
             balances = self.balances(provider, client, merchant)
-            selected = self.exchange_provider_first(provider, client, merchant, offer, request, pool)
-            self.abandon_provider_first_offline(provider, client, merchant, request, selected, offer, balances)
+            selected, approval = self.exchange_provider_first(provider, client, merchant, offer, request, pool)
+            if self.options.publish_provider_first:
+                self.publish_provider_first(provider, client, merchant, request, approval, offer)
+            else:
+                self.abandon_provider_first_offline(provider, client, merchant, request, selected, offer, balances)
             return
         recipient = merchant.getdigidollaraddress()
         options, _, send = harness.wait_for_quote(request, recipient, 500)

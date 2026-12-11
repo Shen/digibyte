@@ -359,6 +359,7 @@ RPCHelpMan resolvepaymastersession()
         "retry_same never creates a quote, attempt, reservation, or signature. "
         "fallback is allowed only before a user PSBT exists. abandon_unsigned "
         "atomically releases a session when Core proves that no payment signature could have left the wallet. "
+        "publish signs and durably commits the exact provider-first payment before local broadcast. "
         "cancel_to_self durably creates or resumes one exact same-input recovery transaction.\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
@@ -366,7 +367,7 @@ RPCHelpMan resolvepaymastersession()
                                                                                                                  {"request_id", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Canonical lowercase UUID"},
                                                                                                                  {"session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Persistent session identifier"},
                                                                                                              }},
-            {"action", RPCArg::Type::STR, RPCArg::Optional::NO, "refresh, retry_same, fallback, abandon_unsigned, or cancel_to_self; mutations must be present in the current Core-derived allowed_actions"},
+            {"action", RPCArg::Type::STR, RPCArg::Optional::NO, "refresh, retry_same, fallback, abandon_unsigned, publish, or cancel_to_self; mutations must be present in the current Core-derived allowed_actions"},
             {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Exact recovery selection and authorization", {
                                                                                                                         {"attempt_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Existing original attempt identifier"},
                                                                                                                         {"recovery_provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact distinct recovery provider"},
@@ -375,6 +376,7 @@ RPCHelpMan resolvepaymastersession()
                                                                                                                         {"prepare_only", RPCArg::Type::BOOL, RPCArg::Default{false}, "Stop after validating and persisting the exact authorization commitment"},
                                                                                                                         {"retry_transport", RPCArg::Type::BOOL, RPCArg::Default{false}, "Explicitly retry failed recovery transport without renewing financial authority"},
                                                                                                                         {"recovery_authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact commitment required before signing user inputs"},
+                                                                                                                        {"authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact provider-first payment commitment required for publish"},
                                                                                                                     }},
         },
         RPCResult{RPCResult::Type::OBJ, "", "Authoritative local recovery state", {
@@ -421,9 +423,9 @@ RPCHelpMan resolvepaymastersession()
             if (!wallet) return UniValue::VNULL;
             const std::string action = request.params[1].get_str();
             if (action != "refresh" && action != "retry_same" && action != "fallback" &&
-                action != "abandon_unsigned" && action != "cancel_to_self") {
+                action != "abandon_unsigned" && action != "publish" && action != "cancel_to_self") {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                   "action must be refresh, retry_same, fallback, abandon_unsigned, or cancel_to_self");
+                                   "action must be refresh, retry_same, fallback, abandon_unsigned, publish, or cancel_to_self");
             }
 
             UniValue options{UniValue::VOBJ};
@@ -435,7 +437,8 @@ RPCHelpMan resolvepaymastersession()
                              {"maximum_recovery_service_fee_cents", UniValueType(UniValue::VNUM)},
                              {"prepare_only", UniValueType(UniValue::VBOOL)},
                              {"retry_transport", UniValueType(UniValue::VBOOL)},
-                             {"recovery_authorization_commitment", UniValueType(UniValue::VSTR)}},
+                             {"recovery_authorization_commitment", UniValueType(UniValue::VSTR)},
+                             {"authorization_commitment", UniValueType(UniValue::VSTR)}},
                             /*fAllowNull=*/true, /*fStrict=*/true);
 
             ClientRecoveryOptions parsed;
@@ -444,6 +447,7 @@ RPCHelpMan resolvepaymastersession()
             if (!options.find_value("recovery_offer_id").isNull()) parsed.offer_id = ParseHashO(options, "recovery_offer_id");
             if (!options.find_value("maximum_recovery_service_fee_cents").isNull()) parsed.maximum_fee = options.find_value("maximum_recovery_service_fee_cents").getInt<int64_t>();
             if (!options.find_value("recovery_authorization_commitment").isNull()) parsed.authorization_commitment = ParseHashO(options, "recovery_authorization_commitment");
+            if (!options.find_value("authorization_commitment").isNull()) parsed.publication_commitment = ParseHashO(options, "authorization_commitment");
             parsed.prepare_only = options.find_value("prepare_only").isTrue();
             parsed.retry_transport = options.find_value("retry_transport").isTrue();
             return ToJSON(ResolvePaymasterSession(context, *wallet, ParseClientSessionLookup(request.params[0].get_obj()), action, parsed));

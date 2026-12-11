@@ -1371,28 +1371,22 @@ bool PaymasterStore::AcceptClientAuthorization(
     return true;
 }
 
-bool PaymasterStore::StoreClientProviderFirstResponse(
-    const uint256& attempt_id, const ProviderFirstSignatureResponse& response, int64_t now, std::string& error)
+bool paymaster_store::internal::ValidateClientProviderFirstResponse(
+    WalletBatch& batch, const PaymentSession& session, const ProviderAttempt& attempt,
+    const ProviderFirstSignatureResponse& response, int64_t now, PaymasterQuoteRequest& quote_request,
+    PaymasterQuoteResponse& quote_response, CollaborativePSBTTemplate& trusted, std::string& error)
 {
-    error.clear();
-    LOCK(m_wallet.cs_wallet);
-    WalletBatch batch{m_wallet.GetDatabase()};
-    PaymentSession session;
-    ProviderAttempt attempt;
     ProviderFirstSignatureRequest approval;
-    if (batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
-        attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION || attempt.state != AttemptState::QUOTED ||
-        !GetSessionBySessionId(attempt.session_id, session) || session.provider_side || IsTerminal(session.state) ||
-        std::count(session.attempt_ids.begin(), session.attempt_ids.end(), attempt_id) != 1 ||
+    if (attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION || session.provider_side ||
+        session.session_id != attempt.session_id || session.user_inputs != attempt.client_manifest.user_dd_inputs ||
+        session.canonical_request_hash != attempt.client_manifest.canonical_request_hash ||
+        std::count(session.attempt_ids.begin(), session.attempt_ids.end(), attempt.attempt_id) != 1 ||
+        !HasAcceptedClientManifest(attempt, now) || attempt.client_manifest_accepted_at > session.updated_at ||
         batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, approval) != DatabaseReadStatus::FOUND ||
-        approval.client_manifest_id != attempt.accepted_client_manifest_id || attempt.client_manifest_accepted_at <= 0 ||
-        !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() || !attempt.final_txid.IsNull()) {
+        approval.client_manifest_id != attempt.accepted_client_manifest_id) {
         error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
         return false;
     }
-    PaymasterQuoteRequest quote_request;
-    PaymasterQuoteResponse quote_response;
-    CollaborativePSBTTemplate trusted;
     if (!LoadAttemptAuthorizationArtifacts(attempt, quote_request, quote_response, trusted, error) ||
         !ValidateClientAuthorizationManifest(attempt.client_manifest, quote_request.intent, quote_response.quote,
                                              attempt.capacity_snapshot, trusted, error) ||
@@ -1404,6 +1398,29 @@ bool PaymasterStore::StoreClientProviderFirstResponse(
         if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_INVALID_RESPONSE";
         return false;
     }
+    return true;
+}
+
+bool PaymasterStore::StoreClientProviderFirstResponse(
+    const uint256& attempt_id, const ProviderFirstSignatureResponse& response, int64_t now, std::string& error)
+{
+    error.clear();
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    ProviderAttempt attempt;
+    if (batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
+        attempt.state != AttemptState::QUOTED || !GetSessionBySessionId(attempt.session_id, session) ||
+        IsTerminal(session.state) || !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() ||
+        !attempt.final_txid.IsNull()) {
+        error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
+        return false;
+    }
+    PaymasterQuoteRequest quote_request;
+    PaymasterQuoteResponse quote_response;
+    CollaborativePSBTTemplate trusted;
+    if (!ValidateClientProviderFirstResponse(batch, session, attempt, response, now,
+            quote_request, quote_response, trusted, error)) return false;
     ProviderFirstSignatureResponse saved;
     const auto status{batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, saved)};
     if (status == DatabaseReadStatus::FOUND && CanonicalBytes(saved) == CanonicalBytes(response)) return true;

@@ -83,6 +83,11 @@ bool ValidateFinalCollaborativeTransaction(
     const CollaborativePSBTTemplate& trusted_template,
     std::string& error);
 
+/** Match the provider's final witnesses to its authenticated provider-only PSBT. */
+bool ValidateProviderFirstFinalWitnesses(const CMutableTransaction& transaction,
+    const CollaborativePSBTTemplate& trusted, const PartiallySignedTransaction& provider_psbt,
+    std::string& error);
+
 bool IsInputOwnedBy(InputRole role, SigningParty party);
 
 /** Domain-separated identifier for the exact unsigned transaction, resolved

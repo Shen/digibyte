@@ -454,6 +454,12 @@ bool LoadClientSessionView(PaymasterStore& store,
                 SerializeTransaction(
                     *view.provider_result->final_transaction) ==
                     view.attempt->final_transaction;
+            if (view.attempt->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+                CMutableTransaction validated;
+                view.has_retriable_final = ValidateClientFinalForExecution(
+                    *view.attempt, CTransaction{decoded}.GetWitnessHash(), validated, error);
+                if (!view.has_retriable_final) return false;
+            }
         } catch (const std::ios_base::failure&) {
             error = "PAYMASTER_PERSISTED_FINAL_ARTIFACT_CORRUPT";
             return false;
@@ -515,6 +521,11 @@ bool LoadClientSessionView(PaymasterStore& store,
             (view.artifact == "none" && early_session && !restore_uncertain &&
              std::all_of(attempts.begin(), attempts.end(), IsUnsignedAttempt))) {
             view.allowed_actions.push_back("abandon_unsigned");
+        }
+        if (view.attempt && view.attempt->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST &&
+            (view.has_retriable_final ||
+             (!restore_uncertain && store.CanPublishClientProviderFirstPayment(session, *view.attempt, now)))) {
+            view.allowed_actions.push_back("publish");
         }
         if (view.attempt && view.artifact == "user_psbt" &&
             (view.attempt->retry_until <= 0 || now <= view.attempt->retry_until)) {

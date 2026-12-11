@@ -3,6 +3,17 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Client publication of provider-first payments (2026-12-11)
+
+A focused Windows x64 Release rebuild passed 16 native cases with 1,044
+assertions. The relinked daemon passed paid and publicly sponsored publication
+through RPC with the provider service stopped, including exact retry, a
+mismatched commitment, confirmation, and a single service-fee debit. The
+sponsored case also restarted the client with wallet broadcasting disabled,
+verified that unsigned cancellation remained available, then re-enabled
+broadcasting and published the retained payment. The legacy paid privacy
+Regtest passed on the same daemon.
+
 ## Offline provider-first cancellation (2026-12-11)
 
 A focused Windows x64 Release rebuild passed 11 native cases with 365

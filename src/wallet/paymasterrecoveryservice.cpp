@@ -981,7 +981,8 @@ void ReceiveAvailableClientResults(WalletContext& context, CWallet& wallet,
             throw ApplicationError(ErrorKind::WALLET, status == DatabaseReadStatus::UNSUPPORTED_VERSION
                 ? "PAYMASTER_UNSUPPORTED_PERSISTED_VERSION" : "PAYMASTER_ATTEMPT_DATABASE_READ");
     }
-    const bool payment_signed = !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty();
+    const bool payment_signed = attempt.SigningOrder() == CollaborativeSigningOrder::USER_FIRST &&
+        (!attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty());
     std::string error;
     // Retain both families before any deeper local validation or index wait.
     // Leases are incarnation-bound and refcounted, not payment authority.
@@ -1021,9 +1022,9 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
 {
     CWallet* const wallet = &target;
     if (action != "refresh" && action != "retry_same" && action != "fallback" &&
-        action != "abandon_unsigned" && action != "cancel_to_self")
+        action != "abandon_unsigned" && action != "publish" && action != "cancel_to_self")
         throw ApplicationError(ErrorKind::INVALID_INPUT,
-            "action must be refresh, retry_same, fallback, abandon_unsigned, or cancel_to_self");
+            "action must be refresh, retry_same, fallback, abandon_unsigned, publish, or cancel_to_self");
     PaymasterStore store{*wallet};
     DigiDollar::Paymaster::PaymentSession session;
     if (!FindClientSession(lookup, store, session)) ThrowClientSessionNotFound(store);
@@ -1109,6 +1110,29 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
             node->connman->CancelPaymasterOperation(wallet->m_paymaster_transport_owner.GetHex(), session.session_id.GetHex() + ":");
         }
         return CaptureClientSession(store, session, action);
+    }
+    if (action == "publish") {
+        std::string error;
+        uint256 txid;
+        if (!options.publication_commitment) {
+            throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_AUTHORIZATION_COMMITMENT_REQUIRED");
+        }
+        if (!store.CommitClientProviderFirstPayment(session.request_id, *options.publication_commitment, txid, error)) {
+            throw ApplicationError(ErrorKind::WALLET, error);
+        }
+        const auto executed{ExecuteDurableClientFinal(*wallet, txid, GetTime(), context.paymaster)};
+        if (!store.GetSessionByRequestId(session.request_id, session)) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_DATABASE_READ");
+        }
+        ClientRecoveryResult result{CaptureClientSession(store, session, action)};
+        result.txid = txid;
+        result.raw_transaction = paymaster_store::internal::CanonicalBytes(*executed.transaction);
+        result.broadcast = executed.relay_submitted;
+        std::string history_error;
+        if (!store.ReconcileClientPaymentHistory(session.request_id, history_error)) {
+            wallet->WalletLogPrintf("Paymaster published payment history update deferred: %s\n", history_error);
+        }
+        return result;
     }
 
     if (session.attempt_ids.empty()) {

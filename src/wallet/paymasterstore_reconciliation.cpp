@@ -554,17 +554,35 @@ bool PaymasterStore::ValidateClientDurableFinalForBroadcast(
                     error = "PAYMASTER_CLIENT_FINAL_AUTHORIZATION_REQUIRED";
                     return false;
                 }
-                PaymasterResult persisted_result;
-                if (!batch.ReadPaymasterResult(
-                        observed_attempt->commit_key,
-                        persisted_result)) {
-                    error = batch.HasPaymasterResult(
-                                observed_attempt->commit_key) ?
-                                "PAYMASTER_PERSISTED_RESULT_CORRUPT" :
-                                "PAYMASTER_FINAL_RESULT_MISSING";
-                    return false;
+                if (observed_attempt->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+                    ProviderFirstSignatureResponse response;
+                    PaymasterQuoteRequest quote_request;
+                    PaymasterQuoteResponse quote_response;
+                    CollaborativePSBTTemplate trusted;
+                    PartiallySignedTransaction provider_psbt;
+                    const int64_t observation_time{std::max(now, observed_attempt->updated_at)};
+                    if (observed_attempt->privacy_profile == PrivacyProfile::HIGH ||
+                        batch.ReadPaymasterProviderFirstResponse(observed_attempt->commit_key, response) != DatabaseReadStatus::FOUND ||
+                        !ValidateClientProviderFirstResponse(batch, session, *observed_attempt, response, observation_time,
+                            quote_request, quote_response, trusted, error) ||
+                        !DecodeRawPSBT(provider_psbt, MakeByteSpan(response.provider_psbt), error) ||
+                        !ValidateProviderFirstFinalWitnesses(selected.transaction, trusted, provider_psbt, error)) {
+                        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_CLIENT_FINAL_AUTHORITY";
+                        return false;
+                    }
+                } else {
+                    PaymasterResult persisted_result;
+                    if (!batch.ReadPaymasterResult(
+                            observed_attempt->commit_key,
+                            persisted_result)) {
+                        error = batch.HasPaymasterResult(
+                                    observed_attempt->commit_key) ?
+                                    "PAYMASTER_PERSISTED_RESULT_CORRUPT" :
+                                    "PAYMASTER_FINAL_RESULT_MISSING";
+                        return false;
+                    }
+                    persisted_payment_result = std::move(persisted_result);
                 }
-                persisted_payment_result = std::move(persisted_result);
                 UserAuthorizationRecord authorization;
                 if (!batch.ReadPaymasterUserAuthorization(
                         observed_attempt->commit_key, authorization)) {
@@ -608,31 +626,24 @@ bool PaymasterStore::ValidateClientDurableFinalForBroadcast(
     }
 
     if (payment_attempt) {
-        if (!persisted_payment_result) {
-            error = "PAYMASTER_FINAL_RESULT_MISSING";
-            return false;
-        }
-        const PaymasterResult& persisted_result =
-            *persisted_payment_result;
-        if (!ValidatePaymasterResult(
-                persisted_result, Params().GenesisBlock().GetHash(),
-                payment_attempt->provider_id,
-                payment_attempt->commit_key,
-                payment_attempt->provider_identity_key, 1, error) ||
-            (persisted_result.status !=
-                 PaymasterResultStatus::FINAL_COMMITTED &&
-             persisted_result.status !=
-                 PaymasterResultStatus::BROADCAST_ATTEMPTED) ||
-            !persisted_result.txid || *persisted_result.txid != txid ||
-            !persisted_result.raw_transaction_hash ||
-            *persisted_result.raw_transaction_hash != wtxid ||
-            !persisted_result.final_transaction ||
-            CanonicalBytes(*persisted_result.final_transaction) !=
-                final_bytes) {
-            if (error.empty()) {
-                error = "PAYMASTER_FINAL_RESULT_BINDING_MISMATCH";
+        if (persisted_payment_result) {
+            const PaymasterResult& persisted_result = *persisted_payment_result;
+            if (!ValidatePaymasterResult(
+                    persisted_result, Params().GenesisBlock().GetHash(),
+                    payment_attempt->provider_id,
+                    payment_attempt->commit_key,
+                    payment_attempt->provider_identity_key, 1, error) ||
+                (persisted_result.status != PaymasterResultStatus::FINAL_COMMITTED &&
+                 persisted_result.status != PaymasterResultStatus::BROADCAST_ATTEMPTED) ||
+                !persisted_result.txid || *persisted_result.txid != txid ||
+                !persisted_result.raw_transaction_hash || *persisted_result.raw_transaction_hash != wtxid ||
+                !persisted_result.final_transaction ||
+                CanonicalBytes(*persisted_result.final_transaction) != final_bytes) {
+                if (error.empty()) {
+                    error = "PAYMASTER_FINAL_RESULT_BINDING_MISMATCH";
+                }
+                return false;
             }
-            return false;
         }
         if (!user_authorization) {
             error = "PAYMASTER_USER_AUTHORIZATION_MISSING";
@@ -647,9 +658,8 @@ bool PaymasterStore::ValidateClientDurableFinalForBroadcast(
             }
             return false;
         }
-        // This exact final already has durable acceptance, signed user inputs
-        // and a provider result. A local clock rollback must not revoke that
-        // historical authority; keep every recorded acceptance-time bound.
+        // This exact final already has durable approval and both signatures.
+        // A clock rollback cannot revoke historical authority.
         const int64_t authorization_time =
             payment_attempt->client_manifest_accepted_at;
         const int64_t observation_time{

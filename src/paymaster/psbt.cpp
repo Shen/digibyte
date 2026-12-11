@@ -865,13 +865,7 @@ bool ValidateProviderCommitArtifacts(
             if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH";
             return false;
         }
-        for (size_t i{0}; i < decoded.vin.size(); ++i) {
-            if (IsInputOwnedBy(trusted.input_roles[i], SigningParty::PROVIDER) &&
-                decoded.vin[i].scriptWitness.stack != provider_psbt.inputs[i].final_script_witness.stack) {
-                error = "PAYMASTER_PROVIDER_FIRST_WITNESS_MISMATCH";
-                return false;
-            }
-        }
+        if (!ValidateProviderFirstFinalWitnesses(decoded, trusted, provider_psbt, error)) return false;
     }
     artifacts.final_transaction = std::move(decoded);
     artifacts.genesis_hash = request.intent.genesis_hash;
@@ -926,7 +920,7 @@ bool ValidateClientFinalForExecution(
 {
     error.clear();
     final_transaction = CMutableTransaction{};
-    if (attempt.version != ProviderAttempt::CURRENT_VERSION ||
+    if (!ProviderAttempt::SupportsVersion(attempt.version) ||
         attempt.final_txid.IsNull() || expected_wtxid.IsNull() ||
         attempt.final_transaction.empty() || attempt.user_signed_psbt.empty() ||
         attempt.client_manifest.manifest_id.IsNull() ||
@@ -962,9 +956,9 @@ bool ValidateClientFinalForExecution(
         error = "PAYMASTER_CLIENT_FINAL_USER_PSBT_ENCODING";
         return false;
     }
-    if (!ValidateCollaborativePSBT(
-            user_psbt, trusted, CollaborativeSignatureStage::USER_SIGNED,
-            error)) {
+    const auto stage{attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST
+        ? CollaborativeSignatureStage::FULLY_SIGNED : CollaborativeSignatureStage::USER_SIGNED};
+    if (!ValidateCollaborativePSBT(user_psbt, trusted, stage, error)) {
         return false;
     }
 
@@ -987,7 +981,14 @@ bool ValidateClientFinalForExecution(
         error = "PAYMASTER_CLIENT_FINAL_AUTHORIZATION_MISMATCH";
         return false;
     }
-    if (!ValidateFinalCollaborativeTransaction(
+    if (stage == CollaborativeSignatureStage::FULLY_SIGNED) {
+        CMutableTransaction extracted;
+        if (!FinalizeAndExtractPSBT(user_psbt, extracted) ||
+            SerializeExact(extracted) != attempt.final_transaction) {
+            error = "PAYMASTER_CLIENT_FINAL_AUTHORIZATION_MISMATCH";
+            return false;
+        }
+    } else if (!ValidateFinalCollaborativeTransaction(
             decoded, attempt.final_txid, expected_wtxid, trusted, error)) {
         return false;
     }
@@ -1166,6 +1167,25 @@ bool ValidateFinalCollaborativeTransaction(
         SerializeExact(extracted) != SerializeExact(final_transaction)) {
         error = "PAYMASTER_FINAL_TRANSACTION_MISMATCH";
         return false;
+    }
+    return true;
+}
+
+bool ValidateProviderFirstFinalWitnesses(const CMutableTransaction& transaction,
+    const CollaborativePSBTTemplate& trusted, const PartiallySignedTransaction& provider_psbt,
+    std::string& error)
+{
+    if (transaction.vin.size() != trusted.input_roles.size() ||
+        provider_psbt.inputs.size() != trusted.input_roles.size()) {
+        error = "PAYMASTER_PROVIDER_FIRST_WITNESS_MISMATCH";
+        return false;
+    }
+    for (size_t i{0}; i < transaction.vin.size(); ++i) {
+        if (IsInputOwnedBy(trusted.input_roles[i], SigningParty::PROVIDER) &&
+            transaction.vin[i].scriptWitness.stack != provider_psbt.inputs[i].final_script_witness.stack) {
+            error = "PAYMASTER_PROVIDER_FIRST_WITNESS_MISMATCH";
+            return false;
+        }
     }
     return true;
 }

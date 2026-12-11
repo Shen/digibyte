@@ -437,6 +437,12 @@ public:
     bool StoreClientProviderFirstResponse(
         const uint256& attempt_id, const DigiDollar::Paymaster::ProviderFirstSignatureResponse& response,
         int64_t now, std::string& error);
+    bool CanPublishClientProviderFirstPayment(const DigiDollar::Paymaster::PaymentSession& session,
+        const DigiDollar::Paymaster::ProviderAttempt& attempt, int64_t now) const;
+    /** Sign under the cancellation lock and commit the exact final before its
+     * transaction ID can be handed to the node's durable execution path. */
+    bool CommitClientProviderFirstPayment(const std::string& request_id, const uint256& manifest_id,
+        uint256& txid, std::string& error);
     bool GetAttempt(const uint256& attempt_id,
                     DigiDollar::Paymaster::ProviderAttempt& attempt) const;
     bool GetAttemptByTemplateCommitment(

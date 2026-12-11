@@ -13,7 +13,9 @@
 #include <digidollar/digidollar.h>
 #include <digidollar/validation.h>
 #include <hash.h>
+#include <interfaces/chain.h>
 #include <kernel/cs_main.h>
+#include <net.h>
 #include <node/context.h>
 #include <paymaster/protocol.h>
 #include <paymaster/psbt.h>
@@ -1405,6 +1407,210 @@ bool PaymasterStore::StoreClientResultInternal(const PaymasterResult& result,
     }
     if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, authorization_risk, error)) return false;
     record_rejection();
+    return true;
+}
+
+namespace {
+struct ProviderFirstClientSigning {
+    CollaborativePSBTTemplate trusted_template;
+    PartiallySignedTransaction provider_psbt;
+    int64_t deadline{0};
+    ClientFeeLedger ledger;
+    bool write_ledger{false};
+    std::vector<InputReservation> reservations;
+};
+
+bool PrepareProviderFirstClientSigning(CWallet& wallet, WalletBatch& batch, const PaymentSession& session,
+    const ProviderAttempt& attempt, int64_t now, ProviderFirstClientSigning& signing, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (session.provider_side || IsTerminal(session.state) || session.pending_phase != PendingPhase::NONE ||
+        !session.final_txid.IsNull() || !session.recovery_txid.IsNull() ||
+        attempt.state != AttemptState::QUOTED || !attempt.final_txid.IsNull() ||
+        !attempt.final_transaction.empty() || !attempt.user_signed_psbt.empty() ||
+        (session.state != SessionState::AUTHORIZED && session.state != SessionState::AWAITING_USER_SIGNATURE)) {
+        error = "PAYMASTER_PROVIDER_FIRST_CLIENT_FINAL_STATE";
+        return false;
+    }
+    if (attempt.privacy_profile == PrivacyProfile::HIGH) {
+        // The current node relay can fall back to ordinary announcement when
+        // the Dandelion stem path is unavailable.
+        error = "PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE";
+        return false;
+    }
+    if (!wallet.GetBroadcastTransactions()) {
+        error = "PAYMASTER_WALLET_BROADCAST_DISABLED";
+        return false;
+    }
+    if (wallet.IsLocked()) {
+        error = "PAYMASTER_WALLET_LOCKED";
+        return false;
+    }
+    auto* node = wallet.chain().context();
+    if (!node || !node->connman || !node->connman->GetNetworkActive() ||
+        !node->chainman || !wallet.chain().isReadyToBroadcast()) {
+        error = "PAYMASTER_FINAL_BROADCAST_DEFERRED";
+        return false;
+    }
+    signing.deadline = std::min({attempt.quote_expires_at, attempt.client_manifest.expires_at,
+        attempt.capacity_snapshot.expires_at, attempt.retry_until});
+    if (now < attempt.updated_at || !IsPaymasterAuthorizationCurrent(signing.deadline, now)) {
+        error = "PAYMASTER_CLIENT_AUTHORIZATION_EXPIRED";
+        return false;
+    }
+    ProviderFirstSignatureResponse response;
+    const auto status{batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, response)};
+    if (status != DatabaseReadStatus::FOUND) {
+        error = status == DatabaseReadStatus::NOT_FOUND ? "PAYMASTER_PROVIDER_FIRST_RESPONSE_PENDING"
+                                                       : "PAYMASTER_PROVIDER_FIRST_RESPONSE_CONFLICT";
+        return false;
+    }
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    if (!ValidateClientProviderFirstResponse(batch, session, attempt, response, now, request, quote,
+            signing.trusted_template, error) ||
+        !DecodeRawPSBT(signing.provider_psbt, MakeByteSpan(response.provider_psbt), error) ||
+        !RequireNoClientAuthorizationEvidence(batch, session, error) ||
+        !ValidateClientAuthorizationOwnership(wallet, attempt.client_manifest, error) ||
+        !CheckPaymasterNewSignatureInputs(wallet, session.user_inputs, error, InputRole::USER_DD)) return false;
+
+    PaymasterCapacityRequest capacity_request;
+    PaymasterCapacityProof capacity_proof;
+    try {
+        SpanReader request_stream{::PROTOCOL_VERSION, attempt.capacity_request};
+        SpanReader proof_stream{::PROTOCOL_VERSION, attempt.capacity_snapshot.capacity_proof};
+        request_stream >> capacity_request;
+        proof_stream >> capacity_proof;
+        if (!request_stream.empty() || !proof_stream.empty()) {
+            throw std::ios_base::failure("trailing client capacity authority data");
+        }
+    } catch (const std::ios_base::failure&) {
+        error = "PAYMASTER_CAPACITY_SNAPSHOT_ENCODING";
+        return false;
+    }
+    if (!ValidateCapacityProofAgainstChainstate(capacity_proof, capacity_request,
+            attempt.provider_identity_key, *node->chainman, now, error)) return false;
+
+    for (const COutPoint& input : session.user_inputs) {
+        InputReservation reservation;
+        if (batch.ReadPaymasterReservationWithStatus(input, reservation) != DatabaseReadStatus::FOUND ||
+            reservation.session_id != session.session_id || reservation.request_id != session.request_id ||
+            reservation.role != ReservationRole::USER_DD || reservation.authorization_may_exist) {
+            error = "PAYMASTER_PROVIDER_FIRST_CLIENT_RESERVATION_CONFLICT";
+            return false;
+        }
+        reservation.authorization_may_exist = true;
+        signing.reservations.push_back(std::move(reservation));
+    }
+    const DDCents fee{attempt.client_manifest.service_fee};
+    ClientSafetyPolicy policy;
+    const bool have_policy{batch.ReadPaymasterClientSafetyPolicy(policy)};
+    const auto ledger_status{batch.ReadPaymasterClientFeeLedgerWithStatus(signing.ledger)};
+    const bool have_ledger{ledger_status == DatabaseReadStatus::FOUND};
+    if ((!have_policy && batch.HasPaymasterClientSafetyPolicy()) ||
+        (ledger_status != DatabaseReadStatus::NOT_FOUND && !have_ledger) || have_policy != have_ledger) {
+        error = "PAYMASTER_INVALID_CLIENT_SAFETY_STATE";
+        return false;
+    }
+    if (have_policy && !CheckClientServiceFee(policy, attempt.client_manifest.recipient_amount, fee, error)) return false;
+    const auto reservation = std::find_if(signing.ledger.reservations.begin(), signing.ledger.reservations.end(),
+        [&](const ClientFeeReservation& entry) { return entry.commit_key == attempt.commit_key; });
+    if (reservation == signing.ledger.reservations.end() && fee.value == 0) return true;
+    if (reservation == signing.ledger.reservations.end() || reservation->service_fee != fee ||
+        reservation->state != BudgetReservationState::RESERVED) {
+        error = "PAYMASTER_CLIENT_FEE_RESERVATION_MISSING";
+        return false;
+    }
+    signing.write_ledger = true;
+    return SpendClientFee(signing.ledger, attempt.commit_key, now, error);
+}
+} // namespace
+
+bool PaymasterStore::CanPublishClientProviderFirstPayment(const PaymentSession& session,
+    const ProviderAttempt& attempt, int64_t now) const
+{
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    ProviderFirstClientSigning signing;
+    std::string error;
+    return PrepareProviderFirstClientSigning(m_wallet, batch, session, attempt, now, signing, error);
+}
+
+bool PaymasterStore::CommitClientProviderFirstPayment(const std::string& request_id, const uint256& manifest_id,
+    uint256& txid, std::string& error)
+{
+    error.clear();
+    txid.SetNull();
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    ProviderAttempt attempt;
+    if (!batch.ReadPaymasterSession(request_id, session) || session.provider_side ||
+        session.attempt_ids.empty() || !batch.ReadPaymasterAttempt(session.attempt_ids.back(), attempt) ||
+        attempt.session_id != session.session_id || attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION) {
+        error = "PAYMASTER_ATTEMPT_NOT_FOUND";
+        return false;
+    }
+    if (manifest_id.IsNull() || manifest_id != attempt.accepted_client_manifest_id) {
+        error = "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH";
+        return false;
+    }
+    if (!session.final_txid.IsNull() && session.final_txid == attempt.final_txid && !attempt.final_transaction.empty()) {
+        // The execution path authenticates these persisted bytes again.
+        txid = session.final_txid;
+        return true;
+    }
+    bool restore_uncertain{false};
+    if (!CheckClientRestoreUncertainty(session, restore_uncertain, error)) return false;
+    if (restore_uncertain) {
+        error = "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN";
+        return false;
+    }
+    LOCK(cs_main);
+    const int64_t now{GetTime()};
+    ProviderFirstClientSigning signing;
+    if (!PrepareProviderFirstClientSigning(m_wallet, batch, session, attempt, now, signing, error)) return false;
+    PartiallySignedTransaction final_psbt{signing.provider_psbt};
+    if (!SignCollaborativePSBTForParty(m_wallet, final_psbt, signing.trusted_template, SigningParty::USER,
+            CollaborativeSigningOrder::PROVIDER_FIRST, signing.deadline - 1, error)) return false;
+    CMutableTransaction final_transaction;
+    if (!FinalizeAndExtractPSBT(final_psbt, final_transaction) ||
+        !ValidateProviderFirstFinalWitnesses(final_transaction, signing.trusted_template, signing.provider_psbt, error)) {
+        if (error.empty()) error = "PAYMASTER_CLIENT_FINALIZATION_FAILED";
+        return false;
+    }
+    if (!IsPaymasterAuthorizationCurrent(signing.deadline, GetTime())) {
+        error = "PAYMASTER_CLIENT_AUTHORIZATION_EXPIRED";
+        return false;
+    }
+    if (!ApplyState(session, SessionState::AUTHORIZED, StateRule::WORKFLOW) ||
+        !ApplyState(session, SessionState::PENDING_PROVIDER, StateRule::WORKFLOW) ||
+        !ApplyState(attempt, AttemptState::USER_SIGNED, StateRule::WORKFLOW) ||
+        !ApplyState(attempt, AttemptState::PROVIDER_SIGNED, StateRule::PROVIDER_FINAL) ||
+        !ApplyState(attempt, AttemptState::FINAL_COMMITTED, StateRule::WORKFLOW)) {
+        error = "PAYMASTER_INVALID_CLIENT_FINAL_TRANSITION";
+        return false;
+    }
+    attempt.user_signed_psbt = CanonicalBytes(final_psbt);
+    attempt.final_transaction = CanonicalBytes(CTransaction{final_transaction});
+    attempt.final_txid = CTransaction{final_transaction}.GetHash();
+    attempt.updated_at = now;
+    session.final_txid = attempt.final_txid;
+    session.pending_phase = PendingPhase::PROVIDER_SIGNED_KNOWN;
+    session.updated_at = now;
+    const UserAuthorizationRecord authorization{UserAuthorizationRecord::CURRENT_VERSION,
+        attempt.commit_key, attempt.attempt_id, Hash(attempt.user_signed_psbt), now, attempt.retry_until};
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterAttempt(attempt) || !batch.WritePaymasterSession(session) ||
+        !batch.WritePaymasterUserAuthorization(authorization, false) ||
+        (signing.write_ledger && !batch.WritePaymasterClientFeeLedger(signing.ledger))) {
+        return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    }
+    for (const InputReservation& reservation : signing.reservations) {
+        if (!batch.WritePaymasterReservation(reservation)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    }
+    if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, true, error)) return false;
+    txid = session.final_txid;
     return true;
 }
 
