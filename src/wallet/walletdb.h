@@ -41,6 +41,7 @@ struct ProviderFinanceQuery;
 struct ProviderFinanceReport;
 struct ProviderFirstSignatureRequest;
 struct ProviderFirstSignatureResponse;
+struct PaymasterFeeReplacementHistory;
 } // namespace DigiDollar::Paymaster
 
 namespace wallet {
@@ -532,6 +533,9 @@ public:
         const uint256& commit_key, const DigiDollar::Paymaster::ProviderFirstSignatureResponse& response);
     DatabaseReadStatus ReadPaymasterProviderFirstResponse(
         const uint256& commit_key, DigiDollar::Paymaster::ProviderFirstSignatureResponse& response);
+    bool WritePaymasterFeeReplacementHistory(const DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history);
+    DatabaseReadStatus ReadPaymasterFeeReplacementHistory(
+        const uint256& commit_key, DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history);
     bool WritePaymasterRecovery(const DigiDollar::Paymaster::SelfRecoveryRecord& recovery, bool overwrite = false);
     DatabaseReadStatus ReadPaymasterRecoveryWithStatus(
         const std::string& request_id,

@@ -32,6 +32,12 @@ Another 91 focused builder and wire tests exercised the provider's signed
 reply. The reply authenticated the exact approval and its provider-only
 witnesses. Altering the PSBT invalidated the reply.
 
+A focused rebuild passed 148 builder, wire and provider-policy tests,
+including ordered history validation and the highest-fee reservation for
+sequential conflicting variants. The wallet store units compiled with the
+checkpointed provider and client signature paths. Transport and confirmation
+accounting still need end-to-end verification.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

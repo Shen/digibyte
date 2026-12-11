@@ -764,6 +764,30 @@ DatabaseReadStatus WalletBatch::ReadPaymasterProviderFirstResponse(
         ? DatabaseReadStatus::FOUND : DatabaseReadStatus::READ_ERROR;
 }
 
+bool WalletBatch::WritePaymasterFeeReplacementHistory(const DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history)
+{
+    using namespace DigiDollar::Paymaster;
+    return PaymasterCheckpointInTransaction(this) && history.version == PaymasterFeeReplacementHistory::CURRENT_VERSION &&
+        !history.commit_key.IsNull() && !history.variants.empty() &&
+        history.variants.size() <= PaymasterFeeReplacementHistory::MAX_VARIANTS &&
+        WritePaymasterIC(std::make_pair(std::string{"pmfeereplacements"}, history.commit_key), history, true);
+}
+
+DatabaseReadStatus WalletBatch::ReadPaymasterFeeReplacementHistory(
+    const uint256& commit_key, DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history)
+{
+    using namespace DigiDollar::Paymaster;
+    history = {};
+    if (commit_key.IsNull()) return DatabaseReadStatus::READ_ERROR;
+    StrictPaymasterDirectRecord<PaymasterFeeReplacementHistory> decoded;
+    const auto status = m_batch->ReadWithStatus(std::make_pair(std::string{"pmfeereplacements"}, commit_key), decoded);
+    if (status != DatabaseReadStatus::FOUND) return status;
+    if (decoded.version != PaymasterFeeReplacementHistory::CURRENT_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    if (decoded.commit_key != commit_key || decoded.variants.empty()) return DatabaseReadStatus::READ_ERROR;
+    history = std::move(decoded);
+    return DatabaseReadStatus::FOUND;
+}
+
 bool WalletBatch::WritePaymasterSession(const DigiDollar::Paymaster::PaymentSession& session, bool overwrite)
 {
     if (!DigiDollar::Paymaster::IsCanonicalRequestId(session.request_id) ||

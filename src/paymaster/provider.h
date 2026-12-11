@@ -142,7 +142,11 @@ struct ProviderBudgetReservation {
     int64_t reserved_at{0};
     int64_t updated_at{0};
     std::vector<uint256> additional_recipient_buckets;
+    DGBSatoshis replacement_network_fee;
 
+    bool HasReplacementLiability() const { return (version & FEE_REPLACEMENT_VERSION_FLAG) != 0; }
+    uint16_t BaseVersion() const { return version & ~FEE_REPLACEMENT_VERSION_FLAG; }
+    CAmount OutstandingNetworkFee() const { return HasReplacementLiability() ? replacement_network_fee.value : network_fee.value; }
     bool HasValidRecipientBuckets() const;
     bool HasRecipientBucket(const uint256& bucket) const;
     bool MatchesRecipientBuckets(Span<const uint256> buckets) const;
@@ -155,10 +159,15 @@ struct ProviderBudgetReservation {
                   obj.network_fee, obj.recipient_bucket, obj.netgroup_bucket,
             Using<EnumByteFormatter<static_cast<uint8_t>(BudgetReservationState::RELEASED)>>(obj.state),
             obj.reserved_at, obj.updated_at);
-        if (obj.version == SPONSORED_BATCH_VERSION) {
+        if (obj.BaseVersion() == SPONSORED_BATCH_VERSION) {
             READWRITE(Using<BoundedVectorFormatter<MAX_PAYMENT_BATCH_RECIPIENTS - 1>>(obj.additional_recipient_buckets));
         } else {
             SER_READ(obj, obj.additional_recipient_buckets.clear());
+        }
+        if (obj.HasReplacementLiability()) {
+            READWRITE(obj.replacement_network_fee);
+        } else {
+            SER_READ(obj, obj.replacement_network_fee = DGBSatoshis{});
         }
     }
 };
@@ -952,6 +961,12 @@ bool ReserveProviderBudgetForRecipients(ProviderBudgetLedger& ledger,
                                         const uint256& commit_key, DGBSatoshis network_fee,
                                         Span<const uint256> recipient_buckets, int64_t now,
                                         std::string& error, const uint256& netgroup_bucket);
+/** Raise the one live liability for a conflicting variant. Wallet callers
+ * must persist the resulting ledger and the bound signature evidence together
+ * before releasing any provider witness. */
+bool ReserveProviderReplacementBudget(ProviderBudgetLedger& ledger, const ProviderSafetyPolicy& policy,
+                                      const uint256& commit_key, DGBSatoshis fee,
+                                      DGBSatoshis authorized_cap, int64_t now, std::string& error);
 bool SpendProviderBudget(ProviderBudgetLedger& ledger,
                          const uint256& commit_key,
                          int64_t now,

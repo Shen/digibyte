@@ -250,6 +250,19 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     BOOST_REQUIRE_MESSAGE(ValidatePaymasterFeeReplacementResponse(response, approval, intent, quote, source,
         provider_identity_key, 120, verified, error), error);
     BOOST_CHECK(verified.inputs.front().final_script_witness.IsNull());
+    PaymasterFeeReplacementHistory history;
+    history.commit_key = GetPaymasterCommitKey(quote.provider_id, intent.client_nonce, quote.intent_hash,
+        quote.quote_id, quote.template_commitment);
+    history.variants.push_back({approval, response, {}});
+    std::vector<uint256> variants;
+    BOOST_REQUIRE_MESSAGE(ValidatePaymasterFeeReplacementHistory(history, intent, quote, source,
+        provider_identity_key, 120, variants, error), error);
+    BOOST_REQUIRE_EQUAL(variants.size(), 1U);
+    BOOST_CHECK(variants.front() == CTransaction{*first.psbt.tx}.GetHash());
+    history.variants.push_back(history.variants.front());
+    BOOST_CHECK(!ValidatePaymasterFeeReplacementHistory(history, intent, quote, source,
+        provider_identity_key, 120, variants, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_HISTORY_BINDING");
     response.provider_psbt.back() ^= 1;
     BOOST_CHECK(!ValidatePaymasterFeeReplacementResponse(response, approval, intent, quote, source,
         provider_identity_key, 120, verified, error));

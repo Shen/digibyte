@@ -363,7 +363,42 @@ uint256 GetPaymasterFeeReplacementResponseHash(const PaymasterFeeReplacementResp
 bool ValidatePaymasterFeeReplacementResponse(const PaymasterFeeReplacementResponse& response,
     const PaymasterFeeReplacementApproval& approval, const PaymentIntent& intent, const PaymasterQuote& quote,
     const CollaborativePSBTTemplate& original, const XOnlyPubKey& provider_identity,
-    int64_t now, PartiallySignedTransaction& signed_psbt, std::string& error);
+    int64_t now, PartiallySignedTransaction& signed_psbt, std::string& error,
+    CollaborativePSBTTemplate* replacement = nullptr);
+
+/** Durable original-order variant. A client can retain the approval before
+ * receiving the provider witnesses, then retain a final before publication. */
+struct PaymasterFeeReplacementVariant {
+    PaymasterFeeReplacementApproval approval;
+    std::optional<PaymasterFeeReplacementResponse> response;
+    std::vector<unsigned char> final_transaction;
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementVariant, obj)
+    {
+        READWRITE(obj.approval, Using<OptionalFieldFormatter<PaymasterFeeReplacementResponse>>(obj.response),
+                  Using<BoundedVectorFormatter<MAX_DIRECT_MESSAGE_BYTES>>(obj.final_transaction));
+    }
+};
+
+struct PaymasterFeeReplacementHistory {
+    static constexpr uint16_t CURRENT_VERSION{1};
+    static constexpr size_t MAX_VARIANTS{16};
+
+    uint16_t version{CURRENT_VERSION};
+    uint256 commit_key;
+    std::vector<PaymasterFeeReplacementVariant> variants;
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementHistory, obj)
+    {
+        READWRITE(obj.version, obj.commit_key, Using<BoundedVectorFormatter<MAX_VARIANTS>>(obj.variants));
+    }
+};
+
+/** Rebuild the ordered variants from the original authenticated quote and
+ * compare all retained evidence, including any exact final transaction. */
+bool ValidatePaymasterFeeReplacementHistory(const PaymasterFeeReplacementHistory& history,
+    const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
+    const XOnlyPubKey& provider_identity, int64_t now, std::vector<uint256>& txids, std::string& error);
 
 uint256 GetProviderFirstInputApprovalHash(const ProviderFirstSignatureRequest& request,
                                          const COutPoint& outpoint);

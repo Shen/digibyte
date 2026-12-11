@@ -354,9 +354,11 @@ uint256 GetPaymasterFeeReplacementResponseHash(const PaymasterFeeReplacementResp
 bool ValidatePaymasterFeeReplacementResponse(const PaymasterFeeReplacementResponse& response,
     const PaymasterFeeReplacementApproval& approval, const PaymentIntent& intent, const PaymasterQuote& quote,
     const CollaborativePSBTTemplate& original, const XOnlyPubKey& provider_identity,
-    int64_t now, PartiallySignedTransaction& signed_psbt, std::string& error)
+    int64_t now, PartiallySignedTransaction& signed_psbt, std::string& error,
+    CollaborativePSBTTemplate* replacement)
 {
     signed_psbt = {};
+    if (replacement) *replacement = {};
     if (response.version != PaymasterFeeReplacementResponse::CURRENT_VERSION ||
         response.genesis_hash != approval.genesis_hash || response.provider_id != approval.provider_id ||
         response.session_id != approval.session_id || response.approval_id != GetPaymasterFeeReplacementApprovalId(approval) ||
@@ -374,6 +376,64 @@ bool ValidatePaymasterFeeReplacementResponse(const PaymasterFeeReplacementRespon
         !DecodeCanonicalProviderPSBT(response.provider_psbt, candidate, error) ||
         !ValidateCollaborativePSBT(candidate, trusted, CollaborativeSignatureStage::PROVIDER_SIGNED, error)) return false;
     signed_psbt = std::move(candidate);
+    if (replacement) *replacement = std::move(trusted);
+    return true;
+}
+
+bool ValidatePaymasterFeeReplacementHistory(const PaymasterFeeReplacementHistory& history,
+    const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
+    const XOnlyPubKey& provider_identity, int64_t now, std::vector<uint256>& txids, std::string& error)
+{
+    txids.clear();
+    if (history.version != PaymasterFeeReplacementHistory::CURRENT_VERSION ||
+        history.commit_key.IsNull() || history.commit_key != GetPaymasterCommitKey(quote.provider_id, intent.client_nonce,
+            quote.intent_hash, quote.quote_id, quote.template_commitment) ||
+        history.variants.empty() || history.variants.size() > PaymasterFeeReplacementHistory::MAX_VARIANTS) {
+        error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+    uint256 predecessor_txid{quote.unsigned_txid};
+    DGBSatoshis predecessor_fee{quote.network_fee};
+    std::vector<uint256> validated;
+    validated.reserve(history.variants.size());
+    for (const auto& variant : history.variants) {
+        const auto& approval = variant.approval;
+        if (approval.expires_at <= 0 || approval.terms.predecessor_txid != predecessor_txid || approval.terms.predecessor_fee != predecessor_fee ||
+            (!variant.response && (&variant != &history.variants.back() || !variant.final_transaction.empty()))) {
+            error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+            return false;
+        }
+        // A retained approval remains evidence after expiry. Only the live
+        // signing path checks the current authorization deadline.
+        CollaborativePSBTTemplate trusted;
+        PartiallySignedTransaction provider_psbt;
+        if (variant.response) {
+            if (!ValidatePaymasterFeeReplacementResponse(*variant.response, approval, intent, quote, original,
+                    provider_identity, now, provider_psbt, error, &trusted)) return false;
+        } else if (!ValidatePaymasterFeeReplacementApproval(approval, intent, quote, original,
+                std::min(now, approval.expires_at - 1), trusted, error)) {
+            return false;
+        }
+        predecessor_txid = CTransaction{*trusted.psbt.tx}.GetHash();
+        predecessor_fee = approval.terms.network_fee;
+        validated.push_back(predecessor_txid);
+        if (variant.final_transaction.empty()) continue;
+
+        CMutableTransaction final;
+        try {
+            SpanReader stream{::PROTOCOL_VERSION, variant.final_transaction};
+            stream >> final;
+            if (!stream.empty()) throw std::ios_base::failure("trailing replacement transaction bytes");
+        } catch (const std::ios_base::failure&) {
+            error = "PAYMASTER_REPLACEMENT_FINAL_ENCODING";
+            return false;
+        }
+        const CTransaction transaction{final};
+        if (!ValidateFinalCollaborativeTransaction(final, predecessor_txid, transaction.GetWitnessHash(), trusted, error) ||
+            !ValidateProviderFirstFinalWitnesses(final, trusted, provider_psbt, error)) return false;
+    }
+    txids = std::move(validated);
+    error.clear();
     return true;
 }
 

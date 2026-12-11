@@ -19,9 +19,13 @@
 #include <string_view>
 #include <vector>
 
+class CTxMemPool;
 namespace wallet { class PaymasterInputConflictProof; }
 namespace wallet::paymaster_store::internal {
 using namespace DigiDollar::Paymaster;
+
+bool CheckFeeReplacementRelay(CTxMemPool& pool, const PaymasterFeeReplacementTerms& terms,
+                              const CollaborativePSBTTemplate& trusted, std::string& error);
 
 inline constexpr size_t MAX_RECOVERY_ENDPOINT_BYTES{512};
 inline constexpr int64_t CAPACITY_REPLAY_RETENTION_SECONDS{24 * 60 * 60};
