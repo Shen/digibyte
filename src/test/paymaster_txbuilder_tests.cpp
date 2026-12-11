@@ -870,21 +870,28 @@ BOOST_AUTO_TEST_CASE(marked_expiry_maturity_requires_unspent_funding_and_active_
     CCoinsView parent;
     CCoinsViewCache coins{&parent};
     coins.AddCoin(funding, Coin{previous_output, 99, false}, false);
-    coins.SetBestBlock(uint256S("a1320"));
+
+    const uint256 one_short = uint256S("a1319");
+    const uint256 exact_depth = uint256S("a1320");
 
     Consensus::Params consensus;
     consensus.DigiDollarHeight = 0;
     consensus.nDDActivationHeight = 650;
     consensus.dd_transfer_expiry_height = 1070;
-    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, 1319, coins));
-    const auto proof = ProveMaturePaymasterExpiry(trusted, consensus, 1320, coins);
+    coins.SetBestBlock(one_short);
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, one_short, 1319, coins));
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, exact_depth, 1320, coins));
+    coins.SetBestBlock(exact_depth);
+    const auto proof = ProveMaturePaymasterExpiry(trusted, consensus, exact_depth, 1320, coins);
     BOOST_REQUIRE(proof);
     BOOST_CHECK_EQUAL(proof->last_valid_height, 1080);
-    BOOST_CHECK(proof->tip == coins.GetBestBlock());
+    BOOST_CHECK(proof->tip == exact_depth);
 
     consensus.dd_transfer_expiry_height = 1081;
-    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, 1320, coins));
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, exact_depth, 1320, coins));
     consensus.dd_transfer_expiry_height = 1070;
     BOOST_REQUIRE(coins.SpendCoin(funding));
-    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, 1320, coins));
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, exact_depth, 1320, coins));
+    coins.AddCoin(funding, Coin{previous_output, 1081, false}, false);
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, exact_depth, 1320, coins));
 }

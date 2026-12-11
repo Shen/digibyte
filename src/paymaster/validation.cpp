@@ -28,9 +28,9 @@ namespace DigiDollar::Paymaster {
 
 std::optional<MaturePaymasterExpiry> ProveMaturePaymasterExpiry(
     const CollaborativePSBTTemplate& trusted, const Consensus::Params& consensus,
-    int tip_height, const CCoinsViewCache& coins)
+    const uint256& tip_hash, int tip_height, const CCoinsViewCache& coins)
 {
-    if (!trusted.psbt.tx || coins.GetBestBlock().IsNull()) return std::nullopt;
+    if (!trusted.psbt.tx || tip_hash.IsNull() || coins.GetBestBlock() != tip_hash) return std::nullopt;
     const auto& transaction = *trusted.psbt.tx;
     const auto last_valid = DigiDollar::GetTransferExpiryHeight(CTransaction{transaction});
     if (!last_valid || tip_height < *last_valid + DEFAULT_REORG_SAFETY_DEPTH ||
@@ -42,10 +42,10 @@ std::optional<MaturePaymasterExpiry> ProveMaturePaymasterExpiry(
     for (size_t i{0}; i < transaction.vin.size(); ++i) {
         const auto& coin = coins.AccessCoin(transaction.vin[i].prevout);
         CTxOut expected;
-        if (coin.IsSpent() || !trusted.psbt.GetInputUTXO(expected, static_cast<int>(i)) ||
-            coin.out != expected) return std::nullopt;
+        if (coin.IsSpent() || coin.nHeight > static_cast<uint32_t>(*last_valid) ||
+            !trusted.psbt.GetInputUTXO(expected, static_cast<int>(i)) || coin.out != expected) return std::nullopt;
     }
-    return MaturePaymasterExpiry{coins.GetBestBlock(), *last_valid};
+    return MaturePaymasterExpiry{tip_hash, *last_valid};
 }
 
 namespace {

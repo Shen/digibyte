@@ -31,10 +31,10 @@ struct MaturePaymasterExpiry {
 
 /** Positive evidence that none of the authorized same-input variants is in
  * the active chain. The caller authenticates the template and all variants,
- * checks that coins belongs to the active tip and holds cs_main through use. */
+ * supplies the active tip and coin view, and holds cs_main through use. */
 std::optional<MaturePaymasterExpiry> ProveMaturePaymasterExpiry(
     const CollaborativePSBTTemplate& trusted, const Consensus::Params& consensus,
-    int tip_height, const CCoinsViewCache& coins);
+    const uint256& tip_hash, int tip_height, const CCoinsViewCache& coins);
 
 /** Evidence issued only by the canonical exact-final preflight that a final
  * transaction is present locally, as these bytes or as a witness variant of the

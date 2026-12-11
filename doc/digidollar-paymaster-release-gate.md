@@ -21,10 +21,13 @@ and the combined live wallet, pool and expiry-reserve tests are pending.
 
 The wallet's expiry checks use the same buried DigiDollar activation as
 block and mempool validation. The maturity proof checks the expiry rule
-at H, the active coin view and the original signed input commitments.
+at H, the active coin view and the original signed input commitments. It
+binds the coin view to the active tip and requires the wallet to have
+processed that tip outside a rescan.
 An unspent match for every input rules out confirmation of any
 authenticated same-input variant. The isolated Windows tests passed
-H+239 versus H+240, later activation and a spent input. Regtest status
+H+239 versus H+240, a mismatched chainstate tip, later activation, a
+spent input and a source created after H. Regtest status
 reports the observed maturity proof. The provider and client still retain
 their reservations until a reversible release transition is available.
 
