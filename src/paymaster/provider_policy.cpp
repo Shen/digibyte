@@ -100,7 +100,8 @@ bool ValidateProviderPolicy(const ProviderPolicy& policy, std::string& error)
         return false;
     }
     if ((policy.sponsorship_scope != SponsorshipScope::PUBLIC && policy.sponsorship_scope != SponsorshipScope::RESTRICTED) ||
-        (policy.UsesMerchantVouchers() && policy.sponsorship_scope != SponsorshipScope::RESTRICTED)) {
+        (policy.version == ProviderPolicy::MERCHANT_VOUCHER_VERSION && policy.sponsorship_scope != SponsorshipScope::RESTRICTED) ||
+        (policy.UsesMerchantTariff() && policy.sponsorship_scope != SponsorshipScope::PUBLIC)) {
         error = "PAYMASTER_INVALID_SPONSORSHIP_SCOPE";
         return false;
     }
@@ -109,6 +110,10 @@ bool ValidateProviderPolicy(const ProviderPolicy& policy, std::string& error)
          policy.fee_rate_bps != 0 ||
          policy.maximum_user_paid_service_fee.value != 0)) {
         error = "PAYMASTER_INVALID_RESTRICTED_POLICY";
+        return false;
+    }
+    if (policy.UsesMerchantTariff() && (policy.funding_models != FUNDING_MODEL_USER_PAID || policy.fee_rate_bps < 20)) {
+        error = "PAYMASTER_INVALID_MERCHANT_TARIFF";
         return false;
     }
     if (!PolicyAllowsFundingModel(policy, FundingModel::USER_PAID) &&

@@ -532,8 +532,10 @@ DigiDollar::Paymaster::ProviderPolicy ParseProviderPolicy(const UniValue& value)
         policy.sponsorship_scope = SponsorshipScope::RESTRICTED;
         policy.version = ProviderPolicy::MERCHANT_VOUCHER_VERSION;
     }
+    else if (scope == "merchant_discount")
+        policy.version = ProviderPolicy::MERCHANT_TARIFF_VERSION;
     else
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "sponsorship_scope must be public, restricted, or merchant_voucher");
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "sponsorship_scope must be public, restricted, merchant_voucher, or merchant_discount");
     policy.fee_rate_bps = value.find_value("fee_rate_bps").getInt<uint32_t>();
     if (!value.find_value("maximum_user_paid_service_fee_cents").isNull()) {
         policy.maximum_user_paid_service_fee = DDCents{

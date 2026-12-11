@@ -256,7 +256,7 @@ bool CheckPaymasterProviderPolicyActivation(const DigiDollar::Paymaster::Provide
 std::optional<DigiDollar::Paymaster::MerchantVoucher> IssuePaymasterMerchantVoucher(
     CWallet& wallet, const uint256& invoice, const CScript& recipient,
     DigiDollar::Paymaster::DDCents amount, DigiDollar::Paymaster::DGBSatoshis maximum_network_fee,
-    int64_t lifetime, int64_t now, std::string& error);
+    DigiDollar::Paymaster::DDCents maximum_service_fee, int64_t lifetime, int64_t now, std::string& error);
 
 bool SetPaymasterProviderEnabled(CWallet& wallet,
                                  bool enabled,

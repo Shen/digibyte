@@ -238,7 +238,7 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     }
     if (!ValidateSponsorshipBinding(terms.funding_model, terms.scope, terms.fee_rate_bps,
                                     offer.service_fee,
-                                    parameters.sponsorship_authorization_hash, error)) {
+                                    parameters.sponsorship_authorization_hash, error, parameters.merchant_voucher)) {
         return std::nullopt;
     }
 
@@ -371,7 +371,7 @@ void ForEachEligiblePublicOffer(
     int64_t now, bool allow_local_endpoint, Visitor&& visit)
 {
     for (const Announcement& announcement : announcements) {
-        if (announcement.expires_at <= now || !announcement.identity_key.IsFullyValid() ||
+        if (announcement.expires_at <= now || announcement.SupportsMerchantVouchers() || !announcement.identity_key.IsFullyValid() ||
             !IsSupportedPaymasterEndpoint(announcement.endpoint, allow_local_endpoint)) continue;
         const PaymasterId provider_id = GetPaymasterId(announcement.identity_key);
         ReliabilitySummary summary;
@@ -452,21 +452,34 @@ std::optional<OfferCandidate> BuildMerchantVoucherOffer(
         error = "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE";
         return std::nullopt;
     }
-    if (!ValidateAnnouncementEnvelope(announcement, genesis, now, error, allow_local_endpoint) ||
-        !ValidateMerchantVoucher(voucher, announcement.identity_key, genesis, invoice_commitment,
-                                 recipient_script, amount, FundingModel::SPONSORED,
-                                 voucher.maximum_network_fee, DDCents{0}, now, error)) return std::nullopt;
+    if (!ValidateAnnouncementEnvelope(announcement, genesis, now, error, allow_local_endpoint)) return std::nullopt;
 
     const auto terms = std::find_if(announcement.offers.begin(), announcement.offers.end(), [&](const OfferTerms& offer) {
-        return amount.value >= offer.min_payment.value && amount.value <= offer.max_payment.value;
+        return offer.funding_model == voucher.funding_model &&
+               amount.value >= offer.min_payment.value && amount.value <= offer.max_payment.value;
     });
     if (terms == announcement.offers.end()) {
         error = "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE";
         return std::nullopt;
     }
+    auto negotiated{*terms};
+    DDCents service_fee{0};
+    DDCents total{amount};
+    if (voucher.funding_model == FundingModel::USER_PAID) {
+        const auto price{PriceMerchantTariff(amount, terms->fee_rate_bps, terms->maximum_user_paid_service_fee)};
+        negotiated.fee_rate_bps = DiscountedMerchantRate(terms->fee_rate_bps);
+        if (!price || voucher.tariff_id != GetMerchantTariffId(terms->policy_hash, terms->offer_id, negotiated.fee_rate_bps)) {
+            error = "PAYMASTER_MERCHANT_VOUCHER_TARIFF";
+            return std::nullopt;
+        }
+        service_fee = price->service_fee;
+        total = price->total;
+    }
+    if (!ValidateMerchantVoucher(voucher, announcement.identity_key, genesis, invoice_commitment, recipient_script,
+                                 amount, terms->funding_model, voucher.maximum_network_fee, service_fee, now, error)) return std::nullopt;
     return OfferCandidate{voucher.provider_id, announcement.identity_key, announcement.display_name,
         announcement.endpoint, announcement.sequence, std::min(announcement.expires_at, voucher.expires_at),
-        *terms, amount, DDCents{0}, amount, {}, 0};
+        negotiated, amount, service_fee, total, {}, 0};
 }
 
 std::vector<OfferCandidate> BuildRecoveryOfferCandidates(

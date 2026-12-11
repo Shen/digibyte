@@ -280,7 +280,8 @@ bool ValidatePaymentIntent(const PaymentIntent& intent,
         return false;
     }
     if (!ValidateSponsorshipBinding(intent.funding_model, intent.sponsorship_scope,
-                                    0, DDCents{0}, intent.sponsorship_authorization_hash, error)) {
+                                    0, DDCents{0}, intent.sponsorship_authorization_hash, error,
+                                    intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
         return false;
     }
     std::set<COutPoint> unique_inputs;
@@ -327,7 +328,7 @@ bool ValidatePaymasterQuote(const PaymasterQuote& quote,
     std::string fee_error;
     const auto expected_fee = EvaluateServiceFee(policy, quote.funding_model,
                                                  intent.recipient_amount, fee_error);
-    if (!expected_fee || quote.fee_rate_bps != (quote.funding_model == FundingModel::USER_PAID ? policy.fee_rate_bps : 0) ||
+    if (!expected_fee || quote.fee_rate_bps != ProviderServiceFeeRate(policy, quote.funding_model) ||
         !(quote.service_fee == expected_fee->service_fee) || quote.service_fee.value < 0 ||
         maximum_service_fee.value < 0 || quote.service_fee.value > maximum_service_fee.value) {
         error = expected_fee ? "PAYMASTER_QUOTE_FEE_MISMATCH" : fee_error;
@@ -367,7 +368,8 @@ bool ValidatePaymasterQuoteForClient(const PaymasterQuote& quote,
         quote.service_fee.value > maximum_service_fee.value ||
         !ValidateSponsorshipBinding(quote.funding_model, quote.sponsorship_scope,
                                     quote.fee_rate_bps, quote.service_fee,
-                                    quote.sponsorship_authorization_hash, binding_error)) {
+                                    quote.sponsorship_authorization_hash, binding_error,
+                                    intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
         error = binding_error.empty() ? "PAYMASTER_QUOTE_FEE_MISMATCH" : binding_error;
         return false;
     }
@@ -600,7 +602,7 @@ bool BuildUnsignedProviderQuote(
     quote.funding_model = intent.funding_model;
     quote.sponsorship_scope = intent.sponsorship_scope;
     quote.sponsorship_authorization_hash = intent.sponsorship_authorization_hash;
-    quote.fee_rate_bps = intent.funding_model == FundingModel::USER_PAID ? policy.fee_rate_bps : 0;
+    quote.fee_rate_bps = ProviderServiceFeeRate(policy, intent.funding_model);
     quote.service_fee = fee_plan.service_fee;
     quote.reserved_carrier = parameters.reserved_carrier;
     quote.reserved_dgb_inputs = parameters.reserved_dgb_inputs;

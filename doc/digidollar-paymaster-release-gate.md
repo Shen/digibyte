@@ -40,6 +40,14 @@ after the provider disconnected. The provider rejoined after confirmation and
 recorded one transfer event matching the on-chain miner fee. The complete
 public-sponsored provider switch also passed on this daemon.
 
+The focused Release build for the versioned customer tariff passed 137 native
+cases with 20,049 assertions. The discounted descriptor Regtest charged five
+DD cents against a reference cost of ten on a 500-cent invoice. It rejected a
+four-cent voucher ceiling, held the exact five-cent daily allowance, and
+recorded the same service fee and miner fee after confirmation. The native
+tests reject a voucher when the signed offer's tariff changes. The free
+voucher also passed on the same rebuilt daemon.
+
 ## Provider-first send and switch in Qt (2026-12-11)
 
 A focused Windows x64 Release rebuild covered the Qt controls, RPC adapter

@@ -253,7 +253,7 @@ bool LoadClientIntentDisplayBinding(const PaymentSession& session,
     if (!ValidateSponsorshipBinding(
             intent.funding_model, intent.sponsorship_scope,
             /*fee_rate_bps=*/0, DDCents{0},
-            intent.sponsorship_authorization_hash, sponsorship_error)) {
+            intent.sponsorship_authorization_hash, sponsorship_error, intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
         error = sponsorship_error.empty()
             ? "PAYMASTER_PERSISTED_INTENT_BINDING_MISMATCH"
             : sponsorship_error;

@@ -17,6 +17,7 @@
 #include <uint256.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,7 @@ enum class MerchantVoucherPurpose : uint8_t {
  * The voucher is a secret sent only to the client and the named provider. */
 struct MerchantVoucher {
     static constexpr uint16_t CURRENT_VERSION{1};
+    static constexpr uint16_t DISCOUNTED_TARIFF_VERSION{2};
     static constexpr size_t MAX_SERIALIZED_SIZE{512};
 
     uint16_t version{CURRENT_VERSION};
@@ -155,6 +157,15 @@ uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher);
 /** Reissuing other terms with the same provider-scoped nonce cannot create a
  * second redemption. Never use a signature or mutable offer as its identity. */
 uint256 GetMerchantVoucherRedemptionKey(const MerchantVoucher& voucher);
+/** Version 2 halves the reference rate, rounded down to whole tenths of a percentage point. */
+constexpr uint32_t DiscountedMerchantRate(uint32_t reference_rate_bps) { return reference_rate_bps / 20 * 10; }
+struct MerchantTariffPrice {
+    DDCents service_fee;
+    DDCents discount;
+    DDCents total;
+};
+std::optional<MerchantTariffPrice> PriceMerchantTariff(DDCents amount, uint32_t reference_rate_bps, DDCents policy_fee_cap);
+uint256 GetMerchantTariffId(const uint256& policy_hash, const uint256& offer_id, uint32_t discounted_rate_bps);
 bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& voucher, std::string& error);
 bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
                                   const PaymasterId& provider_id, const uint256& invoice_commitment,
@@ -188,7 +199,7 @@ bool ValidateSponsorshipBinding(FundingModel funding_model,
                                 uint32_t fee_rate_bps,
                                 DDCents service_fee,
                                 const uint256& authorization_hash,
-                                std::string& error);
+                                std::string& error, bool merchant_voucher = false);
 
 } // namespace DigiDollar::Paymaster
 

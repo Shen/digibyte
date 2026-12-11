@@ -10,6 +10,7 @@
  */
 
 #include <paymaster/provider.h>
+#include <paymaster/sponsorship.h>
 
 #include <consensus/amount.h>
 #include <crypto/hmac_sha256.h>
@@ -1897,6 +1898,12 @@ uint256 GetProviderSafetyPolicyHash(const ProviderSafetyPolicy& policy)
     return hasher.GetSHA256();
 }
 
+uint32_t ProviderServiceFeeRate(const ProviderPolicy& policy, FundingModel model)
+{
+    if (model != FundingModel::USER_PAID) return 0;
+    return policy.UsesMerchantTariff() ? DiscountedMerchantRate(policy.fee_rate_bps) : policy.fee_rate_bps;
+}
+
 std::optional<ServiceFeePlan> EvaluateServiceFee(const ProviderPolicy& policy,
                                                  FundingModel model,
                                                  DDCents payment,
@@ -1913,9 +1920,16 @@ std::optional<ServiceFeePlan> EvaluateServiceFee(const ProviderPolicy& policy,
     }
 
     DDCents fee{0};
-    if (model == FundingModel::USER_PAID) {
+    if (policy.UsesMerchantTariff()) {
+        const auto priced{PriceMerchantTariff(payment, policy.fee_rate_bps, policy.maximum_user_paid_service_fee)};
+        if (!priced) {
+            error = "PAYMASTER_INVALID_MERCHANT_TARIFF";
+            return std::nullopt;
+        }
+        fee = priced->service_fee;
+    } else if (model == FundingModel::USER_PAID) {
         const auto computed = ComputePaymasterFee(
-            payment, policy.fee_rate_bps,
+            payment, ProviderServiceFeeRate(policy, model),
             policy.maximum_user_paid_service_fee);
         if (!computed) {
             error = "PAYMASTER_INVALID_SERVICE_FEE";

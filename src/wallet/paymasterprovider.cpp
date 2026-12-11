@@ -278,7 +278,7 @@ bool CheckPaymasterProviderPolicyActivation(const ProviderPolicy& policy, std::s
 
 std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     CWallet& wallet, const uint256& invoice, const CScript& recipient, DDCents amount,
-    DGBSatoshis maximum_network_fee, int64_t lifetime, int64_t now, std::string& error)
+    DGBSatoshis maximum_network_fee, DDCents maximum_service_fee, int64_t lifetime, int64_t now, std::string& error)
 {
     LOCK(wallet.cs_wallet);
     if (!CheckPaymasterProviderRestoreGuard(wallet, error)) return std::nullopt;
@@ -295,8 +295,16 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     }
     const auto fee = GetProviderNetworkFee(policy, error);
     if (!fee) return std::nullopt;
+    const auto model{policy.UsesMerchantTariff() ? FundingModel::USER_PAID : FundingModel::SPONSORED};
+    const auto& limits{policy.UsesMerchantTariff() ? safety.user_paid : safety.restricted_sponsored};
     if (maximum_network_fee.value < fee->value || maximum_network_fee.value > policy.maximum_network_fee.value ||
-        maximum_network_fee.value > safety.restricted_sponsored.maximum_network_fee_per_transaction.value) {
+        maximum_network_fee.value > limits.maximum_network_fee_per_transaction.value) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
+        return std::nullopt;
+    }
+    const auto price{EvaluateServiceFee(policy, model, amount, error)};
+    if (!price) return std::nullopt;
+    if (maximum_service_fee.value < price->service_fee.value) {
         error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
         return std::nullopt;
     }
@@ -316,12 +324,20 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     voucher.invoice_commitment = invoice;
     voucher.recipient_script = recipient;
     voucher.amount = amount;
+    voucher.funding_model = model;
     voucher.maximum_network_fee = maximum_network_fee;
+    voucher.maximum_service_fee = maximum_service_fee;
+    if (policy.UsesMerchantTariff()) {
+        voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
+        const auto policy_hash{GetProviderPolicyHash(policy)};
+        voucher.tariff_id = GetMerchantTariffId(policy_hash, GetOfferId(identity, policy_hash, model),
+                                               ProviderServiceFeeRate(policy, model));
+    }
     voucher.issued_at = now;
     voucher.expires_at = SaturatingAddSeconds(now, lifetime);
     voucher.issuer_signature.resize(64);
     if (!ValidateMerchantVoucherTerms(voucher, voucher.genesis_hash, identity.provider_id, invoice,
-                                      recipient, amount, FundingModel::SPONSORED, now, error)) return std::nullopt;
+                                      recipient, amount, model, now, error)) return std::nullopt;
     if (!issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature, nullptr, GetRandHash())) {
         error = "PAYMASTER_MERCHANT_VOUCHER_SIGNING";
         return std::nullopt;

@@ -296,10 +296,12 @@ struct ProviderPolicy {
     static constexpr uint16_t LEGACY_VERSION{1};
     static constexpr uint16_t CURRENT_VERSION{2};
     static constexpr uint16_t MERCHANT_VOUCHER_VERSION{3};
+    static constexpr uint16_t MERCHANT_TARIFF_VERSION{4};
 
     static constexpr bool SupportsVersion(uint16_t version)
     {
-        return version == LEGACY_VERSION || version == CURRENT_VERSION || version == MERCHANT_VOUCHER_VERSION;
+        return version == LEGACY_VERSION || version == CURRENT_VERSION ||
+               version == MERCHANT_VOUCHER_VERSION || version == MERCHANT_TARIFF_VERSION;
     }
 
     uint16_t version{CURRENT_VERSION};
@@ -312,7 +314,8 @@ struct ProviderPolicy {
     DGBSatoshis maximum_network_fee;
     DDCents maximum_user_paid_service_fee;
 
-    bool UsesMerchantVouchers() const { return version == MERCHANT_VOUCHER_VERSION; }
+    bool UsesMerchantTariff() const { return version == MERCHANT_TARIFF_VERSION; }
+    bool UsesMerchantVouchers() const { return version == MERCHANT_VOUCHER_VERSION || UsesMerchantTariff(); }
     bool HasDiscoverableOffers() const { return sponsorship_scope == SponsorshipScope::PUBLIC || UsesMerchantVouchers(); }
 
     SERIALIZE_METHODS(ProviderPolicy, obj)
@@ -1099,6 +1102,7 @@ uint256 GetProviderPolicyHash(const ProviderPolicy& policy);
  * loss limits used when an authorization manifest was created. */
 uint256 GetProviderSafetyPolicyHash(const ProviderSafetyPolicy& policy);
 
+uint32_t ProviderServiceFeeRate(const ProviderPolicy& policy, FundingModel model);
 std::optional<ServiceFeePlan> EvaluateServiceFee(const ProviderPolicy& policy,
                                                  FundingModel model,
                                                  DDCents payment,

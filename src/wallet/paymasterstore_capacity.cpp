@@ -1398,7 +1398,8 @@ bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
     std::string binding_error;
     if (!ValidateSponsorshipBinding(intent.funding_model, intent.sponsorship_scope,
                                     /*fee_rate_bps=*/0, DDCents{0},
-                                    intent.sponsorship_authorization_hash, binding_error)) {
+                                    intent.sponsorship_authorization_hash, binding_error,
+                                    intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
         error = binding_error;
         return false;
     }

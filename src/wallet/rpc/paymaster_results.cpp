@@ -275,7 +275,7 @@ UniValue ProviderPolicyToJSON(const DigiDollar::Paymaster::ProviderPolicy& polic
     if (PolicyAllowsFundingModel(policy, FundingModel::USER_PAID)) models.push_back("user_paid");
     result.pushKV("funding_models", std::move(models));
     result.pushKV("sponsorship_scope",
-                  policy.UsesMerchantVouchers() ? "merchant_voucher" :
+                  policy.UsesMerchantTariff() ? "merchant_discount" : policy.UsesMerchantVouchers() ? "merchant_voucher" :
                   (policy.sponsorship_scope == SponsorshipScope::PUBLIC ? "public" : "restricted"));
     result.pushKV("fee_rate_bps", policy.fee_rate_bps);
     result.pushKV("maximum_user_paid_service_fee_cents",

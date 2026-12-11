@@ -59,6 +59,16 @@ covers the provider's quoted miner fee up to the signed ceiling. If the
 provider has signed, the customer can publish through the same provider-first
 action even after the provider disconnects.
 
+For a discounted customer tariff on Regtest, configure
+`sponsorship_scope="merchant_discount"` with `user_paid` funding. The policy
+rate is the reference rate. The tariff halves it and rounds down to the next
+multiple of ten basis points. The existing DD fee calculation rounds up to
+whole cents. For example, 200 basis points on 500 cents costs 10 cents at the
+reference rate and 5 cents with the voucher. The customer sends 505 cents in
+total. Pass an explicit `maximum_service_fee_cents` when issuing a discounted
+voucher. The signed tariff binds the offer and policy so a changed rate or
+fee cap requires a new voucher. A rounded price must give a positive discount.
+
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the
 provider witnesses. This releases the client's inputs and service-fee hold

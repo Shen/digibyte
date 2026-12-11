@@ -143,12 +143,13 @@ bool ValidateAnnouncementEnvelope(const Announcement& announcement,
         error = "PAYMASTER_INVALID_OFFER";
         return false;
     }
-    const auto scope{merchant ? SponsorshipScope::RESTRICTED : SponsorshipScope::PUBLIC};
     bool needs_carriers{false};
     std::set<uint256> offer_ids;
     for (const OfferTerms& offer : announcement.offers) {
+        const auto scope{merchant && offer.funding_model == FundingModel::SPONSORED
+                             ? SponsorshipScope::RESTRICTED : SponsorshipScope::PUBLIC};
         if (offer.offer_id.IsNull() || offer.policy_hash.IsNull() || !offer_ids.insert(offer.offer_id).second ||
-            offer.scope != scope || (merchant && offer.funding_model != FundingModel::SPONSORED) || offer.min_payment.value < 100 ||
+            offer.scope != scope || offer.min_payment.value < 100 ||
             offer.max_payment.value > MAX_DD_OUTPUT_CENTS || offer.min_payment.value > offer.max_payment.value ||
             offer.maximum_user_paid_service_fee.value < 0 ||
             offer.maximum_user_paid_service_fee.value > MAX_DD_OUTPUT_CENTS) {
@@ -162,7 +163,7 @@ bool ValidateAnnouncementEnvelope(const Announcement& announcement,
                 return false;
             }
         } else {
-            if (offer.fee_rate_bps > MAX_RATE_BPS || offer.fee_rate_bps % 10 != 0) {
+            if (offer.fee_rate_bps > MAX_RATE_BPS || offer.fee_rate_bps % 10 != 0 || (merchant && offer.fee_rate_bps < 20)) {
                 error = "PAYMASTER_INVALID_RATE";
                 return false;
             }

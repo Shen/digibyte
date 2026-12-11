@@ -117,8 +117,8 @@ constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, Col
         return (intent.version == PaymentIntent::PROVIDER_FIRST_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
                (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
-                intent.sponsorship_scope == SponsorshipScope::RESTRICTED &&
-                intent.funding_model == FundingModel::SPONSORED);
+                ((intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
+                 (intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::USER_PAID)));
     }
     return false;
 }

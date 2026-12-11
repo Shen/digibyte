@@ -589,7 +589,7 @@ bool PaymasterStore::CommitProviderQuoteInternal(
     const bool restricted =
         request.intent.funding_model == FundingModel::SPONSORED &&
         request.intent.sponsorship_scope == SponsorshipScope::RESTRICTED;
-    if (restricted) {
+    if (restricted || merchant) {
         std::string validation_error;
         if (!sponsorship || attempt.sponsorship_capability_hash.IsNull() ||
             (!merchant && attempt.sponsorship_capability_hash != request.intent.sponsorship_authorization_hash) ||

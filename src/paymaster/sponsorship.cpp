@@ -65,7 +65,8 @@ uint256 GetSponsorshipCapabilityHash(const SponsorshipCapability& capability)
 
 uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher)
 {
-    HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Invoice Voucher v1");
+    HashWriter hasher = TaggedHash(voucher.version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION
+        ? "DigiByte Paymaster Merchant Invoice Voucher v2" : "DigiByte Paymaster Merchant Invoice Voucher v1");
     hasher << voucher.version << static_cast<uint8_t>(voucher.purpose) << voucher.genesis_hash
            << voucher.provider_id << voucher.nonce << voucher.invoice_commitment << voucher.recipient_script
            << voucher.amount << static_cast<uint8_t>(voucher.funding_model) << voucher.maximum_network_fee
@@ -78,6 +79,23 @@ uint256 GetMerchantVoucherRedemptionKey(const MerchantVoucher& voucher)
     HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Voucher Redemption v1");
     hasher << voucher.genesis_hash << voucher.provider_id << voucher.nonce;
     return hasher.GetSHA256();
+}
+
+uint256 GetMerchantTariffId(const uint256& policy_hash, const uint256& offer_id, uint32_t discounted_rate_bps)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Customer Tariff v1");
+    hasher << policy_hash << offer_id << discounted_rate_bps;
+    return hasher.GetSHA256();
+}
+
+std::optional<MerchantTariffPrice> PriceMerchantTariff(DDCents amount, uint32_t reference_rate_bps, DDCents policy_fee_cap)
+{
+    const uint32_t discounted_rate{DiscountedMerchantRate(reference_rate_bps)};
+    if (discounted_rate == 0) return std::nullopt;
+    const auto normal = ComputePaymasterFee(amount, reference_rate_bps, policy_fee_cap);
+    const auto fee = ComputePaymasterFee(amount, discounted_rate, policy_fee_cap);
+    if (!normal || !fee || normal->value <= fee->value) return std::nullopt;
+    return MerchantTariffPrice{*fee, DDCents{normal->value - fee->value}, DDCents{amount.value + fee->value}};
 }
 
 bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& voucher, std::string& error)
@@ -110,7 +128,8 @@ bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256&
                                   const CScript& recipient_script, DDCents amount, FundingModel funding_model,
                                   int64_t now, std::string& error)
 {
-    if (voucher.version != MerchantVoucher::CURRENT_VERSION || voucher.purpose != MerchantVoucherPurpose::INVOICE ||
+    const bool discounted{voucher.version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION};
+    if ((!discounted && voucher.version != MerchantVoucher::CURRENT_VERSION) || voucher.purpose != MerchantVoucherPurpose::INVOICE ||
         expected_genesis.IsNull() || voucher.genesis_hash != expected_genesis) {
         error = "PAYMASTER_MERCHANT_VOUCHER_VERSION_OR_CHAIN";
         return false;
@@ -129,8 +148,10 @@ bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256&
         error = "PAYMASTER_MERCHANT_VOUCHER_INVOICE";
         return false;
     }
-    if (funding_model != FundingModel::SPONSORED || voucher.funding_model != funding_model ||
-        !voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value != 0 ||
+    if (funding_model != (discounted ? FundingModel::USER_PAID : FundingModel::SPONSORED) || voucher.funding_model != funding_model ||
+        (discounted ? (voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value <= 0 ||
+                       voucher.maximum_service_fee.value > MAX_DD_OUTPUT_CENTS)
+                    : (!voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value != 0)) ||
         voucher.maximum_network_fee.value <= 0 || !MoneyRange(voucher.maximum_network_fee.value)) {
         error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
         return false;
@@ -161,7 +182,9 @@ bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& 
                                        invoice_commitment, recipient_script, amount, funding_model, now, error)) {
         return false;
     }
-    if (service_fee.value != 0 || network_fee.value <= 0 || network_fee.value > voucher.maximum_network_fee.value) {
+    if (service_fee.value < 0 || service_fee.value > voucher.maximum_service_fee.value ||
+        (funding_model == FundingModel::USER_PAID && service_fee.value == 0) ||
+        network_fee.value <= 0 || network_fee.value > voucher.maximum_network_fee.value) {
         error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
         return false;
     }
@@ -298,7 +321,7 @@ bool ValidateSponsorshipBinding(FundingModel funding_model,
                                 uint32_t fee_rate_bps,
                                 DDCents service_fee,
                                 const uint256& authorization_hash,
-                                std::string& error)
+                                std::string& error, bool merchant_voucher)
 {
     if ((funding_model != FundingModel::USER_PAID && funding_model != FundingModel::SPONSORED) ||
         (scope != SponsorshipScope::PUBLIC && scope != SponsorshipScope::RESTRICTED)) {
@@ -306,7 +329,7 @@ bool ValidateSponsorshipBinding(FundingModel funding_model,
         return false;
     }
     if (funding_model == FundingModel::USER_PAID) {
-        if (scope != SponsorshipScope::PUBLIC || !authorization_hash.IsNull()) {
+        if (scope != SponsorshipScope::PUBLIC || authorization_hash.IsNull() == merchant_voucher) {
             error = "PAYMASTER_INVALID_USER_PAID_SCOPE";
             return false;
         }
@@ -315,7 +338,7 @@ bool ValidateSponsorshipBinding(FundingModel funding_model,
             error = "PAYMASTER_SPONSORED_FEE";
             return false;
         }
-        if ((scope == SponsorshipScope::PUBLIC && !authorization_hash.IsNull()) ||
+        if ((scope == SponsorshipScope::PUBLIC && (merchant_voucher || !authorization_hash.IsNull())) ||
             (scope == SponsorshipScope::RESTRICTED && authorization_hash.IsNull())) {
             error = "PAYMASTER_INVALID_SPONSORSHIP_AUTHORIZATION";
             return false;

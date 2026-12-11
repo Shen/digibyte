@@ -2364,7 +2364,7 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     const auto& voucher{quote_request->merchant_voucher};
     if (merchant && !ValidateMerchantVoucher(*voucher, readiness.identity.identity_key, Params().GenesisBlock().GetHash(),
             quote_request->invoice_commitment, quote_request->intent.recipient_script, quote_request->intent.recipient_amount,
-            quote_request->intent.funding_model, voucher->maximum_network_fee, DDCents{0}, now, error)) {
+            quote_request->intent.funding_model, voucher->maximum_network_fee, voucher->maximum_service_fee, now, error)) {
         return RejectProviderMessage(*context.paymaster, direct, error, "quote");
     }
     const bool restricted = !merchant && quote_request->intent.funding_model == FundingModel::SPONSORED &&

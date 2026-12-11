@@ -107,6 +107,40 @@ BOOST_AUTO_TEST_CASE(merchant_voucher_offer_requires_a_signed_matching_announcem
     forged.endpoint = LookupNumeric("8.8.4.4", 12025);
     BOOST_CHECK(!select(forged, voucher.invoice_commitment));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_ANNOUNCEMENT_SIGNATURE");
+
+    auto& terms{announcement.offers.front()};
+    terms.scope = SponsorshipScope::PUBLIC;
+    terms.funding_model = FundingModel::USER_PAID;
+    terms.fee_rate_bps = 200;
+    for (auto& slot : announcement.admission_slots) {
+        slot.carrier_outpoint = COutPoint{uint256::ONE, slot.dgb_outpoint.n + 8};
+        slot.carrier_value = DDCents{100};
+        slot.carrier_control_signature.resize(64);
+    }
+    BOOST_REQUIRE(issuer.SignSchnorr(GetAnnouncementSignatureHash(announcement), announcement.identity_signature,
+        nullptr, uint256{}));
+    voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
+    voucher.funding_model = FundingModel::USER_PAID;
+    voucher.tariff_id = GetMerchantTariffId(terms.policy_hash, terms.offer_id, DiscountedMerchantRate(terms.fee_rate_bps));
+    voucher.maximum_service_fee = DDCents{5};
+    BOOST_REQUIRE(issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature, nullptr, uint256{}));
+    const auto discounted{select(announcement, voucher.invoice_commitment)};
+    BOOST_REQUIRE_MESSAGE(discounted, error);
+    BOOST_CHECK_EQUAL(discounted->terms.fee_rate_bps, 100U);
+    BOOST_CHECK_EQUAL(discounted->service_fee.value, 5);
+    BOOST_CHECK_EQUAL(discounted->user_total.value, 505);
+    BOOST_CHECK(BuildOfferCandidates({announcement}, voucher.amount, FUNDING_MODEL_USER_PAID,
+                                     DDCents{10}, {}, now, error).empty());
+    const auto price{PriceMerchantTariff(voucher.amount, terms.fee_rate_bps, DDCents{0})};
+    BOOST_REQUIRE(price);
+    BOOST_CHECK_EQUAL(price->discount.value, 5);
+    BOOST_CHECK(!PriceMerchantTariff(DDCents{100}, 20, DDCents{0}));
+    BOOST_CHECK(!PriceMerchantTariff(voucher.amount, terms.fee_rate_bps, DDCents{3}));
+    terms.policy_hash = uint256S("1407");
+    BOOST_REQUIRE(issuer.SignSchnorr(GetAnnouncementSignatureHash(announcement), announcement.identity_signature,
+        nullptr, uint256{}));
+    BOOST_CHECK(!select(announcement, voucher.invoice_commitment));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_TARIFF");
 }
 
 BOOST_AUTO_TEST_CASE(recovery_offers_price_aggregate_inputs_and_preserve_transfer_limits)

@@ -123,8 +123,8 @@ RPCHelpMan setpaymasterpolicy()
         {
             {"policy", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Complete provider policy", {
                                                                                                 {"funding_models", RPCArg::Type::ARR, RPCArg::Optional::NO, "Non-empty funding model allowlist", {{"model", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "sponsored or user_paid"}}},
-                                                                                                {"sponsorship_scope", RPCArg::Type::STR, RPCArg::Optional::NO, "public or merchant_voucher (Regtest); restricted is reserved for historical records"},
-                                                                                                {"fee_rate_bps", RPCArg::Type::NUM, RPCArg::Optional::NO, "User-paid rate in basis points"},
+                                                                                                {"sponsorship_scope", RPCArg::Type::STR, RPCArg::Optional::NO, "public, merchant_voucher (Regtest), or merchant_discount (Regtest); restricted is reserved for historical records"},
+                                                                                                {"fee_rate_bps", RPCArg::Type::NUM, RPCArg::Optional::NO, "User-paid rate in basis points, or the reference rate before a merchant discount"},
                                                                                                 {"maximum_user_paid_service_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum user-paid DD service fee; zero means no cap"},
                                                                                                 {"min_amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Minimum recipient amount"},
                                                                                                 {"max_amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Maximum recipient amount"},
@@ -134,7 +134,7 @@ RPCHelpMan setpaymasterpolicy()
         },
         RPCResult{RPCResult::Type::OBJ, "", /*optional=*/false, "Persisted canonical policy", {
                                                                                                   {RPCResult::Type::ARR, "funding_models", "Enabled funding models", {{RPCResult::Type::STR, "", "sponsored or user_paid"}}},
-                                                                                                  {RPCResult::Type::STR, "sponsorship_scope", "public, restricted or merchant_voucher"},
+                                                                                                  {RPCResult::Type::STR, "sponsorship_scope", "public, restricted, merchant_voucher or merchant_discount"},
                                                                                                   {RPCResult::Type::NUM, "fee_rate_bps", "User-paid rate in basis points"},
                                                                                                   {RPCResult::Type::NUM, "maximum_user_paid_service_fee_cents", "Maximum user-paid DD service fee; zero means no cap"},
                                                                                                   {RPCResult::Type::NUM, "min_amount_cents", "Minimum recipient amount"},
@@ -367,6 +367,7 @@ RPCHelpMan issuemerchantpaymastervoucher()
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "DigiDollar recipient address"},
             {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Exact recipient amount in DD cents"},
             {"maximum_network_fee_satoshis", RPCArg::Type::NUM, RPCArg::Optional::NO, "Maximum DGB subsidy in satoshis"},
+            {"maximum_service_fee_cents", RPCArg::Type::NUM, RPCArg::Default{0}, "Maximum DD service fee in cents for the discounted tariff"},
             {"expires_in", RPCArg::Type::NUM, RPCArg::Optional::NO, "Voucher lifetime in seconds, up to 86400"},
         }}},
         RPCResult{RPCResult::Type::OBJ, "", "Signed invoice voucher", {
@@ -385,16 +386,19 @@ RPCHelpMan issuemerchantpaymastervoucher()
             const auto& invoice{request.params[0].get_obj()};
             RPCTypeCheckObj(invoice, {{"commitment", UniValue::VSTR}, {"address", UniValue::VSTR},
                 {"amount_cents", UniValue::VNUM}, {"maximum_network_fee_satoshis", UniValue::VNUM},
-                {"expires_in", UniValue::VNUM}}, /*fAllowNull=*/false, /*fStrict=*/true);
+                {"maximum_service_fee_cents", UniValue::VNUM},
+                {"expires_in", UniValue::VNUM}}, /*fAllowNull=*/true, /*fStrict=*/true);
             const CDigiDollarAddress address{invoice.find_value("address").get_str()};
             if (!address.IsValidForCurrentNetwork()) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid DigiDollar address");
             const auto commitment{ParseHashV(invoice.find_value("commitment"), "commitment")};
             EnsureWalletIsUnlocked(*wallet);
             std::string error;
+            const auto& fee_cap{invoice.find_value("maximum_service_fee_cents")};
             const auto voucher{IssuePaymasterMerchantVoucher(*wallet, commitment,
                 GetScriptForDestination(address.GetDigiDollarDestination()),
                 DDCents{invoice.find_value("amount_cents").getInt<int64_t>()},
                 DGBSatoshis{invoice.find_value("maximum_network_fee_satoshis").getInt<int64_t>()},
+                DDCents{fee_cap.isNull() ? 0 : fee_cap.getInt<int64_t>()},
                 invoice.find_value("expires_in").getInt<int64_t>(), GetTime(), error)};
             if (!voucher) throw JSONRPCError(RPC_WALLET_ERROR, error);
             CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
