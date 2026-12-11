@@ -16,6 +16,7 @@ public:
     explicit PaymasterWidgetTests(interfaces::Node& node) : m_node(node) {}
 
 private Q_SLOTS:
+    void paymasterBatchConsoleRedaction();
     void paymasterConfigurationConflicts_data();
     void paymasterConfigurationConflicts();
     void paymasterSafetyInputValidation_data();

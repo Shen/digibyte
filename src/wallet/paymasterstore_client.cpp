@@ -147,7 +147,8 @@ CreatePaymasterSessionResult PaymasterStore::CreateOrJoinSession(
                 batch.ReadPaymasterClientOrderWithStatus(previous.request_id, previous_order) != DatabaseReadStatus::FOUND ||
                 !ValidateClientPaymentOrder(previous_order, previous, nullptr, Params().GenesisBlock().GetHash(), error) ||
                 previous_order.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST ||
-                previous_order.recipient_script != order->recipient_script || previous_order.privacy != order->privacy) {
+                previous_order.recipient_script != order->recipient_script || previous_order.batch_recipients != order->batch_recipients ||
+                previous_order.privacy != order->privacy) {
                 if (error.empty()) error = "PAYMASTER_REPLACEMENT_REQUIRES_CLOSED_ORDER_AND_NEW_PROVIDER";
                 return CreatePaymasterSessionResult::CONFLICT;
             }

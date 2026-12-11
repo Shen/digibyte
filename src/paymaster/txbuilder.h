@@ -71,6 +71,8 @@ struct CollaborativeDDOutput {
 /** Validate the ordered public-sponsored batch and return its exact total.
  * The batch leaves room for one ordinary DD change output in standard relay metadata.
  */
+bool IsCanonicalPaymentBatch(Span<const PaymentBatchRecipient> recipients);
+void CanonicalizePaymentBatch(std::vector<PaymentBatchRecipient>& recipients);
 std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
                                          const CChainParams& chain_params, std::string& error);
 std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,

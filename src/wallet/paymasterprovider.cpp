@@ -1933,7 +1933,7 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
     announcement.expires_at = SaturatingAddSeconds(now, ANNOUNCEMENT_TTL_SECONDS);
     announcement.endpoint = endpoint;
     announcement.min_confirmations = 1;
-    announcement.capability_flags = Params().GetChainType() == ChainType::REGTEST ? ANNOUNCEMENT_CAP_PROVIDER_FIRST : 0U;
+    announcement.capability_flags = ANNOUNCEMENT_CAP_PROVIDER_FIRST | ANNOUNCEMENT_CAP_CANONICAL_BATCH;
     if (policy.UsesMerchantVouchers()) announcement.capability_flags |= ANNOUNCEMENT_CAP_MERCHANT_VOUCHER;
     announcement.admission_slots.reserve(REQUIRED_ADMISSION_SLOTS);
 

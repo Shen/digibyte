@@ -75,6 +75,9 @@ static constexpr uint16_t PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION{7};
 static constexpr uint16_t MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION{8};
 static constexpr uint16_t SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION{9};
 static constexpr uint16_t MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION{10};
+static constexpr uint16_t USER_FIRST_BATCH_DIRECT_VERSION{11};
+static constexpr uint16_t PROVIDER_FIRST_BATCH_DIRECT_VERSION{12};
+static constexpr uint16_t MERCHANT_INVOICE_BATCH_DIRECT_VERSION{13};
 
 enum class CollaborativeSigningOrder : uint8_t {
     USER_FIRST,
@@ -91,7 +94,7 @@ constexpr bool IsSupportedDirectProtocolVersion(uint16_t version)
 
 constexpr bool IsMerchantVoucherDirectProtocolVersion(uint16_t version)
 {
-    return version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION || version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
+    return version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION || version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION || version == MERCHANT_INVOICE_BATCH_DIRECT_VERSION;
 }
 
 constexpr bool IsRegtestOnlyDirectProtocolVersion(uint16_t version)
@@ -111,6 +114,7 @@ static constexpr uint32_t CAP_CHANNEL_AUTH{1U << 1};
 /** Provider-first capability in signed Announcement::capability_flags. */
 static constexpr uint32_t ANNOUNCEMENT_CAP_PROVIDER_FIRST{1U << 0};
 static constexpr uint32_t ANNOUNCEMENT_CAP_MERCHANT_VOUCHER{1U << 1};
+static constexpr uint32_t ANNOUNCEMENT_CAP_CANONICAL_BATCH{1U << 2};
 static constexpr uint32_t MAX_RATE_BPS{10000};
 static constexpr int64_t MAX_DD_OUTPUT_CENTS{10000000};
 inline constexpr size_t MAX_PAYMENT_BATCH_RECIPIENTS{32};

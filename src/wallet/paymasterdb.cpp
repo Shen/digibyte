@@ -654,11 +654,11 @@ bool WalletBatch::ErasePaymasterMaintenanceExecution()
 bool WalletBatch::WritePaymasterClientOrder(const DigiDollar::Paymaster::ClientPaymentOrder& order, bool overwrite)
 {
     using namespace DigiDollar::Paymaster;
-    if ((order.version != ClientPaymentOrder::CURRENT_VERSION &&
+    if ((order.version != ClientPaymentOrder::CURRENT_VERSION && order.version != ClientPaymentOrder::USER_FIRST_BATCH_VERSION &&
          order.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST) ||
         !IsCanonicalRequestId(order.request_id) || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull()) return false;
-    if (order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
+    if (order.IsLinkedOrder()) {
         if (order.previous_session_id.IsNull() || order.previous_session_id == order.session_id ||
             overwrite || !PaymasterCheckpointInTransaction(this)) return false;
         // A canceled order authorizes at most one explicit successor. An
@@ -679,13 +679,13 @@ DatabaseReadStatus WalletBatch::ReadPaymasterClientOrderWithStatus(
     order = {};
     const auto status = m_batch->ReadWithStatus(std::make_pair(DBKeys::PAYMASTER_CLIENT_ORDER, request_id), order);
     if ((status == DatabaseReadStatus::FOUND || status == DatabaseReadStatus::READ_ERROR) &&
-        order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION &&
+        order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION && order.version != ClientPaymentOrder::USER_FIRST_BATCH_VERSION &&
         order.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST) return DatabaseReadStatus::UNSUPPORTED_VERSION;
     if (status != DatabaseReadStatus::FOUND) return status;
     if (order.request_id != request_id || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull() ||
         order.preferred_provider.IsNull() != order.preferred_offer.IsNull()) return DatabaseReadStatus::READ_ERROR;
-    if (order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
+    if (order.IsLinkedOrder()) {
         uint256 successor_id;
         if (order.previous_session_id.IsNull() || order.previous_session_id == order.session_id ||
             m_batch->ReadWithStatus(std::make_pair(std::string{"pmclientnext"}, order.previous_session_id),

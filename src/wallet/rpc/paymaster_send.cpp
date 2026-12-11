@@ -16,14 +16,12 @@
 #include <wallet/wallet.h>
 
 namespace wallet {
-PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
+PaymasterSendOptions ParsePaymasterSendOptions(const UniValue& value)
 {
-    // Preserve upstream amount_unit at index 5; Paymaster options follow it.
-    const bool has_send_options = request.params.size() > 6 && !request.params[6].isNull();
     PaymasterSendOptions options;
     auto& [fee_mode, subtract_paymaster_fee_from_amount, send_all_spendable_dd, send_options] = options;
-    if (has_send_options) {
-        send_options = request.params[6].get_obj();
+    if (!value.isNull()) {
+        send_options = value.get_obj();
         const bool fee_cap_supplied = !send_options.find_value("maximum_paymaster_fee_cents").isNull();
         const bool attempts_supplied = !send_options.find_value("maximum_provider_attempts").isNull();
         const bool privacy_supplied = !send_options.find_value("privacy").isNull();
@@ -183,7 +181,8 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request)
 std::optional<UniValue> PrepareDigiDollarFeeFunding(
     const JSONRPCRequest& request, CWallet& wallet, DigiDollarWallet& dd_wallet,
     const std::string& addressStr, CAmount amount,
-    const PaymasterSendOptions& options, const std::vector<COutPoint>* preset_dd_inputs)
+    const PaymasterSendOptions& options, const std::vector<COutPoint>* preset_dd_inputs,
+    const std::vector<DigiDollar::Paymaster::PaymentBatchRecipient>& recipients)
 {
     const auto fee_mode = options.fee_mode;
     const auto& send_options = options.send_options;
@@ -216,7 +215,7 @@ std::optional<UniValue> PrepareDigiDollarFeeFunding(
         // authorization gates. Only an explicit ordinary DGB send may fall
         // through to TransferDigiDollar below this adapter.
         return finalize_paymaster_result(RequestAutomaticPaymasterQuote(
-            request, addressStr, amount, send_options, preset_dd_inputs));
+            request, addressStr, amount, send_options, preset_dd_inputs, recipients));
     }
     CheckDigiDollarSpendable(dd_wallet, amount);
     return std::nullopt;

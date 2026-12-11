@@ -81,6 +81,14 @@ uint256 MerchantVoucherClientRequestHash(const uint256& public_request_hash, con
     return hasher.GetSHA256();
 }
 
+uint256 BatchClientRequestHash(const uint256& public_request_hash,
+                              const std::vector<PaymentBatchRecipient>& recipients,
+                              CollaborativeSigningOrder order, const uint256& previous_session_id)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Canonical Batch Order v1");
+    return (hasher << public_request_hash << recipients << static_cast<uint8_t>(order) << previous_session_id).GetSHA256();
+}
+
 uint256 SponsoredBatchClientRequestHash(const uint256& public_request_hash,
                                         const std::vector<PaymentBatchRecipient>& recipients)
 {
@@ -96,19 +104,20 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     error.clear();
     const auto signing_order{order.SigningOrder()};
     const bool provider_first{signing_order == CollaborativeSigningOrder::PROVIDER_FIRST};
-    const bool replacement{order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION};
+    const bool replacement{order.IsLinkedOrder()};
     const bool merchant{order.UsesMerchantVoucher()};
     const bool batch{order.IsSponsoredBatch()};
-    const bool fixed_order{merchant || batch};
+    const bool fixed_order{merchant || (batch && !order.IsCanonicalBatch())};
     if (batch) {
         const auto total = ValidatePaymentBatch(order.batch_recipients, /*minimum_dd=*/100, error);
         if (!total) return false;
-        if (!order.recipient_script.empty() || *total != order.requested_amount) {
+        if (!order.recipient_script.empty() || *total != order.requested_amount || order.subtract_fee || order.send_all ||
+            (order.IsCanonicalBatch() && !IsCanonicalPaymentBatch(order.batch_recipients))) {
             error = "PAYMASTER_CLIENT_ORDER_INVALID";
             return false;
         }
     }
-    if ((!provider_first && order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) ||
+    if ((!provider_first && order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION && order.version != ClientPaymentOrder::USER_FIRST_BATCH_VERSION) ||
         order.AllowsFeeReplacement() != (order.maximum_replacement_fee.value != 0) ||
         (order.AllowsFeeReplacement() && (!provider_first || !MoneyRange(order.maximum_replacement_fee.value) ||
          order.maximum_replacement_fee.value <= MIN_PAYMASTER_TX_FEE)) ||
@@ -149,12 +158,13 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
             order.subtract_fee, order.send_all, std::nullopt, std::nullopt, std::nullopt)};
     const auto authorized_request{merchant ? MerchantVoucherClientRequestHash(public_request_hash, order.merchant_voucher_commitment)
         : public_request_hash};
-    const auto request_hash{batch ? SponsoredBatchClientRequestHash(authorized_request, order.batch_recipients)
+    const auto request_hash{order.IsCanonicalBatch() ? BatchClientRequestHash(authorized_request, order.batch_recipients, signing_order, order.previous_session_id)
+        : batch ? SponsoredBatchClientRequestHash(authorized_request, order.batch_recipients)
         : merchant || !provider_first ? authorized_request : ProviderFirstClientRequestHash(authorized_request, order.previous_session_id)};
     if (ReplacementCapClientRequestHash(request_hash, order.maximum_replacement_fee) != session.canonical_request_hash ||
         (intent && (!PaymentIntentMatchesSigningOrder(*intent, signing_order) || intent->genesis_hash != expected_genesis ||
             merchant != (intent->UsesMerchantVoucher()) ||
-            batch != intent->IsSponsoredBatch() ||
+            batch != intent->IsSponsoredBatch() || order.IsCanonicalBatch() != intent->IsCanonicalBatch() ||
             intent->maximum_replacement_fee != order.maximum_replacement_fee ||
             intent->AllowsFeeReplacement() != order.AllowsFeeReplacement() ||
             (batch && (intent->batch_recipients != order.batch_recipients || intent->recipient_amount != order.requested_amount)) ||
@@ -254,7 +264,7 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
         parameters.user_dd_inputs.empty() ||
         parameters.user_dd_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
         (!batch && !IsP2TR(parameters.recipient_script)) ||
-        (batch && order != CollaborativeSigningOrder::PROVIDER_FIRST) ||
+        (batch && !parameters.canonical_batch && order != CollaborativeSigningOrder::PROVIDER_FIRST) ||
         (parameters.maximum_replacement_fee.value != 0 &&
          (order != CollaborativeSigningOrder::PROVIDER_FIRST || !MoneyRange(parameters.maximum_replacement_fee.value) ||
           parameters.maximum_replacement_fee.value <= MIN_PAYMASTER_TX_FEE)) ||
@@ -282,7 +292,10 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     }
 
     PaymentIntent intent;
-    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+    if (parameters.canonical_batch && batch) {
+        intent.version = parameters.merchant_voucher ? PaymentIntent::MERCHANT_INVOICE_BATCH_VERSION :
+            order == CollaborativeSigningOrder::PROVIDER_FIRST ? PaymentIntent::PROVIDER_FIRST_BATCH_VERSION : PaymentIntent::USER_FIRST_BATCH_VERSION;
+    } else if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         if (parameters.merchant_voucher) {
             intent.version = batch ? PaymentIntent::MERCHANT_BATCH_VERSION : PaymentIntent::MERCHANT_VOUCHER_VERSION;
         } else {
@@ -347,7 +360,7 @@ std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
     std::string& error)
 {
     PaymasterQuoteRequest request;
-    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) request.version = ProviderFirstQuoteVersion(intent);
+    if (order == CollaborativeSigningOrder::PROVIDER_FIRST || intent.IsCanonicalBatch()) request.version = ProviderFirstQuoteVersion(intent);
     request.intent = std::move(intent);
     request.restricted_descriptor = std::move(restricted_descriptor);
     request.restricted_capability = std::move(restricted_capability);

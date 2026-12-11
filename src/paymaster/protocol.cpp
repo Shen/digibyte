@@ -243,7 +243,9 @@ bool ValidateIntentRecipients(const PaymentIntent& intent, std::string& error)
         const auto total = ValidatePaymentBatch(intent.batch_recipients, /*minimum_dd=*/100, error);
         if (!total) return false;
         if (intent.recipient_script.empty() && intent.recipient_amount == *total &&
-            intent.requested_fee_mode == FeeMode::PAYMASTER) return true;
+            (intent.requested_fee_mode == FeeMode::PAYMASTER ||
+             (intent.IsCanonicalBatch() && intent.requested_fee_mode == FeeMode::AUTO)) &&
+            (!intent.IsCanonicalBatch() || IsCanonicalPaymentBatch(intent.batch_recipients))) return true;
     } else if (intent.batch_recipients.empty() && IsP2TR(intent.recipient_script) &&
                intent.recipient_amount.value >= 100 && intent.recipient_amount.value <= MAX_DD_OUTPUT_CENTS) {
         return true;
@@ -470,7 +472,7 @@ bool PreflightProviderQuoteRequest(
     }
     if (!ValidateProviderPolicy(policy, error)) return false;
     if (intent.IsSponsoredBatch()) {
-        if (chain_params.GetChainType() != ChainType::REGTEST) {
+        if (!intent.IsCanonicalBatch() && chain_params.GetChainType() != ChainType::REGTEST) {
             error = "PAYMASTER_BATCH_REGTEST_ONLY";
             return false;
         }

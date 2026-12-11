@@ -68,6 +68,9 @@ struct PaymentIntent {
     static constexpr uint16_t MERCHANT_VOUCHER_VERSION{4};
     static constexpr uint16_t SPONSORED_BATCH_VERSION{5};
     static constexpr uint16_t MERCHANT_BATCH_VERSION{6};
+    static constexpr uint16_t USER_FIRST_BATCH_VERSION{7};
+    static constexpr uint16_t PROVIDER_FIRST_BATCH_VERSION{8};
+    static constexpr uint16_t MERCHANT_INVOICE_BATCH_VERSION{9};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -98,8 +101,9 @@ struct PaymentIntent {
 
     constexpr bool AllowsFeeReplacement() const { return (version & FEE_REPLACEMENT_VERSION_FLAG) != 0; }
     constexpr uint16_t BaseVersion() const { return version & ~FEE_REPLACEMENT_VERSION_FLAG; }
-    constexpr bool IsSponsoredBatch() const { return BaseVersion() == SPONSORED_BATCH_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
-    constexpr bool UsesMerchantVoucher() const { return BaseVersion() == MERCHANT_VOUCHER_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
+    constexpr bool IsCanonicalBatch() const { return BaseVersion() >= USER_FIRST_BATCH_VERSION && BaseVersion() <= MERCHANT_INVOICE_BATCH_VERSION; }
+    constexpr bool IsSponsoredBatch() const { return BaseVersion() == SPONSORED_BATCH_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION || IsCanonicalBatch(); }
+    constexpr bool UsesMerchantVoucher() const { return BaseVersion() == MERCHANT_VOUCHER_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION || BaseVersion() == MERCHANT_INVOICE_BATCH_VERSION; }
 
     SERIALIZE_METHODS(PaymentIntent, obj)
     {
@@ -132,9 +136,11 @@ constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, Col
 {
     const uint16_t base_version = intent.BaseVersion();
     switch (order) {
-    case CollaborativeSigningOrder::USER_FIRST: return intent.version == PaymentIntent::CURRENT_VERSION;
+    case CollaborativeSigningOrder::USER_FIRST: return intent.version == PaymentIntent::CURRENT_VERSION ||
+            (intent.version == PaymentIntent::USER_FIRST_BATCH_VERSION && intent.sponsorship_scope == SponsorshipScope::PUBLIC);
     case CollaborativeSigningOrder::PROVIDER_FIRST:
-        return (base_version == PaymentIntent::PROVIDER_FIRST_VERSION &&
+        return (base_version == PaymentIntent::PROVIDER_FIRST_BATCH_VERSION && intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
+               (base_version == PaymentIntent::PROVIDER_FIRST_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
                (base_version == PaymentIntent::SPONSORED_BATCH_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::SPONSORED) ||

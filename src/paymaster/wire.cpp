@@ -130,7 +130,9 @@ bool IsSponsoredBatchQuoteRequest(Span<const unsigned char> request)
 {
     if (request.size() < sizeof(uint16_t)) return false;
     const uint16_t version = ReadLE16(request.data());
-    return version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION || version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
+    return version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION || version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION ||
+           version == USER_FIRST_BATCH_DIRECT_VERSION || version == PROVIDER_FIRST_BATCH_DIRECT_VERSION ||
+           version == MERCHANT_INVOICE_BATCH_DIRECT_VERSION;
 }
 
 uint256 GetChannelAuthHash(const ChannelChallenge& challenge)
@@ -832,6 +834,14 @@ bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
                                         response.quote.fee_rate_bps, response.quote.service_fee,
                                         response.quote.sponsorship_authorization_hash, error, /*merchant_voucher=*/true)) {
             error = "PAYMASTER_INVALID_QUOTE_RESPONSE";
+            return false;
+        }
+    } else if (response.version == USER_FIRST_BATCH_DIRECT_VERSION || response.version == PROVIDER_FIRST_BATCH_DIRECT_VERSION) {
+        if (order != SigningOrderForDirectVersion(response.version) || response.quote.sponsorship_scope != SponsorshipScope::PUBLIC ||
+            !ValidateSponsorshipBinding(response.quote.funding_model, response.quote.sponsorship_scope,
+                                        response.quote.fee_rate_bps, response.quote.service_fee,
+                                        response.quote.sponsorship_authorization_hash, error)) {
+            error = "PAYMASTER_INVALID_BATCH_QUOTE_RESPONSE";
             return false;
         }
     } else if (response.version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION) {

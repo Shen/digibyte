@@ -40,12 +40,16 @@ constexpr bool DirectVersionMatchesSigningOrder(uint16_t version, CollaborativeS
  * signed response against this mode before they reuse that request. */
 constexpr CollaborativeSigningOrder SigningOrderForDirectVersion(uint16_t version)
 {
-    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION || IsRegtestOnlyDirectProtocolVersion(version)
+    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION || version == PROVIDER_FIRST_BATCH_DIRECT_VERSION ||
+           IsMerchantVoucherDirectProtocolVersion(version) || version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION
         ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
 }
 
 constexpr uint16_t ProviderFirstQuoteVersion(const PaymentIntent& intent)
 {
+    if (intent.BaseVersion() == PaymentIntent::USER_FIRST_BATCH_VERSION) return USER_FIRST_BATCH_DIRECT_VERSION;
+    if (intent.BaseVersion() == PaymentIntent::PROVIDER_FIRST_BATCH_VERSION) return PROVIDER_FIRST_BATCH_DIRECT_VERSION;
+    if (intent.BaseVersion() == PaymentIntent::MERCHANT_INVOICE_BATCH_VERSION) return MERCHANT_INVOICE_BATCH_DIRECT_VERSION;
     if (intent.BaseVersion() == PaymentIntent::MERCHANT_BATCH_VERSION) return MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
     if (intent.BaseVersion() == PaymentIntent::SPONSORED_BATCH_VERSION) return SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
     return intent.BaseVersion() == PaymentIntent::MERCHANT_VOUCHER_VERSION
@@ -57,6 +61,7 @@ bool IsSponsoredBatchQuoteRequest(Span<const unsigned char> request);
 constexpr bool QuoteVersionMatchesSigningOrder(uint16_t version, const PaymentIntent& intent,
                                                CollaborativeSigningOrder order)
 {
+    if (intent.IsCanonicalBatch()) return PaymentIntentMatchesSigningOrder(intent, order) && version == ProviderFirstQuoteVersion(intent);
     return order == CollaborativeSigningOrder::PROVIDER_FIRST ? version == ProviderFirstQuoteVersion(intent)
                                                               : DirectVersionMatchesSigningOrder(version, order);
 }

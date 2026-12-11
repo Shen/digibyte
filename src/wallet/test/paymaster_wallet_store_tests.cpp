@@ -4898,19 +4898,19 @@ BOOST_AUTO_TEST_CASE(send_preferred_public_offer_is_an_explicit_pair)
     options.pushKV("maximum_paymaster_fee_cents", 100);
     options.pushKV("preferred_provider_id", std::string(64, 'a'));
     set_options(options);
-    BOOST_CHECK_THROW(ParsePaymasterSendOptions(request), UniValue);
+    BOOST_CHECK_THROW(ParsePaymasterSendOptions(request.params[6]), UniValue);
     options.pushKV("preferred_offer_id", std::string(64, 'b'));
     set_options(options);
-    auto parsed = ParsePaymasterSendOptions(request);
+    auto parsed = ParsePaymasterSendOptions(request.params[6]);
     BOOST_CHECK_EQUAL(parsed.send_options.find_value("preferred_provider_id").get_str(), std::string(64, 'a'));
     BOOST_CHECK_EQUAL(parsed.send_options.find_value("preferred_offer_id").get_str(), std::string(64, 'b'));
     options.pushKV("preferred_offer_id", std::string(64, '0'));
     set_options(options);
-    BOOST_CHECK_THROW(ParsePaymasterSendOptions(request), UniValue);
+    BOOST_CHECK_THROW(ParsePaymasterSendOptions(request.params[6]), UniValue);
     options.pushKV("preferred_offer_id", std::string(64, 'b'));
     options.pushKV("fee_mode", "dgb");
     set_options(options);
-    BOOST_CHECK_THROW(ParsePaymasterSendOptions(request), UniValue);
+    BOOST_CHECK_THROW(ParsePaymasterSendOptions(request.params[6]), UniValue);
 }
 
 BOOST_AUTO_TEST_CASE(unavailable_unsigned_provider_observation_is_idempotent)

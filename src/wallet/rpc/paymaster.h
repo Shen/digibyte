@@ -32,7 +32,8 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
                                         const std::string& address,
                                         CAmount amount,
                                         const UniValue& options,
-                                        const std::vector<COutPoint>* preset_inputs);
+                                        const std::vector<COutPoint>* preset_inputs,
+    const std::vector<DigiDollar::Paymaster::PaymentBatchRecipient>& recipients = {});
 /** Shared additive RPC schema, independent of wire and wallet record versions. */
 RPCResult PaymasterPaymentViewResult();
 RPCResult PaymasterAlternativeRecoveryResult(bool nullable);

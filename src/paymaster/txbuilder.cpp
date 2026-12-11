@@ -231,6 +231,22 @@ bool ValidateCollaborativeUserDDInputs(
     return true;
 }
 
+static bool RecipientScriptLess(const PaymentBatchRecipient& left, const PaymentBatchRecipient& right)
+{
+    return std::lexicographical_compare(left.script_pub_key.begin(), left.script_pub_key.end(),
+                                        right.script_pub_key.begin(), right.script_pub_key.end());
+}
+
+bool IsCanonicalPaymentBatch(Span<const PaymentBatchRecipient> recipients)
+{
+    return std::is_sorted(recipients.begin(), recipients.end(), RecipientScriptLess);
+}
+
+void CanonicalizePaymentBatch(std::vector<PaymentBatchRecipient>& recipients)
+{
+    std::sort(recipients.begin(), recipients.end(), RecipientScriptLess);
+}
+
 std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
                                          const CChainParams& chain_params, std::string& error)
 {

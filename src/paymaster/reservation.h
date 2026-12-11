@@ -83,6 +83,9 @@ struct ClientPaymentOrder {
     static constexpr uint16_t MERCHANT_VOUCHER_VERSION{5};
     static constexpr uint16_t SPONSORED_BATCH_VERSION{6};
     static constexpr uint16_t MERCHANT_BATCH_VERSION{7};
+    static constexpr uint16_t USER_FIRST_BATCH_VERSION{8};
+    static constexpr uint16_t PROVIDER_FIRST_BATCH_VERSION{9};
+    static constexpr uint16_t MERCHANT_INVOICE_BATCH_VERSION{10};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -108,13 +111,20 @@ struct ClientPaymentOrder {
 
     bool AllowsFeeReplacement() const { return (version & FEE_REPLACEMENT_VERSION_FLAG) != 0; }
     uint16_t BaseVersion() const { return version & ~FEE_REPLACEMENT_VERSION_FLAG; }
-    bool IsSponsoredBatch() const { return BaseVersion() == SPONSORED_BATCH_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
-    bool UsesMerchantVoucher() const { return BaseVersion() == MERCHANT_VOUCHER_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
+    bool IsCanonicalBatch() const { return BaseVersion() >= USER_FIRST_BATCH_VERSION && BaseVersion() <= MERCHANT_INVOICE_BATCH_VERSION; }
+    bool IsSponsoredBatch() const { return BaseVersion() == SPONSORED_BATCH_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION || IsCanonicalBatch(); }
+    bool UsesMerchantVoucher() const { return BaseVersion() == MERCHANT_VOUCHER_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION || BaseVersion() == MERCHANT_INVOICE_BATCH_VERSION; }
+
+    bool IsLinkedOrder() const
+    {
+        return BaseVersion() == PROVIDER_FIRST_REPLACEMENT_VERSION ||
+               (BaseVersion() == PROVIDER_FIRST_BATCH_VERSION && !previous_session_id.IsNull());
+    }
 
     CollaborativeSigningOrder SigningOrder() const
     {
         return BaseVersion() == PROVIDER_FIRST_VERSION || BaseVersion() == PROVIDER_FIRST_REPLACEMENT_VERSION ||
-            UsesMerchantVoucher() || IsSponsoredBatch()
+            UsesMerchantVoucher() || (IsSponsoredBatch() && BaseVersion() != USER_FIRST_BATCH_VERSION)
             ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
     }
 

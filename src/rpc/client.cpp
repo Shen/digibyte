@@ -351,6 +351,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "rebalancepaymasterpool", 0, "options" },
     { "sendmanydigidollar", 1, "amounts" },
     { "sendmanydigidollar", 3, "selected_inputs" },
+    { "sendmanydigidollar", 5, "options" },
     { "listdigidollarunspent", 0, "minconf" },
     { "listdigidollarunspent", 1, "maxconf" },
     { "listdigidollarunspent", 2, "addresses" },

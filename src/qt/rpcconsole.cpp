@@ -81,6 +81,8 @@ const QStringList historyFilter = QStringList()
     // console transcript and command history.
     << "requestpaymasterquote"
     << "senddigidollar"
+    << "sendmanydigidollar"
+    << "issuemerchantpaymastervoucher"
     << "walletprocesspaymasterpsbt"
     << "walletpassphrase"
     << "walletpassphrasechange"

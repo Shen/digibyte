@@ -20,7 +20,7 @@ class JSONRPCRequest;
 namespace wallet {
 class CWallet;
 
-/** Parsed seventh argument of senddigidollar; not persisted session state. */
+/** Shared DigiDollar send options; not persisted session state. */
 struct PaymasterSendOptions {
     DigiDollar::Paymaster::FeeMode fee_mode{DigiDollar::Paymaster::FeeMode::DGB};
     bool subtract_paymaster_fee_from_amount{false};
@@ -28,7 +28,7 @@ struct PaymasterSendOptions {
     UniValue send_options{UniValue::VOBJ};
 };
 
-PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request);
+PaymasterSendOptions ParsePaymasterSendOptions(const UniValue& value);
 
 /** Adapt Paymaster-capable sends through the native payment service. Only an
  * explicit ordinary DGB-funded transfer returns nullopt for direct execution.
@@ -37,7 +37,8 @@ PaymasterSendOptions ParsePaymasterSendOptions(const JSONRPCRequest& request);
 std::optional<UniValue> PrepareDigiDollarFeeFunding(
     const JSONRPCRequest& request, CWallet& wallet, DigiDollarWallet& dd_wallet,
     const std::string& addressStr, CAmount amount,
-    const PaymasterSendOptions& options, const std::vector<COutPoint>* preset_dd_inputs);
+    const PaymasterSendOptions& options, const std::vector<COutPoint>* preset_dd_inputs,
+    const std::vector<DigiDollar::Paymaster::PaymentBatchRecipient>& recipients = {});
 /** Ordinary DD affordability for senddigidollar and sendmanydigidollar.
  * Unreadable reservation state is reported as unavailable, never as a
  * zero balance. */

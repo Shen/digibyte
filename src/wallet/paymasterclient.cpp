@@ -95,7 +95,8 @@ uint256 CanonicalClientRequestHash(
         input.subtract_fee, input.send_all, identity_key, descriptor, capability)};
     const auto hash = input.merchant_voucher
         ? MerchantVoucherClientRequestHash(public_hash, GetMerchantVoucherSignatureHash(*input.merchant_voucher)) : public_hash;
-    const auto order_hash = !input.batch_recipients.empty() ? SponsoredBatchClientRequestHash(hash, input.batch_recipients)
+    const auto order_hash = input.canonical_batch ? BatchClientRequestHash(hash, input.batch_recipients, input.signing_order, input.previous_session_id)
+        : !input.batch_recipients.empty() ? SponsoredBatchClientRequestHash(hash, input.batch_recipients)
         : !input.merchant_voucher && input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
             ? ProviderFirstClientRequestHash(hash, input.previous_session_id) : hash;
     return ReplacementCapClientRequestHash(order_hash, input.maximum_replacement_fee);
@@ -119,6 +120,11 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
         order.previous_session_id = input.previous_session_id;
     } else if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
+    }
+    if (input.canonical_batch) {
+        order.version = input.merchant_voucher ? ClientPaymentOrder::MERCHANT_INVOICE_BATCH_VERSION :
+            input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST ? ClientPaymentOrder::PROVIDER_FIRST_BATCH_VERSION : ClientPaymentOrder::USER_FIRST_BATCH_VERSION;
+        order.previous_session_id = input.previous_session_id;
     }
     if (input.maximum_replacement_fee.value != 0) {
         order.version |= FEE_REPLACEMENT_VERSION_FLAG;
@@ -318,7 +324,11 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
          (input.merchant_voucher && input.maximum_replacement_fee.value > input.merchant_voucher->maximum_network_fee.value))) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_REPLACEMENT_FEE_LIMIT");
     }
-    if (batch &&
+    if (input.canonical_batch && (!batch || !input.address.empty() || restricted ||
+        input.subtract_fee || input.send_all || !IsCanonicalPaymentBatch(input.batch_recipients))) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_BATCH_OPTIONS");
+    }
+    if (batch && !input.canonical_batch &&
         (!input.address.empty() || restricted || !input.previous_session_id.IsNull() ||
          input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST || input.mode != FeeMode::PAYMASTER ||
          input.maximum_attempts != 1 || input.subtract_fee || input.send_all ||
@@ -789,7 +799,7 @@ void ValidateClientQuotePreparation(ClientQuoteOperation& operation)
         const auto total = ValidatePaymentBatch(input.batch_recipients, Params(), error);
         if (!total || total->value != input.payment ||
             (input.preferred_provider && input.preferred_provider != input.provider_id) ||
-            input.preferred_offer != input.offer_id) {
+            (input.preferred_offer && input.preferred_offer != input.offer_id)) {
             throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_BATCH_OPTIONS" : error);
         }
     }
@@ -980,16 +990,12 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
     const auto& requested_inputs = operation.input.inputs;
     const auto& requested_mode = operation.input.mode;
     const auto& privacy = operation.input.privacy;
-    const auto& selection = operation.input.selection;
-    const auto& maximum_attempts = operation.input.maximum_attempts;
     const auto& subtract_fee = operation.input.subtract_fee;
-    const auto& send_all = operation.input.send_all;
     const auto& requested_offer = operation.input.offer_id;
     const bool restricted = operation.input.identity_key || operation.input.descriptor || operation.input.capability;
     auto& recipient_script = operation.recipient_script;
     auto& restricted_identity_key = operation.restricted_identity_key;
     auto& restricted_descriptor = operation.restricted_descriptor;
-    auto& restricted_capability = operation.restricted_capability;
     auto& durable_session = operation.durable_session;
     auto& have_durable_session = operation.have_durable_session;
     auto& canonical_request_hash = operation.canonical_request_hash;
@@ -1002,22 +1008,8 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
     // the idempotent tombstone dependent on remote state. All fields
     // which define the local order are still committed below; a hash
     // mismatch remains a hard conflict in CreateOrJoinSession().
-    canonical_request_hash = CanonicalClientRequestHash(
-        request_id, recipient_script, DDCents{subtract_fee ? requested_amount : payment},
-        DDCents{fee_cap}, requested_inputs, requested_mode, privacy, selection,
-        maximum_attempts, subtract_fee, send_all, restricted_identity_key,
-        restricted_descriptor, restricted_capability);
-    if (operation.input.merchant_voucher) {
-        canonical_request_hash = MerchantVoucherClientRequestHash(canonical_request_hash,
-            GetMerchantVoucherSignatureHash(*operation.input.merchant_voucher));
-    }
-    if (!operation.input.batch_recipients.empty()) {
-        canonical_request_hash = SponsoredBatchClientRequestHash(canonical_request_hash, operation.input.batch_recipients);
-    } else if (!operation.input.merchant_voucher &&
-               operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
-        canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash, operation.input.previous_session_id);
-    }
-    canonical_request_hash = ReplacementCapClientRequestHash(canonical_request_hash, operation.input.maximum_replacement_fee);
+    canonical_request_hash = CanonicalClientRequestHash(operation.input,
+        DDCents{subtract_fee ? requested_amount : payment}, requested_inputs);
     if (have_durable_session && IsTerminal(durable_session.state)) {
         if (durable_session.canonical_request_hash !=
                 canonical_request_hash ||
@@ -1073,6 +1065,7 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
         const auto candidate_it = std::find_if(candidates.begin(), candidates.end(),
                                                [&](const OfferCandidate& entry) {
                                                    return entry.provider_id == provider_id &&
+                                                          (!operation.input.canonical_batch || context.paymaster->GetDirectory().SupportsCanonicalBatch(entry.provider_id, now)) &&
                                                           (operation.input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST ||
                                                            context.paymaster->GetDirectory().SupportsProviderFirst(entry.provider_id, now)) &&
                                                           IsEndpointAllowedForPrivacyProfile(entry.endpoint, privacy, Params().GetChainType() == ChainType::REGTEST) &&
@@ -1329,6 +1322,7 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
         }
         parameters.user_dd_inputs = selected_inputs;
         parameters.recipient_script = recipient_script;
+        parameters.canonical_batch = input.canonical_batch;
         parameters.batch_recipients = input.batch_recipients;
         parameters.maximum_replacement_fee = input.maximum_replacement_fee;
         parameters.user_dd_change_script = change_script;
@@ -1556,7 +1550,7 @@ ClientQuoteRequest PrepareClientQuoteRequest(ClientQuoteOperation& operation)
                 signatures.push_back(proof.signature);
             intent.user_input_proofs.clear();
             PaymasterQuoteRequest proposed;
-            if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) proposed.version = ProviderFirstQuoteVersion(intent);
+            if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST || intent.IsCanonicalBatch()) proposed.version = ProviderFirstQuoteVersion(intent);
             proposed.intent = intent;
             proposed.restricted_descriptor = restricted_descriptor;
             proposed.restricted_capability = restricted_capability;
@@ -1690,6 +1684,14 @@ void ValidateAutomaticPaymentPreparation(AutomaticPaymentOperation& operation)
         throw ApplicationError(ErrorKind::INVALID_INPUT, "prepare_only and authorization_commitment are mutually exclusive");
     if (input.preferred_provider.has_value() != input.preferred_offer.has_value())
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_PREFERRED_OFFER_PAIR_REQUIRED");
+    if (!input.batch_recipients.empty()) {
+        std::string error;
+        const auto total = ValidatePaymentBatch(input.batch_recipients, Params(), error);
+        if (!total || total->value != input.amount ||
+            (input.canonical_batch && !IsCanonicalPaymentBatch(input.batch_recipients))) {
+            throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_BATCH_OPTIONS" : error);
+        }
+    }
     LoadClientPaymentReplay(*wallet, operation.store, input, DDCents{input.amount}, operation.preset_inputs);
     std::string readiness_error;
     if (!CheckPaymasterClientReadiness(*wallet, context, readiness_error))
@@ -1864,7 +1866,8 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
             replayed.mode = requested_mode;
             replayed.privacy = privacy;
             replayed.selection = selection;
-            replayed.recipient_script = recipient_script;
+            replayed.recipient_script = input.batch_recipients.empty() ? recipient_script : CScript{};
+            replayed.batch_recipients = input.batch_recipients;
             replayed.requested_amount = amount;
             replayed.subtract_fee = subtract_fee;
             replayed.send_all = send_all;
@@ -1978,8 +1981,17 @@ void CheckNewAutomaticPaymentFunding(AutomaticPaymentOperation& operation)
     }
     DDTransferPlan plan;
     std::string error;
-    const CDigiDollarAddress address{input.address};
-    if (dd_wallet->PlanFundedDigiDollarTransfer({{address, input.amount}}, plan, error, inputs)) {
+    std::vector<std::pair<CDigiDollarAddress, CAmount>> recipients;
+    if (input.batch_recipients.empty()) {
+        recipients.emplace_back(CDigiDollarAddress{input.address}, input.amount);
+    } else {
+        for (const auto& entry : input.batch_recipients) {
+            CTxDestination destination;
+            if (!ExtractDestination(entry.script_pub_key, destination)) throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_BATCH_INVALID_RECIPIENT");
+            recipients.emplace_back(CDigiDollarAddress{EncodeDigiDollarAddress(destination)}, entry.amount.value);
+        }
+    }
+    if (dd_wallet->PlanFundedDigiDollarTransfer(recipients, plan, error, inputs)) {
         throw ApplicationError(ErrorKind::INVALID_INPUT,
             "PAYMASTER_AUTO_DIRECT_REQUIRES_EXPLICIT_DGB",
             "PAYMASTER_AUTO_DIRECT_REQUIRES_EXPLICIT_DGB: suitable DGB fee inputs are available; select fee_mode dgb explicitly to sign and broadcast a direct payment.",
@@ -2223,7 +2235,8 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
     if (candidates.empty() && !fee_error.empty()) throw ApplicationError(ErrorKind::WALLET, fee_error);
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                     [&](const OfferCandidate& candidate) {
-                                        return (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST &&
+                                        return (operation.input.canonical_batch && !context.paymaster->GetDirectory().SupportsCanonicalBatch(candidate.provider_id, now)) ||
+                                               (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST &&
                                                 !context.paymaster->GetDirectory().SupportsProviderFirst(candidate.provider_id, now)) ||
                                                !IsEndpointAllowedForPrivacyProfile(candidate.endpoint, privacy,
                                             Params().GetChainType() == ChainType::REGTEST);

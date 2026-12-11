@@ -134,6 +134,7 @@ public:
     /** Whether an announcement for this identity is currently stored. */
     bool Contains(const PaymasterId& provider_id) const;
     /** Read the capability only from an active, validated announcement. */
+    bool SupportsCanonicalBatch(const PaymasterId& provider_id, int64_t now) const;
     bool SupportsProviderFirst(const PaymasterId& provider_id, int64_t now) const;
     /** Cheap admission-outpoint conflict precheck before chainstate proof
      * validation. AddValidated repeats it atomically with insertion. */

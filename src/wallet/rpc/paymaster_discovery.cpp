@@ -345,7 +345,7 @@ RPCHelpMan getpaymasteroffers()
 RPCHelpMan requestpaymasterquote()
 {
     const auto batch_recipients = PaymasterBatchRecipientsArg(
-        "Ordered recipients for one sponsored Regtest payment. Requires provider_first and either a public offer_id or a merchant batch voucher. Replaces address and amount_cents");
+        "Ordered recipients for a sponsored quote using the original Regtest batch format. Requires provider_first and either a public offer_id or a merchant batch voucher. Replaces address and amount_cents");
     return RPCHelpMan{
         "requestpaymasterquote",
         "Prepare or resume one idempotent Paymaster quote request. The call never waits for the network.\n",
@@ -473,7 +473,8 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
                                         const std::string& address,
                                         CAmount amount,
                                         const UniValue& options,
-                                        const std::vector<COutPoint>* preset_inputs)
+                                        const std::vector<COutPoint>* preset_inputs,
+    const std::vector<DigiDollar::Paymaster::PaymentBatchRecipient>& recipients)
 {
     return InvokePaymasterService([&]() -> UniValue {
     using namespace DigiDollar::Paymaster;
@@ -484,6 +485,8 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
     static_cast<ClientPaymentOptions&>(input) = ParseClientPaymentOptions(options, false);
     input.address = address;
     input.amount = amount;
+    input.batch_recipients = recipients;
+    input.canonical_batch = !recipients.empty();
     if (!options.find_value("invoice_uri").isNull()) {
         const auto invoice = ParsePaymentInvoice(options.find_value("invoice_uri"));
         if (invoice.address != address || invoice.amount->value != amount) {

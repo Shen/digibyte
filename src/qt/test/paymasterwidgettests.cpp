@@ -25,6 +25,7 @@
 #include <qt/digidollartab.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
+#include <qt/rpcconsole.h>
 #include <qt/paymasterconfirmation.h>
 #include <qt/paymasteramount.h>
 #include <qt/paymastersendwidget.h>
@@ -631,6 +632,20 @@ UniValue FinanceTestSnapshot()
 }
 
 } // namespace
+
+void PaymasterWidgetTests::paymasterBatchConsoleRedaction()
+{
+    for (const std::string command : {"sendmanydigidollar", "issuemerchantpaymastervoucher"}) {
+        const std::string input = "help(" + command + "(SYNTHETIC_VOUCHER))";
+        std::string result, filtered;
+        QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, input, false, &filtered));
+        QVERIFY(filtered.find("SYNTHETIC_VOUCHER") == std::string::npos);
+        QVERIFY(filtered.find(command) != std::string::npos);
+    }
+    std::string result, filtered;
+    QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, "getblockcount", false, &filtered));
+    QVERIFY(filtered == "getblockcount");
+}
 
 void PaymasterWidgetTests::paymasterLiquidityPolicyDefaultsAndApprovalGuard()
 {
