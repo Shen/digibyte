@@ -49,6 +49,8 @@ namespace {
 DatabaseReadStatus ReadProtectedPaymasterInputs(const CWallet& wallet, WalletBatch& batch, std::set<COutPoint>& inputs)
 {
     inputs.clear();
+    const auto expiry_status = paymaster_store::internal::ReadReorgedPaymasterExpiryInputs(wallet, batch, inputs);
+    if (expiry_status != DatabaseReadStatus::NOT_FOUND && expiry_status != DatabaseReadStatus::FOUND) return expiry_status;
     std::vector<ProviderPoolEntry> pool;
     const auto pool_status = batch.ReadPaymasterProviderPoolWithStatus(pool);
     if (pool_status != DatabaseReadStatus::FOUND && pool_status != DatabaseReadStatus::NOT_FOUND) return pool_status;
@@ -72,7 +74,7 @@ DatabaseReadStatus ReadProtectedPaymasterInputs(const CWallet& wallet, WalletBat
         }
         return DatabaseReadStatus::FOUND;
     }
-    return pool_status;
+    return expiry_status == DatabaseReadStatus::FOUND ? expiry_status : pool_status;
 }
 } // namespace
 
@@ -98,7 +100,12 @@ DatabaseReadStatus PaymasterInputReservations::GetInputReservationStatus(const C
     AssertLockHeld(m_wallet->cs_wallet);
     if (!m_batch) m_batch = std::make_unique<WalletBatch>(m_wallet->GetDatabase());
     InputReservation reservation;
-    return m_batch->ReadPaymasterReservationWithStatus(outpoint, reservation);
+    const auto status = m_batch->ReadPaymasterReservationWithStatus(outpoint, reservation);
+    if (status != DatabaseReadStatus::NOT_FOUND || !m_wallet->IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY)) return status;
+    std::set<COutPoint> affected;
+    const auto expiry_status = paymaster_store::internal::ReadReorgedPaymasterExpiryInputs(*m_wallet, *m_batch, affected);
+    if (expiry_status != DatabaseReadStatus::NOT_FOUND && expiry_status != DatabaseReadStatus::FOUND) return expiry_status;
+    return affected.count(outpoint) ? DatabaseReadStatus::FOUND : DatabaseReadStatus::NOT_FOUND;
 }
 
 DatabaseReadStatus PaymasterInputReservations::GetReservationStatus(const COutPoint& outpoint)
@@ -534,8 +541,36 @@ bool HasAcceptedClientManifest(const ProviderAttempt& attempt, int64_t observati
                attempt.capacity_snapshot.expires_at;
 }
 
+bool ObserveClientRecoveryAuthority(WalletBatch& batch, const PaymentSession& session,
+                                    bool scan_recoveries, bool& found, std::string& error)
+{
+    SelfRecoveryRecord self;
+    uint256 recovery_id;
+    auto status = batch.ReadPaymasterRecoveryWithStatus(session.request_id, self);
+    if (status == DatabaseReadStatus::NOT_FOUND) {
+        status = batch.ReadPaymasterAlternativeRecoveryRequestWithStatus(session.request_id, recovery_id);
+    }
+    if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_RECOVERY_DATABASE_READ";
+        return false;
+    }
+    found = status == DatabaseReadStatus::FOUND;
+    if (found || !scan_recoveries) return true;
+
+    // An absent locator does not prove that the canonical recovery is absent.
+    std::vector<AlternativeRecoveryRecord> recoveries;
+    if (!batch.ListPaymasterAlternativeRecoveries(recoveries)) {
+        error = "PAYMASTER_RECOVERY_DATABASE_READ";
+        return false;
+    }
+    found = std::any_of(recoveries.begin(), recoveries.end(), [&](const auto& recovery) {
+        return !recovery.provider_side && (recovery.request_id == session.request_id || recovery.session_id == session.session_id);
+    });
+    return true;
+}
+
 static bool CheckClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session,
-                                               std::string& error, const uint256& local_signature_attempt)
+    std::string& error, const uint256& local_signature_attempt)
 {
     error.clear();
     const auto unsafe = [&] {
@@ -545,20 +580,9 @@ static bool CheckClientAuthorizationEvidence(WalletBatch& batch, const PaymentSe
     if (session.provider_side || !session.final_txid.IsNull() ||
         !session.recovery_txid.IsNull()) return unsafe();
 
-    SelfRecoveryRecord self;
-    const auto self_status = batch.ReadPaymasterRecoveryWithStatus(session.request_id, self);
-    if (self_status != DatabaseReadStatus::NOT_FOUND) {
-        error = self_status == DatabaseReadStatus::FOUND
-            ? "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST" : "PAYMASTER_RECOVERY_DATABASE_READ";
-        return false;
-    }
-    uint256 recovery_id;
-    const auto index_status = batch.ReadPaymasterAlternativeRecoveryRequestWithStatus(session.request_id, recovery_id);
-    if (index_status != DatabaseReadStatus::NOT_FOUND) {
-        error = index_status == DatabaseReadStatus::FOUND
-            ? "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST" : "PAYMASTER_RECOVERY_DATABASE_READ";
-        return false;
-    }
+    bool recovery_found{false};
+    if (!ObserveClientRecoveryAuthority(batch, session, /*scan_recoveries=*/false, recovery_found, error)) return false;
+    if (recovery_found) return unsafe();
     for (const auto& attempt_id : session.attempt_ids) {
         ProviderAttempt attempt;
         if (batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
@@ -610,19 +634,11 @@ bool CheckIndexedClientAuthorizationEvidence(WalletBatch& batch, const PaymentSe
 bool RequireNoClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session,
                                           std::string& error, const uint256& local_signature_attempt)
 {
-    if (!CheckClientAuthorizationEvidence(batch, session, error, local_signature_attempt)) return false;
-    // A damaged/missing locator cannot hide an authoritative recovery record.
-    // This scan is confined to unsigned release and authorization validation.
-    std::vector<AlternativeRecoveryRecord> recoveries;
-    if (!batch.ListPaymasterAlternativeRecoveries(recoveries)) {
-        error = "PAYMASTER_RECOVERY_DATABASE_READ";
-        return false;
-    }
-    for (const auto& recovery : recoveries) {
-        if (!recovery.provider_side &&
-            (recovery.request_id == session.request_id || recovery.session_id == session.session_id)) { error = "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST"; return false; }
-    }
-    return true;
+    bool found{false};
+    if (!CheckClientAuthorizationEvidence(batch, session, error, local_signature_attempt) ||
+        !ObserveClientRecoveryAuthority(batch, session, /*scan_recoveries=*/true, found, error)) return false;
+    if (found) error = "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST";
+    return !found;
 }
 
 std::optional<uint32_t> FindUniqueOutputByScript(const CTransaction& transaction,

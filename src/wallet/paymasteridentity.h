@@ -46,7 +46,9 @@ bool ReadPaymasterClientRestoredAt(WalletDatabase& database, int64_t& restored_a
  * each subsequent explicit restore installs the guard again. Unmarked wallet-only rollback
  * is additionally checked against the provider/network checkpoint outside
  * the wallet. Initial enrollment is a trusted baseline, not a history proof. */
-bool CheckPaymasterProviderRestoreGuard(const CWallet& wallet, std::string& error);
+bool CheckPaymasterProviderRestoreGuard(const CWallet& wallet, std::string& error, bool allow_expiry_reconciliation = false);
+/** Refuse new fee authority while released reservations require reorg recovery. */
+bool CheckPaymasterExpiryReorg(const CWallet& wallet, bool provider_side, std::string& error);
 
 bool CreatePaymasterIdentity(CWallet& wallet,
                              const std::string& display_name,

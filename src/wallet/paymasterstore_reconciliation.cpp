@@ -355,6 +355,80 @@ bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch,
 }
 } // namespace
 
+namespace {
+bool ExpiryClosureAnchored(const CWallet& wallet, const PaymasterExpiryClosure& closure)
+{
+    AssertLockHeld(cs_main);
+    const auto* node = wallet.chain().context();
+    if (!node || !node->chainman || node->chainman->GetParams().GetChainType() != ChainType::REGTEST) return false;
+    const auto& chain = node->chainman->ActiveChain();
+    const auto& params = node->chainman->GetConsensus();
+    if (chain.Height() < closure.expiry_height + DEFAULT_REORG_SAFETY_DEPTH ||
+        !DigiDollar::IsTransferExpiryActive(params, closure.expiry_height) ||
+        closure.expiry_height < params.DeploymentHeight(Consensus::DEPLOYMENT_DIGIDOLLAR)) return false;
+    return chain[closure.expiry_height]->GetBlockHash() == closure.expiry_block;
+}
+
+bool ExpiryClosureActive(const CWallet& wallet, const PaymasterExpiryClosure& closure)
+{
+    return !closure.accounting_restored && ExpiryClosureAnchored(wallet, closure);
+}
+} // namespace
+
+DatabaseReadStatus paymaster_store::internal::ReadReorgedPaymasterExpiryInputs(const CWallet& wallet, WalletBatch& batch,
+    std::set<COutPoint>& inputs)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY)) return DatabaseReadStatus::NOT_FOUND;
+    PaymasterExpiryClosures closures;
+    if (batch.ReadPaymasterExpiryClosures(closures) != DatabaseReadStatus::FOUND) return DatabaseReadStatus::READ_ERROR;
+    LOCK(cs_main);
+    for (const auto& entry : closures.records) {
+        if (ExpiryClosureActive(wallet, entry)) continue;
+        for (const auto& input : entry.inputs) inputs.insert(input.outpoint);
+        for (const auto& source : entry.sources) inputs.insert(source.outpoint);
+    }
+    return inputs.empty() ? DatabaseReadStatus::NOT_FOUND : DatabaseReadStatus::FOUND;
+}
+
+bool CheckPaymasterExpiryReorg(const CWallet& wallet, bool provider_side, std::string& error)
+{
+    LOCK(wallet.cs_wallet);
+    if (!wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY)) return true;
+    PaymasterExpiryClosures closures;
+    if (WalletBatch{wallet.GetDatabase()}.ReadPaymasterExpiryClosures(closures) != DatabaseReadStatus::FOUND) {
+        error = "PAYMASTER_EXPIRY_CLOSURE_DATABASE_READ";
+        return false;
+    }
+    LOCK(cs_main);
+    for (const auto& entry : closures.records) {
+        if (entry.provider_side != provider_side || ExpiryClosureActive(wallet, entry)) continue;
+        error = "PAYMASTER_EXPIRY_REORG_PENDING";
+        return false;
+    }
+    return true;
+}
+
+bool paymaster_store::internal::ObservePaymasterExpiryRelease(const CWallet& wallet, WalletBatch& batch,
+    const uint256& commit_key, PaymasterExpiryReleaseStatus& status, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    status = PaymasterExpiryReleaseStatus::NONE;
+    if (!wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY)) return true;
+    PaymasterExpiryClosures closures;
+    if (batch.ReadPaymasterExpiryClosures(closures) != DatabaseReadStatus::FOUND) {
+        error = "PAYMASTER_EXPIRY_CLOSURE_DATABASE_READ";
+        return false;
+    }
+    const auto entry = std::find_if(closures.records.begin(), closures.records.end(), [&](const auto& candidate) {
+        return candidate.commit_key == commit_key;
+    });
+    if (entry == closures.records.end()) return true;
+    LOCK(cs_main);
+    status = ExpiryClosureActive(wallet, *entry) ? PaymasterExpiryReleaseStatus::RELEASED : PaymasterExpiryReleaseStatus::REORG_PENDING;
+    return true;
+}
+
 bool PaymasterStore::GetSessionObservation(
     const PaymentSession& session, PaymasterSessionObservation& observation,
     std::string& error) const
@@ -381,6 +455,25 @@ bool PaymasterStore::GetSessionObservation(
     if (session.provider_side || session.attempt_ids.empty()) return true;
 
     WalletBatch batch{m_wallet.GetDatabase()};
+    if (m_wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY)) {
+        PaymasterExpiryClosures closures;
+        if (batch.ReadPaymasterExpiryClosures(closures) != DatabaseReadStatus::FOUND) {
+            error = "PAYMASTER_EXPIRY_CLOSURE_DATABASE_READ";
+            return false;
+        }
+        const auto closure = std::find_if(closures.records.begin(), closures.records.end(), [&](const auto& entry) {
+            return entry.session_id == session.session_id && entry.request_id == session.request_id && !entry.provider_side;
+        });
+        if (closure != closures.records.end() && ExpiryClosureActive(m_wallet, *closure)) {
+            // Later reuse can conflict with the wallet copy of an expired
+            // variant. The checkpointed closure still describes the payment.
+            observation.last_valid_height = closure->expiry_height;
+            observation.expired_for_next_block = true;
+            observation.expiry_maturity_verified = true;
+            observation.expiry_reservations_released = true;
+            return true;
+        }
+    }
     ExactFinalArtifact payment;
     ExactFinalArtifact recovery;
     std::optional<ProviderAttempt> attempt;
@@ -450,17 +543,14 @@ bool PaymasterStore::GetSessionObservation(
     observation.expired_for_next_block = DigiDollar::IsDigiDollarEnabled(tip, *node->chainman) &&
         DigiDollar::CheckTransferExpiry(consensus, tip->nHeight + 1, payment_transaction) != nullptr;
     if (!observation.expired_for_next_block || payment_observation.confirmation_depth > 0 ||
+        tip->nHeight < *observation.last_valid_height + DEFAULT_REORG_SAFETY_DEPTH ||
         session.attempt_ids.size() != 1 || !recovery.txid.IsNull() || m_wallet.IsScanning() ||
         !m_wallet.HasLastBlockHeight() || m_wallet.GetLastBlockHeight() != tip->nHeight ||
         m_wallet.GetLastBlockHash() != tip->GetBlockHash()) return true;
 
-    uint256 other_authorization;
-    const auto recovery_status = batch.ReadPaymasterAlternativeRecoveryRequestWithStatus(session.request_id, other_authorization);
-    if (recovery_status == DatabaseReadStatus::FOUND) return true;
-    if (recovery_status != DatabaseReadStatus::NOT_FOUND) {
-        error = "PAYMASTER_ALTERNATIVE_RECOVERY_INDEX_DATABASE_READ";
-        return false;
-    }
+    bool recovery_found{false};
+    if (!ObserveClientRecoveryAuthority(batch, session, /*scan_recoveries=*/true, recovery_found, error)) return false;
+    if (recovery_found) return true;
     PaymasterQuoteRequest request;
     PaymasterQuoteResponse quote;
     CollaborativePSBTTemplate trusted;
@@ -1208,6 +1298,320 @@ bool PaymasterStore::CompleteClientConfirmedFinal(const std::string& request_id,
     return PruneSession(request_id, error, 0, completed, &recovery, &*preflight.final_proof, transaction, now);
 }
 
+bool PaymasterStore::ReleaseExpiredPaymentReservations(const std::string& request_id, int64_t now, std::string& error)
+{
+    LOCK(m_wallet.cs_wallet);
+    LOCK(cs_main);
+    const auto* node = m_wallet.chain().context();
+    if (!node || !node->chainman || node->chainman->GetParams().GetChainType() != ChainType::REGTEST) return true;
+    const auto& chain = node->chainman->ActiveChain();
+    const auto* tip = chain.Tip();
+    const auto& params = node->chainman->GetConsensus();
+    if (!tip || !DigiDollar::IsTransferExpiryActive(params, tip->nHeight) || m_wallet.IsScanning() ||
+        !m_wallet.HasLastBlockHeight() || m_wallet.GetLastBlockHash() != tip->GetBlockHash()) return true;
+
+    const auto fail = [&](const char* reason) { error = reason; return false; };
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    ProviderAttempt attempt;
+    if (batch.ReadPaymasterSessionWithStatus(request_id, session) != DatabaseReadStatus::FOUND) {
+        return fail("PAYMASTER_EXPIRY_SESSION_DATABASE_READ");
+    }
+    if (session.attempt_ids.size() != 1 || !session.recovery_txid.IsNull() ||
+        session.state == SessionState::FAILED || session.state == SessionState::CANCELED_SAFE) return true;
+    if (!batch.ReadPaymasterAttempt(session.attempt_ids.front(), attempt) || attempt.session_id != session.session_id) {
+        return fail("PAYMASTER_EXPIRY_ATTEMPT_BINDING");
+    }
+    if (attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION ||
+        (session.provider_side ? attempt.provider_signed_at <= 0 : session.final_txid.IsNull())) return true;
+
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    CollaborativePSBTTemplate trusted;
+    if (!LoadAttemptAuthorizationArtifacts(attempt, request, quote, trusted, error)) return false;
+    const auto proof = ProveMaturePaymasterExpiry(trusted, params, tip->GetBlockHash(), tip->nHeight,
+        node->chainman->ActiveChainstate().CoinsTip());
+    if (!proof) return true;
+
+    PaymasterExpiryClosures closures;
+    const auto closure_status = batch.ReadPaymasterExpiryClosures(closures);
+    const auto expected_status = m_wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY)
+        ? DatabaseReadStatus::FOUND : DatabaseReadStatus::NOT_FOUND;
+    if (closure_status != expected_status) return fail("PAYMASTER_EXPIRY_CLOSURE_DATABASE_READ");
+    if (std::any_of(closures.records.begin(), closures.records.end(), [&](const auto& entry) {
+            return entry.session_id == session.session_id || entry.commit_key == attempt.commit_key;
+        })) return true;
+    // Keep every released authority recoverable for arbitrarily deep Regtest reorganizations.
+    if (closures.records.size() == PaymasterExpiryClosures::MAX_RECORDS) return true;
+
+    PaymasterFeeReplacementHistory history;
+    std::vector<uint256> variants;
+    if (!LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
+    variants.insert(variants.begin(), attempt.unsigned_txid);
+    for (const auto& txid : variants) {
+        if (m_wallet.chain().isInMempool(txid) || m_wallet.chain().isInStempool(txid)) return true;
+        const auto* wallet_tx = m_wallet.GetWalletTx(txid);
+        if (wallet_tx && m_wallet.GetTxDepthInMainChain(*wallet_tx) > 0) return true;
+    }
+
+    PaymasterExpiryClosure closure;
+    closure.request_id = request_id;
+    closure.session_id = session.session_id;
+    closure.commit_key = attempt.commit_key;
+    closure.expiry_height = proof->last_valid_height;
+    closure.expiry_block = chain[closure.expiry_height]->GetBlockHash();
+    closure.provider_side = session.provider_side;
+
+    ProviderBudgetLedger budget;
+    ClientFeeLedger client_ledger;
+    std::vector<ProviderPoolEntry> pool;
+    std::vector<COutPoint> owned_inputs;
+    if (session.provider_side) {
+        ProviderIdentityRecord identity;
+        if (session.canonical_request_hash != Hash(attempt.quote_request) ||
+            batch.ReadPaymasterIdentityWithStatus(identity) != DatabaseReadStatus::FOUND ||
+            identity.provider_id != attempt.provider_id || identity.identity_key != attempt.provider_identity_key) {
+            return fail("PAYMASTER_EXPIRY_PROVIDER_IDENTITY_BINDING");
+        }
+        if (!CheckPaymasterProviderRestoreGuard(m_wallet, error) ||
+            !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error)) return false;
+        ProviderCommitRecord commit;
+        const auto commit_status = batch.ReadPaymasterProviderCommitWithStatus(attempt.commit_key, commit);
+        if (commit_status == DatabaseReadStatus::NOT_FOUND) {
+            CMutableTransaction original;
+            uint256 authority;
+            if (!LoadProviderFirstSignedTemplate(attempt, now, original, authority, error)) return false;
+        } else {
+            ProviderCommitArtifacts artifacts;
+            if (commit_status != DatabaseReadStatus::FOUND || commit.final_txid != session.final_txid ||
+                std::find(variants.begin(), variants.end(), commit.final_txid) == variants.end() ||
+                !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error)) return fail("PAYMASTER_EXPIRY_COMMIT_BINDING");
+        }
+        owned_inputs = attempt.provider_manifest.provider_carrier_inputs;
+        const auto& dgb_inputs = attempt.provider_manifest.provider_dgb_inputs;
+        owned_inputs.insert(owned_inputs.end(), dgb_inputs.begin(), dgb_inputs.end());
+        const auto pool_state = commit_status == DatabaseReadStatus::FOUND ? PoolEntryState::COMMITTED : PoolEntryState::RESERVED;
+        if (!batch.ReadPaymasterProviderPool(pool) || !ValidateProviderPoolEntries(pool, error) ||
+            !ValidateProviderPoolSources(pool, attempt.commit_key, owned_inputs, pool_state, error) ||
+            !batch.ReadPaymasterProviderBudgetLedger(budget) || !ValidateProviderBudgetLedger(budget, error)) {
+            return fail("PAYMASTER_EXPIRY_PROVIDER_RESERVATION_BINDING");
+        }
+        auto fee = std::find_if(budget.reservations.begin(), budget.reservations.end(), [&](const auto& entry) {
+            return entry.commit_key == attempt.commit_key;
+        });
+        if (fee == budget.reservations.end() || fee->state == BudgetReservationState::RELEASED ||
+            !ValidateProviderBudgetAuthorization(attempt, fee->state, true, error)) return fail("PAYMASTER_EXPIRY_PROVIDER_BUDGET_BINDING");
+        // A retained commit may have lost its confirmation. Preserve the full live liability.
+        fee->state = BudgetReservationState::RESERVED;
+        fee->version &= ~ProviderBudgetReservation::SETTLED_REPLACEMENT_VERSION_FLAG;
+        fee->settled_replacement_network_fee = DGBSatoshis{};
+        closure.provider_fee = *fee;
+        if (!ReleaseProviderBudget(budget, attempt.commit_key, now, error)) return false;
+        for (auto& entry : pool) {
+            if (std::find(owned_inputs.begin(), owned_inputs.end(), entry.outpoint) == owned_inputs.end()) continue;
+            closure.sources.push_back(entry);
+            entry.state = PoolEntryState::AVAILABLE;
+            entry.reservation_id.SetNull();
+            entry.updated_at = std::max(entry.updated_at, now);
+        }
+    } else {
+        bool uncertain{false};
+        if (!CheckClientRestoreUncertainty(session, uncertain, error) ||
+            !CheckPaymasterExpiryReorg(m_wallet, /*provider_side=*/false, error)) return false;
+        if (uncertain) return true;
+        bool recovery_found{false};
+        if (!ObserveClientRecoveryAuthority(batch, session, /*scan_recoveries=*/true, recovery_found, error)) return false;
+        if (recovery_found) return true;
+        ExactFinalArtifact final;
+        std::optional<ProviderAttempt> saved_attempt;
+        CMutableTransaction validated;
+        if (!LoadPaymentFinalArtifact(batch, session, final, saved_attempt, error) || !saved_attempt ||
+            saved_attempt->attempt_id != attempt.attempt_id ||
+            attempt.client_manifest.canonical_request_hash != session.canonical_request_hash ||
+            session.user_inputs != request.intent.user_dd_inputs ||
+            !ValidateClientFinalForExecution(attempt, final.wtxid, validated, error)) return fail("PAYMASTER_EXPIRY_CLIENT_FINAL_BINDING");
+        owned_inputs = session.user_inputs;
+        const auto ledger_status = batch.ReadPaymasterClientFeeLedgerWithStatus(client_ledger);
+        if (ledger_status == DatabaseReadStatus::FOUND) {
+            auto fee = std::find_if(client_ledger.reservations.begin(), client_ledger.reservations.end(), [&](const auto& entry) {
+                return entry.commit_key == attempt.commit_key;
+            });
+            if (fee != client_ledger.reservations.end()) {
+                if (fee->state == BudgetReservationState::RELEASED || fee->service_fee != quote.quote.service_fee) {
+                    return fail("PAYMASTER_EXPIRY_CLIENT_FEE_BINDING");
+                }
+                closure.has_client_fee = true;
+                closure.client_fee = *fee;
+                fee->state = BudgetReservationState::RELEASED;
+                fee->updated_at = std::max(now, client_ledger.accounting_time_high_water);
+                client_ledger.accounting_time_high_water = fee->updated_at;
+            }
+        } else if (ledger_status != DatabaseReadStatus::NOT_FOUND) {
+            return fail("PAYMASTER_EXPIRY_CLIENT_FEE_BINDING");
+        }
+        if (quote.quote.service_fee.value != 0 && !closure.has_client_fee) return fail("PAYMASTER_EXPIRY_CLIENT_FEE_BINDING");
+    }
+
+    for (const auto& outpoint : owned_inputs) {
+        InputReservation input;
+        const auto status = batch.ReadPaymasterReservationWithStatus(outpoint, input);
+        if (session.provider_side && status == DatabaseReadStatus::NOT_FOUND) continue; // Provider-first pool owns the hold.
+        if (status != DatabaseReadStatus::FOUND || input.session_id != session.session_id || input.request_id != request_id ||
+            !input.authorization_may_exist) return fail("PAYMASTER_EXPIRY_INPUT_RESERVATION_BINDING");
+        closure.inputs.push_back(input);
+    }
+    // While the hard Paymaster holds are still in place, retire exact wallet
+    // copies that would otherwise make ordinary coin selection see a spend.
+    for (const auto& txid : variants) {
+        if (m_wallet.TransactionCanBeAbandoned(txid) && !m_wallet.AbandonTransaction(txid)) {
+            return fail("PAYMASTER_EXPIRY_WALLET_ABANDON_FAILED");
+        }
+    }
+
+    closures.records.push_back(std::move(closure));
+    const auto& stored = closures.records.back();
+    const uint64_t flags = m_wallet.GetWalletFlags() | WALLET_FLAG_PAYMASTER_EXPIRY | WALLET_FLAG_PAYMASTER_AUTHORIZATION;
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterExpiryClosures(closures) || !batch.WriteWalletFlags(flags) ||
+        (stored.provider_side && (!batch.WritePaymasterProviderPool(pool) || !batch.WritePaymasterProviderBudgetLedger(budget))) ||
+        (stored.has_client_fee && !batch.WritePaymasterClientFeeLedger(client_ledger))) {
+        return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    }
+    for (const auto& input : stored.inputs) {
+        if (!batch.ErasePaymasterReservation(input.outpoint) || !batch.ErasePaymasterLockedUTXO(input.outpoint)) {
+            return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+        }
+    }
+    if (!batch.TxnCommit()) return fail("PAYMASTER_DATABASE_COMMIT");
+    if (!m_wallet.LoadWalletFlags(flags)) assert(false);
+    for (const auto& input : stored.inputs) m_wallet.UnlockPaymasterCoin(input.outpoint);
+    return true;
+}
+
+bool PaymasterStore::RestoreExpiredPaymentReservations(int64_t now, std::string& error)
+{
+    LOCK(m_wallet.cs_wallet);
+    if (!m_wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY)) return true;
+    LOCK(cs_main);
+    const auto fail = [&](const char* reason) { error = reason; return false; };
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymasterExpiryClosures closures;
+    if (!CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error)) return false;
+    if (batch.ReadPaymasterExpiryClosures(closures) != DatabaseReadStatus::FOUND) {
+        return fail("PAYMASTER_EXPIRY_CLOSURE_DATABASE_READ");
+    }
+    for (size_t index{0}; index < closures.records.size();) {
+        const auto closure = closures.records[index];
+        const bool anchored = ExpiryClosureAnchored(m_wallet, closure);
+        if (anchored && !closure.accounting_restored) {
+            ++index;
+            continue;
+        }
+        PaymentSession session;
+        ProviderAttempt attempt;
+        if (batch.ReadPaymasterSessionWithStatus(closure.request_id, session) != DatabaseReadStatus::FOUND ||
+            session.session_id != closure.session_id || session.provider_side != closure.provider_side || session.attempt_ids.size() != 1 ||
+            !batch.ReadPaymasterAttempt(session.attempt_ids.front(), attempt) || attempt.session_id != closure.session_id ||
+            attempt.commit_key != closure.commit_key) return fail("PAYMASTER_EXPIRY_REORG_SESSION_BINDING");
+
+        bool overlap{false};
+        if (!anchored) for (const auto& input : closure.inputs) {
+            InputReservation active;
+            const auto status = batch.ReadPaymasterReservationWithStatus(input.outpoint, active);
+            if (status == DatabaseReadStatus::FOUND) overlap = true;
+            else if (status != DatabaseReadStatus::NOT_FOUND) return fail("PAYMASTER_EXPIRY_REORG_INPUT_BINDING");
+        }
+        std::vector<ProviderPoolEntry> pool;
+        ProviderBudgetLedger budget;
+        ClientFeeLedger client_ledger;
+        const bool update_accounting = anchored == closure.accounting_restored;
+        bool update_pool{false};
+        const auto restore_fee = [&](auto& ledger, const auto& original) {
+            const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(), [&](const auto& row) {
+                return row.commit_key == closure.commit_key;
+            });
+            if (entry == ledger.reservations.end()) ledger.reservations.push_back(original);
+            else if (entry->state == BudgetReservationState::RELEASED) *entry = original;
+            else return false;
+            ledger.accounting_time_high_water = std::max({now, ledger.accounting_time_high_water, original.updated_at});
+            return true;
+        };
+        if (closure.provider_side) {
+            if (!anchored) {
+                if (!batch.ReadPaymasterProviderPool(pool) || !ValidateProviderPoolEntries(pool, error)) {
+                    return fail("PAYMASTER_EXPIRY_REORG_PROVIDER_BINDING");
+                }
+                size_t missing{0};
+                std::set<COutPoint> retained;
+                for (const auto& source : closure.sources) {
+                    retained.insert(source.outpoint);
+                    const auto entry = std::find_if(pool.begin(), pool.end(), [&](const auto& row) { return row.outpoint == source.outpoint; });
+                    if (entry == pool.end()) ++missing;
+                    else if (!entry->reservation_id.IsNull()) overlap = true;
+                }
+                if (!overlap) {
+                    if (!MakeProviderPoolRoom(pool, missing, error, retained)) return false;
+                    for (const auto& source : closure.sources) {
+                        const auto entry = std::find_if(pool.begin(), pool.end(), [&](const auto& row) { return row.outpoint == source.outpoint; });
+                        if (entry == pool.end()) pool.push_back(source);
+                        else *entry = source;
+                    }
+                    update_pool = true;
+                }
+            }
+            if (update_accounting && (!batch.ReadPaymasterProviderBudgetLedger(budget) || !ValidateProviderBudgetLedger(budget, error) ||
+                !(anchored ? ReleaseProviderBudget(budget, closure.commit_key, now, error) : restore_fee(budget, closure.provider_fee)) ||
+                !ValidateProviderBudgetLedger(budget, error))) {
+                return fail("PAYMASTER_EXPIRY_REORG_PROVIDER_BUDGET_BINDING");
+            }
+        } else if (closure.has_client_fee && update_accounting) {
+            if (!batch.ReadPaymasterClientFeeLedger(client_ledger) || !ValidateClientFeeLedger(client_ledger, error)) {
+                return fail("PAYMASTER_EXPIRY_REORG_CLIENT_FEE_BINDING");
+            }
+            if (anchored) {
+                const auto fee = std::find_if(client_ledger.reservations.begin(), client_ledger.reservations.end(), [&](const auto& row) {
+                    return row.commit_key == closure.commit_key;
+                });
+                if (fee == client_ledger.reservations.end() || fee->service_fee != closure.client_fee.service_fee ||
+                    fee->state != closure.client_fee.state) return fail("PAYMASTER_EXPIRY_REORG_CLIENT_FEE_BINDING");
+                fee->state = BudgetReservationState::RELEASED;
+                fee->updated_at = std::max(now, client_ledger.accounting_time_high_water);
+                client_ledger.accounting_time_high_water = fee->updated_at;
+            } else if (!restore_fee(client_ledger, closure.client_fee) || !ValidateClientFeeLedger(client_ledger, error)) {
+                return fail("PAYMASTER_EXPIRY_REORG_CLIENT_FEE_BINDING");
+            }
+        }
+        if (overlap && !update_accounting) {
+            ++index;
+            continue;
+        }
+        const bool restore_inputs = !anchored && !overlap;
+        if (restore_inputs) {
+            closures.records.erase(closures.records.begin() + index);
+        } else {
+            // A newer owner keeps its records. The old fee and the source
+            // protection remain accounted for through the overlapping closure.
+            closures.records[index].accounting_restored = !anchored;
+            ++index;
+        }
+        if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+        if (!batch.WritePaymasterExpiryClosures(closures) ||
+            (update_pool && !batch.WritePaymasterProviderPool(pool)) ||
+            (closure.provider_side && update_accounting && !batch.WritePaymasterProviderBudgetLedger(budget)) ||
+            (closure.has_client_fee && update_accounting && !batch.WritePaymasterClientFeeLedger(client_ledger))) {
+            return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+        }
+        if (restore_inputs) for (const auto& input : closure.inputs) {
+            if (!batch.WritePaymasterReservation(input, false) || !batch.WritePaymasterLockedUTXO(input.outpoint)) {
+                return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+            }
+        }
+        if (!batch.TxnCommit()) return fail("PAYMASTER_DATABASE_COMMIT");
+        if (restore_inputs) for (const auto& input : closure.inputs) m_wallet.LockPaymasterCoin(input.outpoint);
+    }
+    return true;
+}
+
 bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now, std::string& error)
 {
     std::vector<uint256> closed_clients;
@@ -1239,6 +1643,7 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
     std::map<std::string, uint256> client_requests;
     std::vector<CTransactionRef> candidates;
     std::vector<std::string> pending_observations;
+    std::vector<std::string> expiry_candidates;
     std::set<uint256> scheduled_wtxids;
     size_t pruned_unsigned{0};
     PaymasterScanPage page{m_wallet.GetDatabase(), PaymasterScan::RECONCILIATION};
@@ -1253,6 +1658,8 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
             return false;
         }
         for (const PaymentSession& session : sessions) {
+            if (Params().GetChainType() == ChainType::REGTEST && session.attempt_ids.size() == 1 &&
+                (session.provider_side || !session.final_txid.IsNull())) expiry_candidates.push_back(session.request_id);
             if (!session.provider_side && (session.state == SessionState::CONFIRMED ||
                                           session.state == SessionState::CANCELED_SAFE)) {
                 client_requests.emplace(session.request_id, session.session_id);
@@ -1303,6 +1710,10 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
         }
     }
 
+    for (const auto& request : expiry_candidates) {
+        if (!ReleaseExpiredPaymentReservations(request, now, error)) return false;
+    }
+
     // Chainstate preflight must not inherit the enumeration's wallet lock.
     for (const auto& request : pending_observations) {
         bool completed{false};
@@ -1344,7 +1755,7 @@ bool PaymasterStore::SettleProviderConflict(const ProviderCommitRecord& candidat
     const PaymasterInputConflictProof& proof, int64_t now, std::string& error)
 {
     LOCK(m_wallet.cs_wallet);
-    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error, /*allow_expiry_reconciliation=*/true)) return false;
     WalletBatch batch{m_wallet.GetDatabase()};
     ProviderCommitRecord commit;
     if (batch.ReadPaymasterProviderCommitWithStatus(candidate.commit_key, commit) != DatabaseReadStatus::FOUND ||
@@ -1422,7 +1833,7 @@ bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
     const PaymasterInputConflictProof& proof, int64_t now, std::string& error)
 {
     LOCK(m_wallet.cs_wallet);
-    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error, /*allow_expiry_reconciliation=*/true)) return false;
     WalletBatch batch{m_wallet.GetDatabase()};
     ProviderAttempt attempt;
     PaymentSession session;
@@ -1531,7 +1942,7 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         return false;
     }
     const bool prune_unsigned = unsigned_expiry_time > 0;
-    if (prune_unsigned && session.provider_side && !CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    if (prune_unsigned && session.provider_side && !CheckPaymasterProviderRestoreGuard(m_wallet, error, /*allow_expiry_reconciliation=*/true)) return false;
     if (prune_unsigned &&
         (!session.provider_side || session.state != SessionState::FAILED ||
          session.pending_phase != PendingPhase::NONE || !session.final_txid.IsNull() ||

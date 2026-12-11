@@ -46,6 +46,49 @@ struct PaymasterFeeReplacementHistory;
 
 namespace wallet {
 using PaymasterConflictClosure = DigiDollar::Paymaster::ProviderConflictClosure;
+/** Durable before-state for a release based on a marked payment's active chain. */
+struct PaymasterExpiryClosure {
+    std::string request_id;
+    uint256 session_id;
+    uint256 commit_key;
+    uint256 expiry_block;
+    int32_t expiry_height{0};
+    bool provider_side{false};
+    bool accounting_restored{false};
+    bool has_client_fee{false};
+    std::vector<DigiDollar::Paymaster::InputReservation> inputs;
+    std::vector<DigiDollar::Paymaster::ProviderPoolEntry> sources;
+    DigiDollar::Paymaster::ProviderBudgetReservation provider_fee;
+    DigiDollar::Paymaster::ClientFeeReservation client_fee;
+
+    SERIALIZE_METHODS(PaymasterExpiryClosure, obj)
+    {
+        using namespace DigiDollar::Paymaster;
+        READWRITE(LIMITED_STRING(obj.request_id, MAX_REQUEST_ID_LENGTH), obj.session_id,
+                  obj.commit_key, obj.expiry_block, obj.expiry_height, obj.provider_side, obj.accounting_restored,
+                  Using<BoundedVectorFormatter<MAX_PAYMENT_INTENT_INPUTS>>(obj.inputs),
+                  Using<BoundedVectorFormatter<MAX_PAYMENT_INTENT_INPUTS>>(obj.sources));
+        if (obj.provider_side) {
+            READWRITE(obj.provider_fee);
+        } else {
+            READWRITE(obj.has_client_fee);
+            if (obj.has_client_fee) READWRITE(obj.client_fee);
+        }
+    }
+};
+
+struct PaymasterExpiryClosures {
+    static constexpr uint16_t CURRENT_VERSION{1};
+    static constexpr size_t MAX_RECORDS{512};
+    uint16_t version{CURRENT_VERSION};
+    std::vector<PaymasterExpiryClosure> records;
+
+    SERIALIZE_METHODS(PaymasterExpiryClosures, obj)
+    {
+        READWRITE(obj.version, Using<DigiDollar::Paymaster::BoundedVectorFormatter<MAX_RECORDS>>(obj.records));
+    }
+};
+
 /** Immutable, already signed native work. Exact before/after accounting makes
  * replay idempotent; its hash is the independently retained pending token. */
 struct PaymasterMaintenanceExecutionLeg {
@@ -685,6 +728,8 @@ public:
     bool WritePaymasterProviderCommit(const DigiDollar::Paymaster::ProviderCommitRecord& commit, bool overwrite = false);
     DatabaseReadStatus ReadPaymasterConflictClosureWithStatus(const uint256& txid, PaymasterConflictClosure& closure);
     bool WritePaymasterConflictClosure(const PaymasterConflictClosure& closure);
+    DatabaseReadStatus ReadPaymasterExpiryClosures(PaymasterExpiryClosures& closures);
+    bool WritePaymasterExpiryClosures(const PaymasterExpiryClosures& closures);
     DatabaseReadStatus ReadPaymasterProviderCommitWithStatus(
         const uint256& commit_key,
         DigiDollar::Paymaster::ProviderCommitRecord& commit);

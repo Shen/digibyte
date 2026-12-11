@@ -745,6 +745,23 @@ clears the pending marker in one wallet transaction. Legacy executions use their
 execution hash only when the binding record is absent; unreadable, future or invalid
 bindings never fall back. Stale clones, missing/future/corrupt journals, divergent
 accounting and legacy pending markers without exact signed work remain fenced.
+On the isolated Regtest branch, signed transfer expiry releases client inputs
+and provider pool capacity at H+240 after an authenticated same-input payment
+family is shown absent from the active chain. The release keeps the exact
+signed artifacts. The wallet commits the block at H, the previous reservations
+and fees, the release, and the mandatory wallet flag together. The flag requires
+a wallet version that can restore those reservations after a reorg. Ordinary
+wallet transaction copies may be abandoned while the hard holds still exist.
+
+A disconnected expiry block, lost safety depth or disabled activation makes
+the retained inputs protected immediately. Reconciliation reinstates the saved
+fees and input holds. If a newer Paymaster order owns the same outpoint, the
+wallet preserves both obligations, leaves the newer owner in place and fences
+new authorization while the earlier reservation cannot be reinstated. An
+active release stays valid when the funds are reused above H. The isolated
+wallet retains at most 512 release records and keeps subsequent reservations
+when this bound is reached.
+
 The checkpoint file layout stays at version 2. Known abandoned, conflicted or
 unrecognized wallet transactions retain the journal and fence unless every exact
 leg is independently proved confirmed or defeated by a mature input conflict.

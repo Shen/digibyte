@@ -1242,6 +1242,7 @@ bool PaymasterStore::AcceptClientAuthorization(
         error = "PAYMASTER_CLIENT_AUTHORIZATION_ON_PROVIDER_ATTEMPT";
         return false;
     }
+    if (!CheckPaymasterExpiryReorg(m_wallet, /*provider_side=*/false, error)) return false;
     if (attempt.accepted_client_manifest_id.IsNull() !=
         (attempt.client_manifest_accepted_at == 0)) {
         error = "PAYMASTER_INVALID_CLIENT_AUTHORIZATION_ACCEPTANCE";
@@ -2013,7 +2014,7 @@ bool PaymasterStore::CloseProviderAttempt(const uint256& attempt_id, ProviderClo
 {
     error.clear();
     LOCK(m_wallet.cs_wallet);
-    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error, /*allow_expiry_reconciliation=*/true)) return false;
     WalletBatch batch{m_wallet.GetDatabase()};
     if (attempt_id.IsNull() || now <= 0 ||
         batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND) {

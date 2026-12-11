@@ -37,6 +37,8 @@ from test_framework.util import (
 
 
 class PaymasterFailoverTest(DigiByteTestFramework):
+    EXPIRY_ACTIVATION_HEIGHT = 110
+
     def set_test_params(self):
         self.num_nodes = 4
         self.setup_clean_chain = True
@@ -71,7 +73,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             self.options.estimate_network_fee = True
             self.options.fee_replacement = True
             for args in self.extra_args:
-                args.append("-ddtransferexpiryheight=1")
+                args.append(f"-ddtransferexpiryheight={self.EXPIRY_ACTIVATION_HEIGHT}")
         super().setup_nodes()
 
     def skip_test_if_missing_module(self):
@@ -880,11 +882,19 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             view = client.getdigidollarsendsession(lookup)["payment_view"]
             assert_equal(view["expired_for_next_block"], True)
             assert_equal(view["expiry_maturity_verified"], False)
+            assert_equal(view["expiry_reservations_released"], False)
             locked = client.listlockunspent()
             assert all(outpoint in locked for outpoint in reserved_inputs)
             assert_equal(provider_budget()["reserved_network_fee_satoshis"], replacement_fee)
             mine_empty_until(expiry_height + 240)
-            self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"])
+
+            def released():
+                view = client.getdigidollarsendsession(lookup)["payment_view"]
+                return view["expiry_reservations_released"] and provider_budget()["reserved_network_fee_satoshis"] == 0
+
+            self.wait_until(released)
+            assert_equal(client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"], True)
+            assert_equal(client.getdigidollarbalance()["total"], 1500)
 
             maturity_block = node.getbestblockhash()
             for peer in self.nodes:
@@ -892,12 +902,23 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             self.sync_blocks()
             assert_equal(node.getblockcount(), expiry_height + 239)
             assert_equal(client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"], False)
-            locked = client.listlockunspent()
-            assert all(outpoint in locked for outpoint in reserved_inputs)
+            self.wait_until(lambda: provider_budget()["reserved_network_fee_satoshis"] == replacement_fee)
+            self.wait_until(lambda: all(outpoint in client.listlockunspent() for outpoint in reserved_inputs))
             for peer in self.nodes:
                 peer.reconsiderblock(maturity_block)
             self.sync_blocks()
-            self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_view"]["expiry_maturity_verified"])
+            self.wait_until(released)
+
+            self.restart_node(0)
+            self.restart_node(3)
+            self.connect_nodes(1, 0)
+            self.connect_nodes(3, 2)
+            self.sync_blocks()
+            provider_node = self.nodes[0]
+            provider = provider_node.get_wallet_rpc("cheap-provider")
+            client = node.get_wallet_rpc("fallback-client")
+            recipients = (node.get_wallet_rpc("recipient"), node.get_wallet_rpc("blocking-client"))
+            self.wait_until(released)
 
             assert_equal(client.getdigidollarsendsession(lookup)["payment_confirmed"], False)
             assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], 0)
@@ -907,6 +928,25 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
             assert_equal(finance["restricted_sponsored_transfers"], 0)
             assert not any(event["transaction_id"] in (original, replacement) for event in finance["events"])
+
+            provider.sendtoaddress(client.getnewaddress(), Decimal("1.0"))
+            self.sync_mempools()
+            self.generatetoaddress(node, 1, mining_address)
+            ordinary_payment = client.senddigidollar(recipients[0].getdigidollaraddress(), 100)
+            ordinary = node.getrawtransaction(ordinary_payment["txid"], True)
+            ordinary_inputs = [{"txid": entry["txid"], "vout": entry["vout"]} for entry in ordinary["vin"]]
+            assert all(outpoint in ordinary_inputs for outpoint in reserved_inputs)
+            self.generatetoaddress(node, 1, mining_address)
+            assert_equal(client.getdigidollarsendsession(lookup)["payment_view"]["expiry_reservations_released"], True)
+
+            activation_parent = node.getblockhash(self.EXPIRY_ACTIVATION_HEIGHT - 1)
+            for peer in self.nodes:
+                peer.invalidateblock(activation_parent)
+            self.sync_blocks()
+            assert_equal(node.getblockcount(), self.EXPIRY_ACTIVATION_HEIGHT - 2)
+            assert_equal(client.getdigidollarsendsession(lookup)["payment_view"].get("expiry_reservations_released", False), False)
+            self.wait_until(lambda: provider_budget()["reserved_network_fee_satoshis"] == replacement_fee)
+            self.wait_until(lambda: all(outpoint in client.listlockunspent() for outpoint in reserved_inputs))
             return
 
         txid, raw, fee = ((original, original_raw, original_fee) if self.options.expiry_scenario == "original"

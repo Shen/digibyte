@@ -535,7 +535,7 @@ bool PaymasterStore::GetSponsorshipAuthorization(
         capability_hash, authorization);
 }
 
-static bool ValidateProviderPoolSources(const std::vector<ProviderPoolEntry>& pool,
+bool paymaster_store::internal::ValidateProviderPoolSources(const std::vector<ProviderPoolEntry>& pool,
     const uint256& commit_key, const std::vector<COutPoint>& inputs, PoolEntryState state, std::string& error)
 {
     const auto fail = [&] {
@@ -899,7 +899,7 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
         return false;
     }
     LOCK(m_wallet.cs_wallet);
-    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error, /*allow_expiry_reconciliation=*/true)) return false;
     WalletBatch batch{m_wallet.GetDatabase()};
     ProviderAttempt attempt;
     PaymentSession session;

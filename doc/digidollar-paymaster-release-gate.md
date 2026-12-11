@@ -33,8 +33,9 @@ authenticated same-input variant. The isolated Windows tests passed
 H+239 versus H+240, a mismatched chainstate tip, later activation, a
 spent input and a source created after H. The live wallet test also
 withdrew the proof after disconnecting H+240 and recovered it when that
-block returned. The provider and client retain their reservations until
-a reversible release transition is available.
+block returned. The reserve transition records the authenticated expiry
+block and the prior owners with the wallet's accounting. The client
+RPC exposes the committed release in `payment_view.expiry_reservations_released`.
 
 Run the configured expiry cases from the test checkout with `DIGIBYTED`
 and `DIGIBYTECLI` pointing at the built executables for the isolated branch.
@@ -65,6 +66,18 @@ activation, invalid heights, and rejection of the option on mainnet,
 public testnet and Signet. The ordinary node accepted the late block, and
 the isolated node rejected it with `bad-dd-expired` during submission
 and reindex.
+
+The wallet release build generated 29 Visual Studio projects and rebuilt
+the Windows x64 Release daemon and CLI with zero warnings and errors. The
+daemon SHA-256 is `509554078af4fff64073e492f43d49096e961bd1d310096e9416684455cb1e42`.
+The three marked merchant scenarios passed on this binary. The unconfirmed
+scenario verifies the client lock and highest provider fee at H+239,
+the committed release and zero charge at H+240, and restoration when
+the maturity block is disconnected. It reopens both released wallets,
+spends the freed DD input through the ordinary wallet, and restores the
+client lock and provider budget after a reorg below expiry activation.
+The functional wallet-lock, ordinary DigiDollar amount and legacy Paymaster
+reorg tests also passed on this binary.
 
 ## Regtest expiry activation plumbing (2026-12-11)
 

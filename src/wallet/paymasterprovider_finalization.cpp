@@ -968,6 +968,14 @@ static bool ReconcileUncommittedProviderAttempt(
     settled = false;
     PaymasterStore store{wallet};
     if (attempt.version == ProviderAttempt::PROVIDER_FIRST_VERSION) {
+        {
+            LOCK(wallet.cs_wallet);
+            WalletBatch batch{wallet.GetDatabase()};
+            using namespace paymaster_store::internal;
+            PaymasterExpiryReleaseStatus release_status;
+            if (!ObservePaymasterExpiryRelease(wallet, batch, attempt.commit_key, release_status, error)) return false;
+            if (release_status != PaymasterExpiryReleaseStatus::NONE) return true;
+        }
         CMutableTransaction original;
         uint256 authority;
         if (!paymaster_store::internal::LoadProviderFirstSignedTemplate(attempt, now, original, authority, error)) return false;
@@ -1070,7 +1078,7 @@ bool ReconcilePaymasterProviderSignedConflicts(CWallet& wallet, int64_t now, siz
             error = "PAYMASTER_IDENTITY_DATABASE_READ";
             return false;
         }
-        if (!CheckPaymasterProviderRestoreGuard(wallet, error)) return false;
+        if (!CheckPaymasterProviderRestoreGuard(wallet, error, /*allow_expiry_reconciliation=*/true)) return false;
     }
     std::vector<ProviderAttempt> attempts;
     bool wrapped{false};
@@ -1467,6 +1475,37 @@ static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& ba
     return CommitWithPaymasterAuthorizationProtection(wallet, batch, true, error);
 }
 
+static bool BookReconfirmedExpiringPayment(CWallet& wallet, WalletBatch& batch,
+    const ProviderCommitRecord& commit, const CWalletTx& known, int64_t now, std::string& error)
+{
+    using namespace paymaster_store::internal;
+    if (!wallet.IsWalletFlagSet(WALLET_FLAG_PAYMASTER_EXPIRY) || !DigiDollar::HasTransferExpiryFlag(*known.tx)) return true;
+    ProviderBudgetLedger ledger;
+    if (!batch.ReadPaymasterProviderBudgetLedger(ledger) || !ValidateProviderBudgetLedger(ledger, error)) {
+        if (error.empty()) error = "PAYMASTER_EXPIRY_REORG_PROVIDER_BUDGET_BINDING";
+        return false;
+    }
+    const auto fee = std::find_if(ledger.reservations.begin(), ledger.reservations.end(), [&](const auto& entry) {
+        return entry.commit_key == commit.commit_key;
+    });
+    if (fee == ledger.reservations.end() || fee->state == BudgetReservationState::SPENT) return true;
+    uint256 attempt_id;
+    ProviderAttempt attempt;
+    ProviderCommitArtifacts artifacts;
+    if (batch.ReadPaymasterTemplateWithStatus(commit.template_commitment, attempt_id) != DatabaseReadStatus::FOUND ||
+        !batch.ReadPaymasterAttempt(attempt_id, attempt) || !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
+        !PaymasterStore{wallet}.ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED, true, error)) {
+        if (error.empty()) error = "PAYMASTER_EXPIRY_REORG_PROVIDER_BUDGET_BINDING";
+        return false;
+    }
+    LOCK(cs_main);
+    if (!IsActiveChainFinalCopy(wallet, &known, CTransaction{artifacts.final_transaction})) return true;
+    if (!SpendProviderBudget(ledger, commit.commit_key, now, error)) return false;
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterProviderBudgetLedger(ledger)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    return CommitWithPaymasterAuthorizationProtection(wallet, batch, true, error);
+}
+
 bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& closed, std::string& error)
 {
     closed = 0;
@@ -1476,13 +1515,17 @@ bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& c
     ProviderIdentityRecord identity;
     const auto identity_status = batch.ReadPaymasterIdentityWithStatus(identity);
     if (identity_status == DatabaseReadStatus::NOT_FOUND) return true;
-    if (identity_status != DatabaseReadStatus::FOUND || !CheckPaymasterProviderRestoreGuard(wallet, error)) return false;
+    if (identity_status != DatabaseReadStatus::FOUND || !CheckPaymasterProviderRestoreGuard(wallet, error, /*allow_expiry_reconciliation=*/true)) return false;
     PaymasterScanPage page{wallet.GetDatabase(), PaymasterScan::PROVIDER_CONFLICTS};
     std::vector<ProviderCommitRecord> commits;
     uint256 next;
     if (!batch.ListPaymasterProviderCommitsPage(page.after.record, commits, next)) { error = "PAYMASTER_PROVIDER_COMMIT_DATABASE_READ"; return false; }
     for (const auto& commit : commits) {
         if (commit.provider_id != identity.provider_id) { error = "PAYMASTER_PROVIDER_COMMIT_IDENTITY_CONFLICT"; return false; }
+        using namespace paymaster_store::internal;
+        PaymasterExpiryReleaseStatus release_status;
+        if (!ObservePaymasterExpiryRelease(wallet, batch, commit.commit_key, release_status, error)) return false;
+        if (release_status != PaymasterExpiryReleaseStatus::NONE) continue;
         PaymasterConflictClosure closure;
         const auto closure_status = batch.ReadPaymasterConflictClosureWithStatus(commit.final_txid, closure);
         if (closure_status != DatabaseReadStatus::FOUND && closure_status != DatabaseReadStatus::NOT_FOUND) {
@@ -1507,7 +1550,11 @@ bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& c
             return false;
         }
         const auto* known = wallet.GetWalletTx(commit.final_txid);
-        if (known && (wallet.GetTxDepthInMainChain(*known) > 0 || known->InMempool() || wallet.chain().isInStempool(commit.final_txid))) continue;
+        if (known && wallet.GetTxDepthInMainChain(*known) > 0) {
+            if (!BookReconfirmedExpiringPayment(wallet, batch, commit, *known, now, error)) return false;
+            continue;
+        }
+        if (known && (known->InMempool() || wallet.chain().isInStempool(commit.final_txid))) continue;
         CMutableTransaction decoded;
         try {
             SpanReader stream{::PROTOCOL_VERSION, commit.final_transaction};

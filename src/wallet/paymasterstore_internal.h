@@ -24,6 +24,11 @@ namespace wallet { class PaymasterInputConflictProof; }
 namespace wallet::paymaster_store::internal {
 using namespace DigiDollar::Paymaster;
 
+DatabaseReadStatus ReadReorgedPaymasterExpiryInputs(const CWallet& wallet, WalletBatch& batch, std::set<COutPoint>& inputs);
+enum class PaymasterExpiryReleaseStatus { NONE, RELEASED, REORG_PENDING };
+bool ObservePaymasterExpiryRelease(const CWallet& wallet, WalletBatch& batch, const uint256& commit_key,
+                                 PaymasterExpiryReleaseStatus& status, std::string& error);
+
 bool CheckFeeReplacementRelay(CTxMemPool& pool, const PaymasterFeeReplacementTerms& terms,
                               const CollaborativePSBTTemplate& trusted, std::string& error);
 
@@ -79,6 +84,8 @@ bool CommitWithPaymasterAuthorizationProtection(CWallet& wallet, WalletBatch& ba
  * signature evidence, including unknown and unreadable records. */
 bool RequireNoProviderSignatureEvidence(WalletBatch& batch, const uint256& commit_key,
                                        std::string& error);
+bool ObserveClientRecoveryAuthority(WalletBatch& batch, const PaymentSession& session,
+                                    bool scan_recoveries, bool& found, std::string& error);
 /** Provider-local closure authenticates any retained negative response; a
  * response carrying final bytes, unknown records or a commit always veto it. */
 bool ValidateProviderUnsignedAttempt(WalletBatch& batch, const PaymentSession& session,
@@ -128,6 +135,8 @@ DatabaseReadStatus ReadProviderPoolDisposition(WalletBatch& batch,
     const std::vector<ProviderPoolEntry>& original, const COutPoint& outpoint, ProviderPoolEntry& entry);
 bool ValidateProviderPoolReservation(const std::vector<ProviderPoolEntry>& pool,
     const uint256& commit_key, const std::vector<COutPoint>& inputs, std::string& error);
+bool ValidateProviderPoolSources(const std::vector<ProviderPoolEntry>& pool, const uint256& commit_key,
+                                 const std::vector<COutPoint>& inputs, PoolEntryState state, std::string& error);
 /** Output locations derived only from a fully authenticated exact final.
  * This plan is not independent signing or spending authority. */
 struct ProviderPoolSuccessorPlan {

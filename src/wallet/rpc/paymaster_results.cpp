@@ -554,6 +554,7 @@ void AddSessionPaymentStatus(UniValue& result, const SessionSnapshot& snapshot)
             view.pushKV("last_valid_height", *observation.last_valid_height);
             view.pushKV("expired_for_next_block", observation.expired_for_next_block);
             view.pushKV("expiry_maturity_verified", observation.expiry_maturity_verified);
+            view.pushKV("expiry_reservations_released", observation.expiry_reservations_released);
         }
         result.pushKV("payment_view", std::move(view));
     }

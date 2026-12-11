@@ -788,6 +788,72 @@ DatabaseReadStatus WalletBatch::ReadPaymasterFeeReplacementHistory(
     return DatabaseReadStatus::FOUND;
 }
 
+namespace {
+const std::string PAYMASTER_EXPIRY_CLOSURES{"pmexpiryclosures"};
+
+bool ValidExpiryClosures(const PaymasterExpiryClosures& closures)
+{
+    using namespace DigiDollar::Paymaster;
+    if (closures.version != PaymasterExpiryClosures::CURRENT_VERSION ||
+        closures.records.size() > PaymasterExpiryClosures::MAX_RECORDS) return false;
+    std::set<uint256> sessions;
+    std::set<uint256> commits;
+    for (const auto& record : closures.records) {
+        if (!IsCanonicalRequestId(record.request_id) || record.session_id.IsNull() || record.commit_key.IsNull() ||
+            record.expiry_block.IsNull() || record.expiry_height <= 0 || record.expiry_height >= LOCKTIME_THRESHOLD ||
+            !sessions.insert(record.session_id).second || !commits.insert(record.commit_key).second ||
+            record.inputs.size() > MAX_PAYMENT_INTENT_INPUTS || record.sources.size() > MAX_PAYMENT_INTENT_INPUTS) return false;
+        std::set<COutPoint> inputs;
+        for (const auto& input : record.inputs) {
+            if (input.outpoint.IsNull() || input.request_id != record.request_id || input.session_id != record.session_id ||
+                input.version != InputReservation::CURRENT_VERSION || !input.authorization_may_exist || input.created_at <= 0 ||
+                !inputs.insert(input.outpoint).second ||
+                record.provider_side != (input.role == ReservationRole::PROVIDER_DGB || input.role == ReservationRole::PROVIDER_CARRIER)) return false;
+        }
+        if (record.provider_side) {
+            std::string error;
+            if (record.sources.empty() || !ValidateProviderPoolEntries(record.sources, error) ||
+                record.provider_fee.commit_key != record.commit_key || record.provider_fee.state != BudgetReservationState::RESERVED ||
+                !std::all_of(record.sources.begin(), record.sources.end(), [&](const auto& entry) {
+                    return entry.reservation_id == record.commit_key &&
+                        (entry.state == PoolEntryState::RESERVED || entry.state == PoolEntryState::COMMITTED);
+                })) return false;
+        } else if (record.inputs.empty() || !record.sources.empty() ||
+                   (record.has_client_fee && (record.client_fee.commit_key != record.commit_key ||
+                    record.client_fee.state == BudgetReservationState::RELEASED))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct StrictExpiryClosures : PaymasterExpiryClosures {
+    template <typename Stream> void Unserialize(Stream& stream)
+    {
+        PaymasterExpiryClosures::Unserialize(stream);
+        if (!stream.empty()) throw std::ios_base::failure("trailing Paymaster expiry closure data");
+    }
+};
+} // namespace
+
+DatabaseReadStatus WalletBatch::ReadPaymasterExpiryClosures(PaymasterExpiryClosures& closures)
+{
+    closures = {};
+    if (!PaymasterCheckpointJournalIsAbsent(*m_batch)) return DatabaseReadStatus::READ_ERROR;
+    StrictExpiryClosures decoded;
+    const auto status = m_batch->ReadWithStatus(PAYMASTER_EXPIRY_CLOSURES, decoded);
+    if (status != DatabaseReadStatus::FOUND) return status;
+    if (decoded.version != PaymasterExpiryClosures::CURRENT_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    if (!ValidExpiryClosures(decoded)) return DatabaseReadStatus::READ_ERROR;
+    closures = std::move(decoded);
+    return DatabaseReadStatus::FOUND;
+}
+
+bool WalletBatch::WritePaymasterExpiryClosures(const PaymasterExpiryClosures& closures)
+{
+    return PaymasterCheckpointInTransaction(this) && ValidExpiryClosures(closures) && WritePaymasterIC(PAYMASTER_EXPIRY_CLOSURES, closures);
+}
+
 bool WalletBatch::WritePaymasterSession(const DigiDollar::Paymaster::PaymentSession& session, bool overwrite)
 {
     if (!DigiDollar::Paymaster::IsCanonicalRequestId(session.request_id) ||

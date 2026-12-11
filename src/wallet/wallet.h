@@ -157,6 +157,9 @@ class CCoinControl;
 //! Default for -addresstype
 constexpr OutputType DEFAULT_ADDRESS_TYPE{OutputType::BECH32};
 
+//! An older wallet cannot restore the releases in this wallet after a reorg.
+constexpr uint64_t WALLET_FLAG_PAYMASTER_EXPIRY{1ULL << 37};
+
 static constexpr uint64_t KNOWN_WALLET_FLAGS =
         WALLET_FLAG_AVOID_REUSE
     |   WALLET_FLAG_BLANK_WALLET
@@ -165,7 +168,8 @@ static constexpr uint64_t KNOWN_WALLET_FLAGS =
     |   WALLET_FLAG_DISABLE_PRIVATE_KEYS
     |   WALLET_FLAG_DESCRIPTORS
     |   WALLET_FLAG_EXTERNAL_SIGNER
-    |   WALLET_FLAG_PAYMASTER_AUTHORIZATION;
+    |   WALLET_FLAG_PAYMASTER_AUTHORIZATION
+    |   WALLET_FLAG_PAYMASTER_EXPIRY;
 
 static constexpr uint64_t MUTABLE_WALLET_FLAGS =
         WALLET_FLAG_AVOID_REUSE;

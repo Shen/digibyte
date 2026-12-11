@@ -187,13 +187,16 @@ bool ReadPaymasterClientRestoredAt(WalletDatabase& database, int64_t& restored_a
     return true;
 }
 
-bool CheckPaymasterProviderRestoreGuard(const CWallet& wallet, std::string& error)
+bool CheckPaymasterProviderRestoreGuard(const CWallet& wallet, std::string& error, bool allow_expiry_reconciliation)
 {
     error.clear();
     LOCK(wallet.cs_wallet);
     ProviderIdentityRecord identity;
     const auto status = WalletBatch{wallet.GetDatabase()}.ReadPaymasterRestoreGuardWithStatus(identity);
-    if (status == DatabaseReadStatus::NOT_FOUND) return CheckPaymasterCheckpoint(wallet.GetDatabase(), error);
+    if (status == DatabaseReadStatus::NOT_FOUND) {
+        return CheckPaymasterCheckpoint(wallet.GetDatabase(), error) &&
+            (allow_expiry_reconciliation || CheckPaymasterExpiryReorg(wallet, /*provider_side=*/true, error));
+    }
     // Presence, storage errors and future layouts all prohibit new signing.
     // Neither saved settings, time passage nor a backup acknowledgement can
     // establish that an old backup includes every externally held signature.

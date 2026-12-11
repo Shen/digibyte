@@ -140,6 +140,7 @@ struct PaymasterSessionObservation {
     std::optional<int> last_valid_height;
     bool expired_for_next_block{false};
     bool expiry_maturity_verified{false};
+    bool expiry_reservations_released{false};
 
     bool PaymentConfirmed(DigiDollar::Paymaster::SessionState state) const;
     std::string_view Status(DigiDollar::Paymaster::SessionState state) const;
@@ -942,6 +943,7 @@ public:
      * the current wallet view. Intended for startup and updated-tip hooks so
      * reorg handling does not depend on notification order. */
     bool ReconcileFinalSessionsAtTip(int64_t now, std::string& error);
+    bool RestoreExpiredPaymentReservations(int64_t now, std::string& error);
     /** Canonical closure notifications for application transport cleanup.
      * Partial notifications survive a later read failure; they grant no
      * financial authority and delivery is idempotent. */
@@ -970,6 +972,7 @@ private:
         std::vector<DigiDollar::Paymaster::ProviderAttempt>& attempts,
         std::optional<PaymasterScan> scan, bool& wrapped) const;
     friend class test::PaymasterLegacyFixtureAccess;
+    bool ReleaseExpiredPaymentReservations(const std::string& request_id, int64_t now, std::string& error);
     bool ReconcileCurrentFinalTransaction(const CTransaction& transaction,
                                           bool allow_final_prune,
                                           int64_t now, std::string& error);

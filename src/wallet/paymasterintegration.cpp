@@ -117,6 +117,7 @@ void InitializePaymasterWallet(CWallet& wallet)
 
 bool ReconcilePaymasterSessionsAtTip(CWallet& wallet, int64_t now, std::string& error)
 {
+    if (!PaymasterStore{wallet}.RestoreExpiredPaymentReservations(now, error)) return false;
     size_t closed_conflicts{0};
     std::string provider_error;
     bool provider_reconciled = ReconcilePaymasterProviderConflicts(wallet, now, closed_conflicts, provider_error);
