@@ -38,6 +38,13 @@ sequential conflicting variants. The wallet store units compiled with the
 checkpointed provider and client signature paths. Transport and confirmation
 accounting still need end-to-end verification.
 
+A focused rebuild of the same 148 cases also passed the historical commit
+validation for a fully signed replacement. The versioned record retained
+the original order and authenticated the winning transaction and its exact
+DGB fee from the two replacement approvals. Trailing authorization bytes
+failed validation. The wallet database and finance units compiled with the
+new record. Active-chain settlement and reorg handling remain open.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

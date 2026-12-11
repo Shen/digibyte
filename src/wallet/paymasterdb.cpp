@@ -1435,7 +1435,8 @@ bool WalletBatch::WritePaymasterConflictClosure(const PaymasterConflictClosure& 
 
 bool WalletBatch::WritePaymasterProviderCommit(const DigiDollar::Paymaster::ProviderCommitRecord& commit, bool overwrite)
 {
-    if (commit.version != DigiDollar::Paymaster::ProviderCommitRecord::CURRENT_VERSION ||
+    if (!DigiDollar::Paymaster::ProviderCommitRecord::SupportsVersion(commit.version) ||
+        !commit.HasValidReplacementAuthorization() ||
         commit.commit_key.IsNull() || commit.provider_id.IsNull() || commit.quote_id.IsNull() ||
         commit.template_commitment.IsNull() || commit.final_txid.IsNull() ||
         commit.raw_transaction_hash.IsNull() || commit.final_transaction.empty() ||
@@ -1447,11 +1448,17 @@ DatabaseReadStatus WalletBatch::ReadPaymasterProviderCommitWithStatus(
     const uint256& commit_key,
     DigiDollar::Paymaster::ProviderCommitRecord& commit)
 {
+    commit = {};
     if (commit_key.IsNull()) return DatabaseReadStatus::READ_ERROR;
-    const DatabaseReadStatus status = ReadPaymasterVersionedRecord(
+    const DatabaseReadStatus status = m_batch->ReadWithStatus(
         std::make_pair(DBKeys::PAYMASTER_PROVIDER_COMMIT, commit_key), commit);
+    if ((status == DatabaseReadStatus::FOUND || status == DatabaseReadStatus::READ_ERROR) &&
+        !DigiDollar::Paymaster::ProviderCommitRecord::SupportsVersion(commit.version)) {
+        return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    }
     if (status != DatabaseReadStatus::FOUND) return status;
     return commit.commit_key == commit_key && !commit.provider_id.IsNull() &&
+                   commit.HasValidReplacementAuthorization() &&
                    !commit.quote_id.IsNull() &&
                    !commit.template_commitment.IsNull() &&
                    !commit.final_txid.IsNull() &&
@@ -1505,7 +1512,8 @@ bool WalletBatch::ListPaymasterProviderCommits(
             key >> type >> commit_key;
             value >> commit;
             if (type != DBKeys::PAYMASTER_PROVIDER_COMMIT ||
-                commit.version != DigiDollar::Paymaster::ProviderCommitRecord::CURRENT_VERSION ||
+                !DigiDollar::Paymaster::ProviderCommitRecord::SupportsVersion(commit.version) ||
+                !commit.HasValidReplacementAuthorization() ||
                 commit.commit_key != commit_key || commit.provider_id.IsNull() ||
                 commit.quote_id.IsNull() || commit.template_commitment.IsNull() ||
                 commit.final_txid.IsNull() || commit.raw_transaction_hash.IsNull() ||

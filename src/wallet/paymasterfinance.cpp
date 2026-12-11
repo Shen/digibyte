@@ -295,7 +295,7 @@ bool TransferEvent(const ProviderIdentityRecord& identity,
     event.sponsorship_scope = attempt.provider_manifest.sponsorship_scope;
     event.transaction_id = commit.final_txid;
     event.dd_income = attempt.provider_manifest.service_fee;
-    event.dgb_cost = attempt.provider_manifest.network_fee;
+    event.dgb_cost = artifacts.network_fee;
     event.created_at = commit.committed_at;
     event.updated_at = commit.committed_at;
     return ValidateProviderFinanceEvent(event, error);

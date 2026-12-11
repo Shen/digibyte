@@ -554,6 +554,8 @@ struct ProviderAttempt {
 
 struct ProviderCommitRecord {
     static constexpr uint16_t CURRENT_VERSION{1};
+    static constexpr uint16_t FEE_REPLACEMENT_VERSION{2};
+    static constexpr size_t MAX_REPLACEMENT_AUTHORIZATION_BYTES{1024 * 1024};
 
     uint16_t version{CURRENT_VERSION};
     uint256 commit_key;
@@ -566,12 +568,33 @@ struct ProviderCommitRecord {
     std::vector<COutPoint> provider_inputs;
     int64_t committed_at{0};
     int64_t retry_until{0};
+    /** Canonical client approval and provider witness response for a confirmed replacement. */
+    std::vector<unsigned char> replacement_authorization;
+
+    static bool SupportsVersion(uint16_t value)
+    {
+        return value == CURRENT_VERSION || value == FEE_REPLACEMENT_VERSION;
+    }
+
+    bool HasReplacementAuthorization() const { return version == FEE_REPLACEMENT_VERSION; }
+
+    bool HasValidReplacementAuthorization() const
+    {
+        return HasReplacementAuthorization()
+            ? !replacement_authorization.empty() && replacement_authorization.size() <= MAX_REPLACEMENT_AUTHORIZATION_BYTES
+            : replacement_authorization.empty();
+    }
 
     SERIALIZE_METHODS(ProviderCommitRecord, obj)
     {
         READWRITE(obj.version, obj.commit_key, obj.provider_id, obj.quote_id,
                   obj.template_commitment, obj.final_txid, obj.raw_transaction_hash,
                   obj.final_transaction, obj.provider_inputs, obj.committed_at, obj.retry_until);
+        if (obj.HasReplacementAuthorization()) {
+            READWRITE(Using<BoundedVectorFormatter<MAX_REPLACEMENT_AUTHORIZATION_BYTES>>(obj.replacement_authorization));
+        } else {
+            SER_READ(obj, obj.replacement_authorization.clear());
+        }
     }
 };
 
