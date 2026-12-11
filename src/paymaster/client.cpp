@@ -293,8 +293,12 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
 
     PaymentIntent intent;
     if (parameters.canonical_batch && batch) {
-        intent.version = parameters.merchant_voucher ? PaymentIntent::MERCHANT_INVOICE_BATCH_VERSION :
-            order == CollaborativeSigningOrder::PROVIDER_FIRST ? PaymentIntent::PROVIDER_FIRST_BATCH_VERSION : PaymentIntent::USER_FIRST_BATCH_VERSION;
+        if (parameters.merchant_voucher) {
+            intent.version = PaymentIntent::MERCHANT_INVOICE_BATCH_VERSION;
+        } else {
+            intent.version = order == CollaborativeSigningOrder::PROVIDER_FIRST
+                ? PaymentIntent::PROVIDER_FIRST_BATCH_VERSION : PaymentIntent::USER_FIRST_BATCH_VERSION;
+        }
     } else if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         if (parameters.merchant_voucher) {
             intent.version = batch ? PaymentIntent::MERCHANT_BATCH_VERSION : PaymentIntent::MERCHANT_VOUCHER_VERSION;

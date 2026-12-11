@@ -604,7 +604,37 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
         assert_equal(events[0]["dd_income_cents"], expected_fee)
 
-    def sendmany_payment(self, provider, client, first_wallet, second_wallet, provider_id):
+    def race_batch_voucher(self, provider, clients, amounts, options):
+        # Both wallets start their orders before we let the provider service either request.
+        requests = [options, dict(options, request_id="550e8400-e29b-41d4-a716-446655442521")]
+        quotes = {}
+        rejected = False
+
+        def process_orders():
+            nonlocal rejected
+            for index, wallet in enumerate(clients):
+                if index in quotes:
+                    continue
+                reply = wallet.sendmanydigidollar("", amounts, options=requests[index])
+                if reply.get("authorization_commitment"):
+                    quotes[index] = reply
+            assert len(quotes) <= 1
+            if rejected and quotes:
+                return True
+            response = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
+            if response.get("rejected"):
+                assert_equal(response["rejection_reason"], "PAYMASTER_SPONSORSHIP_ALREADY_USED")
+                rejected = True
+            return False
+
+        self.wait_until(process_orders)
+        winner, quote = next(iter(quotes.items()))
+        losing_order = {"request_id": requests[1 - winner]["request_id"]}
+        closed = clients[1 - winner].resolvepaymastersession(losing_order, "abandon_unsigned")
+        assert_equal(closed["unsigned_closed"], True)
+        return clients[winner], requests[winner], quote
+
+    def sendmany_payment(self, provider, client, first_wallet, second_wallet, provider_id, competitor):
         node = self.nodes[3]
         amounts = {first_wallet.getdigidollaraddress(): 100, second_wallet.getdigidollaraddress(): 401}
         info = client.getpaymasterclientinfo()
@@ -662,8 +692,17 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(progress.get("rejected", False), False)
             return False
 
-        self.wait_until(receive_quote)
+        if self.options.merchant_batch:
+            client, options, quote = self.race_batch_voucher(provider, (client, competitor), amounts, options)
+        else:
+            self.wait_until(receive_quote)
         manifest = quote["authorization_commitment"]
+        if not merchant:
+            cli = node.cli("-rpcwallet=fallback-client")
+            replay = cli.sendmanydigidollar("", amounts, "", None, "cents", options)
+            assert_equal(replay["authorization_commitment"], manifest)
+        assert_raises_rpc_error(-4, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH", prepare,
+                                amounts, authorization_commitment="ff" * 32)
         assert_equal(prepare(dict(reversed(list(amounts.items()))))["authorization_commitment"], manifest)
         different = amounts.copy()
         different[next(iter(amounts))] += 1
@@ -691,6 +730,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             return False
 
         self.wait_until(receive_signature)
+        if self.options.merchant_discount_payment:
+            node.unloadwallet("fallback-client")
+            node.loadwallet("fallback-client")
+            client = node.get_wallet_rpc("fallback-client")
+            assert_equal(prepare(amounts)["authorization_commitment"], manifest)
         if not user_first:
             published = client.resolvepaymastersession({"request_id": options["request_id"]}, "publish",
                                                         {"authorization_commitment": manifest})
@@ -710,6 +754,17 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.wait_until(lambda: client.getdigidollarsendsession({"request_id": options["request_id"]})["payment_confirmed"])
         assert_equal(client.getdigidollarbalance()["total"], 1500 - 501 - service_fee)
         assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
+        if user_first:
+            lookup = {"request_id": options["request_id"]}
+            for peer in self.nodes:
+                peer.invalidateblock(block)
+            self.wait_until(lambda: not client.getdigidollarsendsession(lookup)["payment_confirmed"])
+            for peer in self.nodes:
+                peer.reconsiderblock(block)
+            self.sync_blocks()
+            self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
+            self.assert_batch_transfer_finance(provider, published["txid"], fee, service_fee)
+            assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
         assert_equal(prepare(amounts)["txid"], published["txid"])
         assert_equal(client.getbalance(), 0)
 
@@ -1069,7 +1124,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
         assert_equal(cheap.startpaymaster()["ready"], True)
         if self.options.sendmany_rpc:
-            self.sendmany_payment(cheap, fallback_client, recipient, blocking, cheap_identity["provider_id"])
+            self.sendmany_payment(cheap, fallback_client, recipient, standby, cheap_identity["provider_id"], blocking)
             return
         if batch_payment:
             self.sponsored_batch_payment(cheap, fallback_client, recipient, blocking, cheap_identity["provider_id"])

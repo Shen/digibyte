@@ -118,6 +118,15 @@ bool ValidateQuoteResources(const PaymasterQuote& quote, int64_t quote_ttl,
     return true;
 }
 
+bool HasExpectedFeeSlots(const PaymasterQuote& quote)
+{
+    const bool carrier_fee = quote.service_fee.value > 0 && quote.service_fee.value < 100;
+    return quote.service_fee.value >= 0 &&
+           quote.reserved_carrier.has_value() == carrier_fee &&
+           quote.carrier_return_script.has_value() == carrier_fee &&
+           quote.provider_fee_script.has_value() == (quote.service_fee.value >= 100);
+}
+
 bool GetQuoteServiceFeeOutput(const PaymasterQuote& quote, std::optional<CollaborativeDDOutput>& output,
                               std::string& error)
 {
@@ -146,11 +155,7 @@ bool ValidateQuoteTransactionAndSignature(const PaymasterQuote& quote,
                                         const XOnlyPubKey& provider_identity_key,
                                         std::string& error)
 {
-    const bool carrier_fee = quote.service_fee.value > 0 && quote.service_fee.value < 100;
-    const bool normal_fee = quote.service_fee.value >= 100;
-    if (quote.reserved_carrier.has_value() != carrier_fee ||
-        quote.carrier_return_script.has_value() != carrier_fee ||
-        quote.provider_fee_script.has_value() != normal_fee ||
+    if (!HasExpectedFeeSlots(quote) ||
         (quote.carrier_return_script && !IsP2TR(*quote.carrier_return_script)) ||
         (quote.provider_fee_script && !IsP2TR(*quote.provider_fee_script)) ||
         (quote.dgb_change_script && !IsP2TR(*quote.dgb_change_script))) {
@@ -289,8 +294,8 @@ bool ValidateSponsoredBatchQuoteOutputs(const PaymentIntent& intent,
     const size_t dd_output_count = intent.batch_recipients.size() + dd_change + fee_output.has_value();
     const bool paid = intent.IsCanonicalBatch() && intent.funding_model == FundingModel::USER_PAID;
     if (!intent.IsSponsoredBatch() || quote.funding_model != intent.funding_model ||
-        quote.sponsorship_scope != intent.sponsorship_scope || quote.service_fee.value < 0 ||
-        (!paid && (quote.service_fee.value != 0 || quote.reserved_carrier || quote.carrier_return_script || quote.provider_fee_script)) ||
+        quote.sponsorship_scope != intent.sponsorship_scope || !HasExpectedFeeSlots(quote) ||
+        (!paid && (quote.funding_model != FundingModel::SPONSORED || quote.service_fee.value != 0)) ||
         outputs.size() != dd_output_count + quote.dgb_change_script.has_value() + 1 ||
         outputs.back().nValue != 0 || outputs.back().scriptPubKey.empty() ||
         outputs.back().scriptPubKey.front() != OP_RETURN) {

@@ -109,22 +109,26 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
     if (input.identity_key || input.descriptor || input.capability) return std::nullopt;
     ClientPaymentOrder order;
     order.batch_recipients = input.batch_recipients;
+    order.previous_session_id = input.previous_session_id;
     if (input.merchant_voucher) {
-        order.version = input.batch_recipients.empty() ? ClientPaymentOrder::MERCHANT_VOUCHER_VERSION
-                                                      : ClientPaymentOrder::MERCHANT_BATCH_VERSION;
         order.merchant_voucher_commitment = GetMerchantVoucherSignatureHash(*input.merchant_voucher);
+    }
+    if (input.canonical_batch) {
+        if (input.merchant_voucher) {
+            order.version = ClientPaymentOrder::MERCHANT_INVOICE_BATCH_VERSION;
+        } else {
+            order.version = input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
+                ? ClientPaymentOrder::PROVIDER_FIRST_BATCH_VERSION : ClientPaymentOrder::USER_FIRST_BATCH_VERSION;
+        }
+    } else if (input.merchant_voucher) {
+        order.version = input.batch_recipients.empty() ? ClientPaymentOrder::MERCHANT_VOUCHER_VERSION
+                                                       : ClientPaymentOrder::MERCHANT_BATCH_VERSION;
     } else if (!input.batch_recipients.empty()) {
         order.version = ClientPaymentOrder::SPONSORED_BATCH_VERSION;
     } else if (!input.previous_session_id.IsNull()) {
         order.version = ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION;
-        order.previous_session_id = input.previous_session_id;
     } else if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
-    }
-    if (input.canonical_batch) {
-        order.version = input.merchant_voucher ? ClientPaymentOrder::MERCHANT_INVOICE_BATCH_VERSION :
-            input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST ? ClientPaymentOrder::PROVIDER_FIRST_BATCH_VERSION : ClientPaymentOrder::USER_FIRST_BATCH_VERSION;
-        order.previous_session_id = input.previous_session_id;
     }
     if (input.maximum_replacement_fee.value != 0) {
         order.version |= FEE_REPLACEMENT_VERSION_FLAG;
