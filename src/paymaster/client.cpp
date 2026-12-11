@@ -494,7 +494,7 @@ std::optional<OfferCandidate> BuildMerchantVoucherOffer(
     if (voucher.funding_model == FundingModel::USER_PAID) {
         const auto price{PriceMerchantTariff(amount, terms->fee_rate_bps, terms->maximum_user_paid_service_fee)};
         negotiated.fee_rate_bps = DiscountedMerchantRate(terms->fee_rate_bps);
-        if (!price || voucher.tariff_id != GetMerchantTariffId(terms->policy_hash, terms->offer_id, negotiated.fee_rate_bps)) {
+        if (!price || voucher.terms_commitment != GetMerchantTariffId(terms->policy_hash, terms->offer_id, negotiated.fee_rate_bps)) {
             error = "PAYMASTER_MERCHANT_VOUCHER_TARIFF";
             return std::nullopt;
         }

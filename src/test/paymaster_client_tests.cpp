@@ -160,7 +160,7 @@ BOOST_AUTO_TEST_CASE(merchant_voucher_offer_requires_a_signed_matching_announcem
         nullptr, uint256{}));
     voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
     voucher.funding_model = FundingModel::USER_PAID;
-    voucher.tariff_id = GetMerchantTariffId(terms.policy_hash, terms.offer_id, DiscountedMerchantRate(terms.fee_rate_bps));
+    voucher.terms_commitment = GetMerchantTariffId(terms.policy_hash, terms.offer_id, DiscountedMerchantRate(terms.fee_rate_bps));
     voucher.maximum_service_fee = DDCents{5};
     BOOST_REQUIRE(issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature, nullptr, uint256{}));
     const auto discounted{select(announcement, voucher.invoice_commitment)};

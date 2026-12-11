@@ -122,12 +122,22 @@ uint256 GetSponsorshipCapabilityHash(const SponsorshipCapability& capability)
 
 uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher)
 {
-    HashWriter hasher = TaggedHash(voucher.version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION
-        ? "DigiByte Paymaster Merchant Invoice Voucher v2" : "DigiByte Paymaster Merchant Invoice Voucher v1");
+    const auto tag = voucher.version == MerchantVoucher::SPONSORED_BATCH_VERSION
+        ? "DigiByte Paymaster Merchant Batch Voucher v3"
+        : voucher.version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION
+            ? "DigiByte Paymaster Merchant Invoice Voucher v2" : "DigiByte Paymaster Merchant Invoice Voucher v1";
+    HashWriter hasher = TaggedHash(tag);
     hasher << voucher.version << static_cast<uint8_t>(voucher.purpose) << voucher.genesis_hash
            << voucher.provider_id << voucher.nonce << voucher.invoice_commitment << voucher.recipient_script
            << voucher.amount << static_cast<uint8_t>(voucher.funding_model) << voucher.maximum_network_fee
-           << voucher.maximum_service_fee << voucher.tariff_id << voucher.issued_at << voucher.expires_at;
+           << voucher.maximum_service_fee << voucher.terms_commitment << voucher.issued_at << voucher.expires_at;
+    return hasher.GetSHA256();
+}
+
+uint256 GetMerchantBatchCommitment(const std::vector<PaymentBatchRecipient>& recipients)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Batch Recipients v1");
+    hasher << recipients;
     return hasher.GetSHA256();
 }
 
@@ -320,13 +330,16 @@ bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& vou
     return false;
 }
 
-bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
+static bool CheckMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
                                   const PaymasterId& provider_id, const uint256& invoice_commitment,
                                   const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                                  const uint256& batch_commitment,
                                   int64_t now, std::string& error)
 {
     const bool discounted{voucher.version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION};
-    if ((!discounted && voucher.version != MerchantVoucher::CURRENT_VERSION) || voucher.purpose != MerchantVoucherPurpose::INVOICE ||
+    const bool batch{voucher.version == MerchantVoucher::SPONSORED_BATCH_VERSION};
+    if ((!discounted && !batch && voucher.version != MerchantVoucher::CURRENT_VERSION) ||
+        voucher.purpose != MerchantVoucherPurpose::INVOICE ||
         expected_genesis.IsNull() || voucher.genesis_hash != expected_genesis) {
         error = "PAYMASTER_MERCHANT_VOUCHER_VERSION_OR_CHAIN";
         return false;
@@ -337,18 +350,22 @@ bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256&
     }
     int witness_version{-1};
     std::vector<unsigned char> witness_program;
+    const bool matches_recipient = batch
+        ? recipient_script.empty() && voucher.recipient_script.empty() &&
+          !batch_commitment.IsNull() && voucher.terms_commitment == batch_commitment
+        : batch_commitment.IsNull() && voucher.recipient_script == recipient_script &&
+          recipient_script.IsWitnessProgram(witness_version, witness_program) &&
+          witness_version == 1 && witness_program.size() == 32 && XOnlyPubKey{witness_program}.IsFullyValid();
     if (voucher.invoice_commitment.IsNull() || voucher.invoice_commitment != invoice_commitment ||
-        voucher.recipient_script != recipient_script || voucher.amount != amount ||
-        amount.value < 100 || amount.value > MAX_DD_OUTPUT_CENTS ||
-        !recipient_script.IsWitnessProgram(witness_version, witness_program) ||
-        witness_version != 1 || witness_program.size() != 32 || !XOnlyPubKey{witness_program}.IsFullyValid()) {
+        !matches_recipient || voucher.amount != amount ||
+        amount.value < 100 || amount.value > MAX_DD_OUTPUT_CENTS) {
         error = "PAYMASTER_MERCHANT_VOUCHER_INVOICE";
         return false;
     }
     if (funding_model != (discounted ? FundingModel::USER_PAID : FundingModel::SPONSORED) || voucher.funding_model != funding_model ||
-        (discounted ? (voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value <= 0 ||
+        (discounted ? (voucher.terms_commitment.IsNull() || voucher.maximum_service_fee.value <= 0 ||
                        voucher.maximum_service_fee.value > MAX_DD_OUTPUT_CENTS)
-                    : (!voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value != 0)) ||
+                    : ((!batch && !voucher.terms_commitment.IsNull()) || voucher.maximum_service_fee.value != 0)) ||
         voucher.maximum_network_fee.value <= 0 || !MoneyRange(voucher.maximum_network_fee.value)) {
         error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
         return false;
@@ -366,17 +383,35 @@ bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256&
     return true;
 }
 
-bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
+bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
+                                  const PaymasterId& provider_id, const uint256& invoice_commitment,
+                                  const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                                  int64_t now, std::string& error)
+{
+    return CheckMerchantVoucherTerms(voucher, expected_genesis, provider_id, invoice_commitment,
+        recipient_script, amount, funding_model, {}, now, error);
+}
+
+bool ValidateMerchantBatchVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
+                                       const PaymasterId& provider_id, const uint256& invoice_commitment,
+                                       const uint256& batch_commitment, DDCents amount, int64_t now, std::string& error)
+{
+    return CheckMerchantVoucherTerms(voucher, expected_genesis, provider_id, invoice_commitment,
+        {}, amount, FundingModel::SPONSORED, batch_commitment, now, error);
+}
+
+static bool CheckMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
                              const uint256& expected_genesis, const uint256& invoice_commitment,
                              const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                             const uint256& batch_commitment,
                              DGBSatoshis network_fee, DDCents service_fee, int64_t now, std::string& error)
 {
     if (!provider_identity_key.IsFullyValid()) {
         error = "PAYMASTER_MERCHANT_VOUCHER_ISSUER";
         return false;
     }
-    if (!ValidateMerchantVoucherTerms(voucher, expected_genesis, GetPaymasterId(provider_identity_key),
-                                       invoice_commitment, recipient_script, amount, funding_model, now, error)) {
+    if (!CheckMerchantVoucherTerms(voucher, expected_genesis, GetPaymasterId(provider_identity_key),
+                                    invoice_commitment, recipient_script, amount, funding_model, batch_commitment, now, error)) {
         return false;
     }
     if (service_fee.value < 0 || service_fee.value > voucher.maximum_service_fee.value ||
@@ -391,6 +426,24 @@ bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& 
     }
     error.clear();
     return true;
+}
+
+bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
+                             const uint256& expected_genesis, const uint256& invoice_commitment,
+                             const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                             DGBSatoshis network_fee, DDCents service_fee, int64_t now, std::string& error)
+{
+    return CheckMerchantVoucher(voucher, provider_identity_key, expected_genesis, invoice_commitment,
+        recipient_script, amount, funding_model, {}, network_fee, service_fee, now, error);
+}
+
+bool ValidateMerchantBatchVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
+                                  const uint256& expected_genesis, const uint256& invoice_commitment,
+                                  const uint256& batch_commitment, DDCents amount,
+                                  DGBSatoshis network_fee, int64_t now, std::string& error)
+{
+    return CheckMerchantVoucher(voucher, provider_identity_key, expected_genesis, invoice_commitment,
+        {}, amount, FundingModel::SPONSORED, batch_commitment, network_fee, DDCents{0}, now, error);
 }
 
 bool ValidateRestrictedServiceDescriptor(const RestrictedServiceDescriptor& descriptor,

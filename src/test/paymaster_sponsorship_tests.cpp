@@ -76,6 +76,55 @@ SponsorshipCapability SignedCapability(const CKey& sponsor_key,
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_sponsorship_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(merchant_batch_voucher_binds_ordered_recipients_and_miner_fee_limit)
+{
+    CKey issuer, first, second;
+    issuer.MakeNewKey(true);
+    first.MakeNewKey(true);
+    second.MakeNewKey(true);
+    std::vector<PaymentBatchRecipient> recipients{
+        {CScript{} << OP_1 << ToByteVector(XOnlyPubKey{first.GetPubKey()}), DDCents{100}},
+        {CScript{} << OP_1 << ToByteVector(XOnlyPubKey{second.GetPubKey()}), DDCents{401}},
+    };
+    const XOnlyPubKey issuer_key{issuer.GetPubKey()};
+    constexpr int64_t now{1000};
+    MerchantVoucher voucher;
+    voucher.version = MerchantVoucher::SPONSORED_BATCH_VERSION;
+    voucher.genesis_hash = uint256S("01");
+    voucher.provider_id = GetPaymasterId(issuer_key);
+    voucher.nonce = uint256S("02");
+    voucher.invoice_commitment = uint256S("03");
+    voucher.amount = DDCents{501};
+    voucher.maximum_network_fee = DGBSatoshis{10'000'000};
+    voucher.terms_commitment = GetMerchantBatchCommitment(recipients);
+    voucher.issued_at = now - 1;
+    voucher.expires_at = now + 30;
+    voucher.issuer_signature.resize(64);
+    BOOST_REQUIRE(issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher),
+        voucher.issuer_signature, nullptr, uint256{}));
+
+    DataStream encoded;
+    encoded << voucher;
+    MerchantVoucher decoded;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(DecodeMerchantVoucher(MakeUCharSpan(encoded), decoded, error), error);
+    BOOST_CHECK(GetMerchantVoucherRedemptionKey(decoded) == GetMerchantVoucherRedemptionKey(voucher));
+    const auto validate = [&](const uint256& commitment, DGBSatoshis fee, int64_t time) {
+        return ValidateMerchantBatchVoucher(decoded, issuer_key, voucher.genesis_hash,
+            voucher.invoice_commitment, commitment, voucher.amount, fee, time, error);
+    };
+    BOOST_REQUIRE_MESSAGE(validate(voucher.terms_commitment, voucher.maximum_network_fee, now), error);
+    std::swap(recipients[0], recipients[1]);
+    BOOST_CHECK(!validate(GetMerchantBatchCommitment(recipients), voucher.maximum_network_fee, now));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_INVOICE");
+    BOOST_CHECK(!validate(voucher.terms_commitment, DGBSatoshis{10'000'001}, now));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_FEE");
+    BOOST_CHECK(!validate(voucher.terms_commitment, voucher.maximum_network_fee, voucher.expires_at));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_EXPIRED");
+    BOOST_CHECK(!ValidateMerchantVoucherTerms(decoded, voucher.genesis_hash, voucher.provider_id,
+        voucher.invoice_commitment, recipients.front().script_pub_key, voucher.amount, FundingModel::SPONSORED, now, error));
+}
+
 BOOST_AUTO_TEST_CASE(descriptor_binds_provider_endpoint_policy_and_sponsor_key)
 {
     CKey provider_key;

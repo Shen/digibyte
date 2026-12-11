@@ -330,7 +330,7 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     if (policy.UsesMerchantTariff()) {
         voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
         const auto policy_hash{GetProviderPolicyHash(policy)};
-        voucher.tariff_id = GetMerchantTariffId(policy_hash, GetOfferId(identity, policy_hash, model),
+        voucher.terms_commitment = GetMerchantTariffId(policy_hash, GetOfferId(identity, policy_hash, model),
                                                ProviderServiceFeeRate(policy, model));
     }
     voucher.issued_at = now;

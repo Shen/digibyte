@@ -94,6 +94,7 @@ enum class MerchantVoucherPurpose : uint8_t {
 struct MerchantVoucher {
     static constexpr uint16_t CURRENT_VERSION{1};
     static constexpr uint16_t DISCOUNTED_TARIFF_VERSION{2};
+    static constexpr uint16_t SPONSORED_BATCH_VERSION{3};
     static constexpr size_t MAX_SERIALIZED_SIZE{512};
 
     uint16_t version{CURRENT_VERSION};
@@ -107,7 +108,8 @@ struct MerchantVoucher {
     FundingModel funding_model{FundingModel::SPONSORED};
     DGBSatoshis maximum_network_fee;
     DDCents maximum_service_fee;
-    uint256 tariff_id;
+    /** Discount tariff in v2, ordered batch commitment in v3. */
+    uint256 terms_commitment;
     int64_t issued_at{0};
     int64_t expires_at{0};
     std::vector<unsigned char> issuer_signature;
@@ -119,7 +121,7 @@ struct MerchantVoucher {
                   obj.genesis_hash, obj.provider_id, obj.nonce, obj.invoice_commitment,
                   Using<BoundedVectorFormatter<34>>(obj.recipient_script), obj.amount,
                   Using<EnumByteFormatter<static_cast<uint8_t>(FundingModel::SPONSORED)>>(obj.funding_model),
-                  obj.maximum_network_fee, obj.maximum_service_fee, obj.tariff_id, obj.issued_at, obj.expires_at,
+                  obj.maximum_network_fee, obj.maximum_service_fee, obj.terms_commitment, obj.issued_at, obj.expires_at,
                   Using<BoundedVectorFormatter<64>>(obj.issuer_signature));
     }
 };
@@ -156,6 +158,7 @@ uint256 GetRestrictedDescriptorSignatureHash(const RestrictedServiceDescriptor& 
 uint256 GetSponsorshipCapabilitySignatureHash(const SponsorshipCapability& capability);
 uint256 GetSponsorshipCapabilityHash(const SponsorshipCapability& capability);
 uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher);
+uint256 GetMerchantBatchCommitment(const std::vector<PaymentBatchRecipient>& recipients);
 /** Reissuing other terms with the same provider-scoped nonce cannot create a
  * second redemption. Never use a signature or mutable offer as its identity. */
 uint256 GetMerchantVoucherRedemptionKey(const MerchantVoucher& voucher);
@@ -203,6 +206,13 @@ bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& 
                              const uint256& expected_genesis, const uint256& invoice_commitment,
                              const CScript& recipient_script, DDCents amount, FundingModel funding_model,
                              DGBSatoshis network_fee, DDCents service_fee, int64_t now, std::string& error);
+bool ValidateMerchantBatchVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
+                                       const PaymasterId& provider_id, const uint256& invoice_commitment,
+                                       const uint256& batch_commitment, DDCents amount, int64_t now, std::string& error);
+bool ValidateMerchantBatchVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
+                                  const uint256& expected_genesis, const uint256& invoice_commitment,
+                                  const uint256& batch_commitment, DDCents amount,
+                                  DGBSatoshis network_fee, int64_t now, std::string& error);
 
 bool ValidateRestrictedServiceDescriptor(const RestrictedServiceDescriptor& descriptor,
                                          const XOnlyPubKey& provider_identity_key,

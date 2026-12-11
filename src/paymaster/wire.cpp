@@ -768,7 +768,7 @@ bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
         return false;
     }
     if (voucher->version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION
-            ? quote.fee_rate_bps == 0 || voucher->tariff_id != GetMerchantTariffId(quote.policy_hash, quote.offer_id, quote.fee_rate_bps)
+            ? quote.fee_rate_bps == 0 || voucher->terms_commitment != GetMerchantTariffId(quote.policy_hash, quote.offer_id, quote.fee_rate_bps)
             : quote.fee_rate_bps != 0) {
         error = "PAYMASTER_MERCHANT_VOUCHER_TARIFF";
         return false;
