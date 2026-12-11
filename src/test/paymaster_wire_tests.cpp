@@ -6,6 +6,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <base58.h>
+#include <chainparams.h>
 #include <coins.h>
 #include <consensus/digidollar.h>
 #include <hash.h>
@@ -1347,6 +1349,71 @@ BOOST_AUTO_TEST_CASE(restricted_capability_is_bound_but_not_signature_checked_on
     request.restricted_capability->amount.value++;
     BOOST_CHECK(!ValidateQuoteRequestEnvelope(request, genesis, now, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPABILITY_BINDING_MISMATCH");
+}
+
+BOOST_AUTO_TEST_CASE(digidollar_invoice_uri_preserves_exact_amount_and_requires_bound_sponsorship)
+{
+    UniValue fixture;
+    BOOST_REQUIRE(fixture.read(PAYMASTER_WIRE_VECTORS));
+    const auto& vectors{fixture["invoice_uri"]};
+    const auto& voucher_vectors{fixture["merchant_voucher"]};
+    std::string hex;
+    for (const UniValue& line : voucher_vectors["wire_hex"].getValues()) hex += line.get_str();
+    MerchantVoucher voucher;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(DecodeMerchantVoucher(ParseHex(hex), voucher, error), error);
+    const XOnlyPubKey provider_key{ParseHex(fixture["provider_identity_key"].get_str())};
+
+    DigiDollarInvoiceURI invoice;
+    invoice.address = vectors["address"].get_str();
+    invoice.amount = voucher.amount;
+    invoice.label = vectors["label"].get_str();
+    invoice.message = "A&B=1";
+    invoice.sponsor = voucher.provider_id;
+    invoice.invoice_commitment = voucher.invoice_commitment;
+    invoice.voucher_commitment = GetMerchantVoucherSignatureHash(voucher);
+    invoice.requires_sponsorship = true;
+    const auto valid_address = [](const std::string& address) { return CDigiDollarAddress{address}.IsValidForCurrentNetwork(); };
+    const auto parse = [&](std::string_view link) { return ParseDigiDollarInvoiceURI(link, valid_address, error); };
+    const auto recipient_script{GetScriptForDestination(CDigiDollarAddress{invoice.address}.GetDigiDollarDestination())};
+    const std::string amount_prefix{"digidollar:" + invoice.address + "?amount="};
+    const std::string suffix{"&label=" + vectors["encoded_label"].get_str() + "&message=A%26B%3D1&pm-version=1&pm-provider=" +
+        invoice.sponsor.GetHex() + "&pm-invoice=" + invoice.invoice_commitment.GetHex() +
+        "&pm-voucher=" + invoice.voucher_commitment.GetHex() + "&req-paymaster=1"};
+    const auto serialized{FormatDigiDollarInvoiceURI(invoice, valid_address, error)};
+    BOOST_REQUIRE_MESSAGE(serialized, error);
+    BOOST_CHECK_EQUAL(*serialized, amount_prefix + vectors["amount"].get_str() + suffix);
+    BOOST_CHECK_EQUAL(Hash(*serialized).GetHex(), vectors["encoding_hash"].get_str());
+    const auto decoded{parse(*serialized)};
+    BOOST_REQUIRE_MESSAGE(decoded, error);
+    BOOST_CHECK(decoded->requires_sponsorship);
+    BOOST_CHECK_EQUAL(decoded->label, invoice.label);
+    BOOST_CHECK_EQUAL(decoded->message, invoice.message);
+    BOOST_REQUIRE(decoded->amount);
+    BOOST_CHECK_EQUAL(decoded->amount->value, 500);
+    BOOST_CHECK(MerchantVoucherMatchesInvoiceURI(voucher, *decoded, recipient_script, provider_key, voucher.genesis_hash, voucher.issued_at, error));
+    BOOST_CHECK(!MerchantVoucherMatchesInvoiceURI(voucher, *decoded, recipient_script, provider_key, voucher.genesis_hash, voucher.expires_at, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_EXPIRED");
+    invoice.sponsor = uint256::ONE;
+    BOOST_CHECK(!MerchantVoucherMatchesInvoiceURI(voucher, invoice, recipient_script, provider_key, voucher.genesis_hash, voucher.issued_at, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVOICE_URI_VOUCHER");
+
+    const auto old_amount{parse(amount_prefix + vectors["legacy_amount"].get_str())};
+    BOOST_REQUIRE_MESSAGE(old_amount && old_amount->amount, error);
+    BOOST_CHECK_EQUAL(old_amount->amount->value, 500);
+    BOOST_CHECK(!old_amount->requires_sponsorship);
+    BOOST_CHECK(!parse(amount_prefix + "5.00000001" + suffix));
+    BOOST_CHECK(!parse(*serialized + "&%61mount=5.00"));
+    BOOST_CHECK(!parse(*serialized + "&req-other=1"));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVOICE_URI_REQUIRED_PARAMETER");
+    BOOST_CHECK(!parse(amount_prefix + "5.00&req-paymaster=1"));
+    BOOST_CHECK(!parse(amount_prefix + "5.00&label=%00"));
+    BOOST_CHECK(!parse(*serialized + std::string(DigiDollarInvoiceURI::MAX_BYTES, 'a')));
+    CDigiDollarAddress other_network;
+    BOOST_REQUIRE(other_network.SetDigiDollar(CDigiDollarAddress{invoice.address}.GetDigiDollarDestination(),
+                                             CChainParams::DIGIDOLLAR_ADDRESS_REGTEST));
+    BOOST_CHECK(!parse("digidollar:" + other_network.ToString() + "?amount=5.00"));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVOICE_URI_ADDRESS");
 }
 
 BOOST_AUTO_TEST_CASE(merchant_voucher_quote_binds_invoice_terms_and_direct_version)

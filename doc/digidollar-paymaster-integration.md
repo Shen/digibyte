@@ -69,6 +69,13 @@ total. Pass an explicit `maximum_service_fee_cents` when issuing a discounted
 voucher. The signed tariff binds the offer and policy so a changed rate or
 fee cap requires a new voucher. A rounded price must give a positive discount.
 
+The DigiDollar invoice codec uses `digidollar:` with decimal DD amounts and
+percent-encoded text. The version 1 sponsor metadata consists of `pm-version`,
+`pm-provider`, and, for a specific invoice, `pm-invoice` with `pm-voucher`.
+The voucher parameter carries the signed terms commitment. Send the actual
+voucher privately. `req-paymaster=1` requires a matching free voucher for the
+exact invoice. A sponsor hint alone grants no payment authority.
+
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the
 provider witnesses. This releases the client's inputs and service-fee hold

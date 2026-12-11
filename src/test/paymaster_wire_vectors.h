@@ -14,6 +14,14 @@ inline constexpr const char PAYMASTER_WIRE_VECTORS[] = R"json(
   "now": 100000,
   "client_output_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
   "provider_identity_key": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "invoice_uri": {
+    "address": "DD38duoTuw5fKtWcCdK5TGqYeZ8LbqJVVfvePxvE8BT5KVuzVTPy",
+    "amount": "5.00",
+    "legacy_amount": "5.00000000",
+    "label": "Caf\u00e9 + #",
+    "encoded_label": "Caf%C3%A9%20%2B%20%23",
+    "encoding_hash": "a577176452fba97fa6ac44d138892b63ef80d697808dc309ebb99ae54b082d80"
+  },
   "merchant_voucher": {
     "wire_hex": [
       "010001266eaee617ec7c7b43088bd4dc914182db1e6fe4d5e67ee7f9aa23b8f2a098450bf47eed209cd74f55b00494",

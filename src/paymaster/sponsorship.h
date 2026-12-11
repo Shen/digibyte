@@ -17,8 +17,10 @@
 #include <uint256.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace DigiDollar::Paymaster {
@@ -166,6 +168,32 @@ struct MerchantTariffPrice {
 };
 std::optional<MerchantTariffPrice> PriceMerchantTariff(DDCents amount, uint32_t reference_rate_bps, DDCents policy_fee_cap);
 uint256 GetMerchantTariffId(const uint256& policy_hash, const uint256& offer_id, uint32_t discounted_rate_bps);
+
+/** Local request metadata. A public URI carries a voucher commitment. The
+ * signed redeemable bytes travel separately from the payment request. */
+struct DigiDollarInvoiceURI {
+    static constexpr size_t MAX_BYTES{2048};
+
+    std::string address;
+    std::optional<DDCents> amount;
+    std::string label;
+    std::string message;
+    PaymasterId sponsor;
+    uint256 invoice_commitment;
+    uint256 voucher_commitment;
+    bool requires_sponsorship{false};
+};
+/** Use the application's existing DigiDollar address decoder for network checks. */
+using InvoiceAddressValidator = std::function<bool(const std::string&)>;
+std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
+    std::string_view uri, const InvoiceAddressValidator& valid_address, std::string& error);
+std::optional<std::string> FormatDigiDollarInvoiceURI(
+    const DigiDollarInvoiceURI& invoice, const InvoiceAddressValidator& valid_address, std::string& error);
+bool ValidateMerchantVoucherReference(const MerchantVoucher& voucher, const DigiDollarInvoiceURI& invoice,
+                                      const CScript& recipient_script, std::string& error);
+bool MerchantVoucherMatchesInvoiceURI(const MerchantVoucher& voucher, const DigiDollarInvoiceURI& invoice,
+                                      const CScript& recipient_script, const XOnlyPubKey& provider_identity_key,
+                                      const uint256& expected_genesis, int64_t now, std::string& error);
 bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& voucher, std::string& error);
 bool ValidateMerchantVoucherTerms(const MerchantVoucher& voucher, const uint256& expected_genesis,
                                   const PaymasterId& provider_id, const uint256& invoice_commitment,

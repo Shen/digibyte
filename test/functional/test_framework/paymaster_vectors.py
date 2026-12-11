@@ -7,10 +7,13 @@
 import json
 import re
 import unittest
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from struct import unpack
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
+from test_framework.address import base58_to_byte
 from test_framework.key import TaggedHash, verify_schnorr
 from test_framework.messages import CTransaction, hash256
 
@@ -128,6 +131,33 @@ def read_quote(reader):
 
 
 class TestPaymasterWireVectors(unittest.TestCase):
+    def test_invoice_uri_vector(self):
+        fixture = load_vectors()
+        uri = fixture["invoice_uri"]
+        voucher = fixture["merchant_voucher"]
+        address_data, prefix = base58_to_byte(uri["address"])
+        self.assertEqual(prefix, 0x52)
+        self.assertEqual(address_data.hex(), "85" + voucher["recipient_script"][4:])
+        self.assertEqual(quote(uri["label"], safe=""), uri["encoded_label"])
+        provider_key = bytes.fromhex(fixture["provider_identity_key"])
+        fields = {
+            "amount": uri["amount"],
+            "label": uri["label"],
+            "message": "A&B=1",
+            "pm-version": "1",
+            "pm-provider": TaggedHash("DigiByte Paymaster Id v1", provider_key)[::-1].hex(),
+            "pm-invoice": voucher["invoice_commitment"],
+            "pm-voucher": voucher["signature_hash"],
+            "req-paymaster": "1",
+        }
+        encoded = "digidollar:" + uri["address"] + "?" + urlencode(fields, quote_via=quote)
+        self.assertEqual(hash256(encoded.encode())[::-1].hex(), uri["encoding_hash"])
+        split = urlsplit(encoded)
+        self.assertEqual((split.scheme, split.path, split.netloc), ("digidollar", uri["address"], ""))
+        self.assertEqual(dict(parse_qsl(split.query, strict_parsing=True)), fields)
+        self.assertEqual(Decimal(uri["amount"]) * 100, 500)
+        self.assertEqual(Decimal(uri["legacy_amount"]) * 100, 500)
+
     def test_merchant_voucher_vectors(self):
         fixture = load_vectors()
         vectors = fixture["merchant_voucher"]

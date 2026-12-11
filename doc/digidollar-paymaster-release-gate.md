@@ -48,6 +48,15 @@ recorded the same service fee and miner fee after confirmation. The native
 tests reject a voucher when the signed offer's tariff changes. The free
 voucher also passed on the same rebuilt daemon.
 
+## DigiDollar invoice link codec (2026-12-11)
+
+A focused Release rebuild passed 83 native wire and sponsorship cases with
+3,461 assertions. The native codec and an independent Python implementation
+produced the same canonical link digest with exact cents and percent-encoded
+text. The native tests also rejected duplicate fields, unknown required fields,
+the wrong network, a substituted sponsor and an expired voucher. The Qt
+entry points require separate integration and verification.
+
 ## Provider-first send and switch in Qt (2026-12-11)
 
 A focused Windows x64 Release rebuild covered the Qt controls, RPC adapter
