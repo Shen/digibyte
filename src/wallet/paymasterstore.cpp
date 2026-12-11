@@ -927,7 +927,8 @@ bool ValidateProviderBudgetState(
         return false;
     }
     const bool batch_attempt = IsSponsoredBatchQuoteRequest(attempt.quote_request);
-    if (batch_attempt != (first->BaseVersion() == ProviderBudgetReservation::SPONSORED_BATCH_VERSION)) {
+    if (batch_attempt != (first->BaseVersion() == ProviderBudgetReservation::SPONSORED_BATCH_VERSION ||
+                          first->BaseVersion() == ProviderBudgetReservation::PAID_BATCH_VERSION)) {
         error = "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH";
         return false;
     }

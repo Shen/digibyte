@@ -95,6 +95,7 @@ struct MerchantVoucher {
     static constexpr uint16_t CURRENT_VERSION{1};
     static constexpr uint16_t DISCOUNTED_TARIFF_VERSION{2};
     static constexpr uint16_t SPONSORED_BATCH_VERSION{3};
+    static constexpr uint16_t CANONICAL_BATCH_VERSION{4};
     static constexpr size_t MAX_SERIALIZED_SIZE{512};
 
     uint16_t version{CURRENT_VERSION};
@@ -108,8 +109,15 @@ struct MerchantVoucher {
     FundingModel funding_model{FundingModel::SPONSORED};
     DGBSatoshis maximum_network_fee;
     DDCents maximum_service_fee;
-    /** Discount tariff in v2, ordered batch commitment in v3. */
+    /** Discount tariff in v2/v4, ordered batch commitment in v3. */
     uint256 terms_commitment;
+    uint256 batch_commitment;
+
+    bool IsBatch() const { return version == SPONSORED_BATCH_VERSION || version == CANONICAL_BATCH_VERSION; }
+    bool IsDiscounted() const
+    {
+        return version == DISCOUNTED_TARIFF_VERSION || (version == CANONICAL_BATCH_VERSION && funding_model == FundingModel::USER_PAID);
+    }
     int64_t issued_at{0};
     int64_t expires_at{0};
     std::vector<unsigned char> issuer_signature;
@@ -121,8 +129,13 @@ struct MerchantVoucher {
                   obj.genesis_hash, obj.provider_id, obj.nonce, obj.invoice_commitment,
                   Using<BoundedVectorFormatter<34>>(obj.recipient_script), obj.amount,
                   Using<EnumByteFormatter<static_cast<uint8_t>(FundingModel::SPONSORED)>>(obj.funding_model),
-                  obj.maximum_network_fee, obj.maximum_service_fee, obj.terms_commitment, obj.issued_at, obj.expires_at,
-                  Using<BoundedVectorFormatter<64>>(obj.issuer_signature));
+                  obj.maximum_network_fee, obj.maximum_service_fee, obj.terms_commitment);
+        if (obj.version == CANONICAL_BATCH_VERSION) {
+            READWRITE(obj.batch_commitment);
+        } else {
+            SER_READ(obj, obj.batch_commitment.SetNull());
+        }
+        READWRITE(obj.issued_at, obj.expires_at, Using<BoundedVectorFormatter<64>>(obj.issuer_signature));
     }
 };
 
@@ -184,12 +197,13 @@ struct DigiDollarInvoiceURI {
     PaymasterId sponsor;
     uint256 invoice_commitment;
     uint256 voucher_commitment;
+    uint256 batch_commitment;
     bool requires_sponsorship{false};
 };
 /** Use the application's existing DigiDollar address decoder for network checks. */
 using InvoiceAddressValidator = std::function<bool(const std::string&)>;
 std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
-    std::string_view uri, const InvoiceAddressValidator& valid_address, std::string& error);
+    std::string_view uri, const InvoiceAddressValidator& valid_address, std::string& error, bool allow_batch = false);
 std::optional<std::string> FormatDigiDollarInvoiceURI(
     const DigiDollarInvoiceURI& invoice, const InvoiceAddressValidator& valid_address, std::string& error);
 bool ValidateMerchantVoucherReference(const MerchantVoucher& voucher, const DigiDollarInvoiceURI& invoice,
@@ -212,7 +226,7 @@ bool ValidateMerchantBatchVoucherTerms(const MerchantVoucher& voucher, const uin
 bool ValidateMerchantBatchVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
                                   const uint256& expected_genesis, const uint256& invoice_commitment,
                                   const uint256& batch_commitment, DDCents amount,
-                                  DGBSatoshis network_fee, int64_t now, std::string& error);
+                                  DGBSatoshis network_fee, int64_t now, std::string& error, DDCents service_fee = DDCents{0});
 
 bool ValidateRestrictedServiceDescriptor(const RestrictedServiceDescriptor& descriptor,
                                          const XOnlyPubKey& provider_identity_key,

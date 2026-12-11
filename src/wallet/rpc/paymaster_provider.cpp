@@ -124,7 +124,7 @@ RPCHelpMan setpaymasterpolicy()
         {
             {"policy", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Complete provider policy", {
                                                                                                 {"funding_models", RPCArg::Type::ARR, RPCArg::Optional::NO, "Non-empty funding model allowlist", {{"model", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "sponsored or user_paid"}}},
-                                                                                                {"sponsorship_scope", RPCArg::Type::STR, RPCArg::Optional::NO, "public, merchant_voucher (Regtest), or merchant_discount (Regtest); restricted is reserved for historical records"},
+                                                                                                {"sponsorship_scope", RPCArg::Type::STR, RPCArg::Optional::NO, "public, merchant_voucher, or merchant_discount. restricted is reserved for historical records"},
                                                                                                 {"fee_rate_bps", RPCArg::Type::NUM, RPCArg::Optional::NO, "User-paid rate in basis points, or the reference rate before a merchant discount"},
                                                                                                 {"maximum_user_paid_service_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum user-paid DD service fee; zero means no cap"},
                                                                                                 {"min_amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Minimum recipient amount"},
@@ -363,13 +363,14 @@ RPCHelpMan issuemerchantpaymastervoucher()
 {
     return RPCHelpMan{
         "issuemerchantpaymastervoucher",
-        "Issue a single-use provider-signed invoice voucher on Regtest. The voucher is returned privately.\n" +
+        "Issue a single-use provider-signed invoice voucher. The voucher is returned privately.\n" +
             HELP_REQUIRING_PASSPHRASE,
         {{"invoice", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Exact invoice terms", {
             {"commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "32-byte invoice commitment"},
             {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Single DigiDollar recipient address"},
             {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Exact single recipient amount in DD cents"},
-            PaymasterBatchRecipientsArg("Ordered invoice recipients for a free merchant batch voucher. Replaces address and amount_cents"),
+            PaymasterBatchRecipientsArg("Invoice recipients for sendmanydigidollar. Replaces address and amount_cents"),
+            {"batch_format", RPCArg::Type::STR, RPCArg::Default{"canonical"}, "canonical for sendmanydigidollar or ordered for the legacy Regtest quote RPC"},
             {"maximum_network_fee_satoshis", RPCArg::Type::NUM, RPCArg::Optional::NO, "Maximum DGB subsidy in satoshis"},
             {"maximum_service_fee_cents", RPCArg::Type::NUM, RPCArg::Default{0}, "Maximum DD service fee in cents for the discounted tariff"},
             {"expires_in", RPCArg::Type::NUM, RPCArg::Optional::NO, "Voucher lifetime in seconds, up to 86400"},
@@ -378,7 +379,7 @@ RPCHelpMan issuemerchantpaymastervoucher()
         }}},
         RPCResult{RPCResult::Type::OBJ, "", "Signed invoice voucher", {
             {RPCResult::Type::STR_HEX, "voucher", "Canonical voucher bytes"},
-            {RPCResult::Type::STR, "invoice_uri", /*optional=*/true, "Single-recipient DigiDollar invoice link"},
+            {RPCResult::Type::STR, "invoice_uri", /*optional=*/true, "DigiDollar invoice link including the batch commitment for canonical batches"},
             {RPCResult::Type::STR_HEX, "batch_commitment", /*optional=*/true, "Commitment to the exact ordered batch recipients and their amounts"},
             {RPCResult::Type::STR_HEX, "provider_id", "Voucher issuer and sponsor"},
             {RPCResult::Type::NUM_TIME, "expires_at", "Exclusive expiry time"},
@@ -393,7 +394,7 @@ RPCHelpMan issuemerchantpaymastervoucher()
             if (!wallet) return UniValue::VNULL;
             const auto& invoice{request.params[0].get_obj()};
             RPCTypeCheckObj(invoice, {{"commitment", UniValue::VSTR}, {"address", UniValue::VSTR},
-                {"amount_cents", UniValue::VNUM}, {"recipients", UniValue::VARR}, {"maximum_network_fee_satoshis", UniValue::VNUM},
+                {"amount_cents", UniValue::VNUM}, {"recipients", UniValue::VARR}, {"batch_format", UniValue::VSTR}, {"maximum_network_fee_satoshis", UniValue::VNUM},
                 {"maximum_service_fee_cents", UniValue::VNUM},
                 {"expires_in", UniValue::VNUM}, {"label", UniValue::VSTR}, {"message", UniValue::VSTR}},
                 /*fAllowNull=*/true, /*fStrict=*/true);
@@ -402,12 +403,19 @@ RPCHelpMan issuemerchantpaymastervoucher()
             DDCents amount;
             uint256 batch_commitment;
             std::string error;
-            if (!invoice.find_value("recipients").isNull()) {
+            const auto& format = invoice.find_value("batch_format");
+            const bool batch = !invoice.find_value("recipients").isNull();
+            const bool canonical = batch && (format.isNull() || format.get_str() == "canonical");
+            if (!format.isNull() && (!batch || (!canonical && format.get_str() != "ordered"))) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_BATCH_OPTIONS");
+            }
+            if (batch) {
                 if (!invoice.find_value("address").isNull() || !invoice.find_value("amount_cents").isNull() ||
-                    !invoice.find_value("label").isNull() || !invoice.find_value("message").isNull()) {
+                    (!canonical && (!invoice.find_value("label").isNull() || !invoice.find_value("message").isNull()))) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_BATCH_OPTIONS");
                 }
-                const auto recipients = ParsePaymasterBatchRecipients(invoice.find_value("recipients"));
+                auto recipients = ParsePaymasterBatchRecipients(invoice.find_value("recipients"));
+                if (canonical) CanonicalizePaymentBatch(recipients);
                 const auto total = ValidatePaymentBatch(recipients, Params(), error);
                 if (!total) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
                 amount = *total;
@@ -425,15 +433,16 @@ RPCHelpMan issuemerchantpaymastervoucher()
                 recipient_script, amount,
                 DGBSatoshis{invoice.find_value("maximum_network_fee_satoshis").getInt<int64_t>()},
                 DDCents{fee_cap.isNull() ? 0 : fee_cap.getInt<int64_t>()},
-                invoice.find_value("expires_in").getInt<int64_t>(), GetTime(), error, batch_commitment)};
+                invoice.find_value("expires_in").getInt<int64_t>(), GetTime(), error, batch_commitment, canonical)};
             if (!voucher) throw JSONRPCError(RPC_WALLET_ERROR, error);
             CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
             stream << *voucher;
             UniValue result{UniValue::VOBJ};
             result.pushKV("voucher", HexStr(MakeUCharSpan(stream)));
-            if (address) {
+            if (address || canonical) {
                 DigiDollarInvoiceURI payment_request;
-                payment_request.address = address->ToString();
+                if (address) payment_request.address = address->ToString();
+                payment_request.batch_commitment = voucher->batch_commitment;
                 payment_request.amount = voucher->amount;
                 if (!invoice.find_value("label").isNull()) payment_request.label = invoice.find_value("label").get_str();
                 if (!invoice.find_value("message").isNull()) payment_request.message = invoice.find_value("message").get_str();
@@ -445,9 +454,8 @@ RPCHelpMan issuemerchantpaymastervoucher()
                     [](const std::string& value) { return CDigiDollarAddress{value}.IsValidForCurrentNetwork(); }, error);
                 if (!link) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
                 result.pushKV("invoice_uri", *link);
-            } else {
-                result.pushKV("batch_commitment", batch_commitment.GetHex());
             }
+            if (batch) result.pushKV("batch_commitment", batch_commitment.GetHex());
             result.pushKV("provider_id", voucher->provider_id.GetHex());
             result.pushKV("expires_at", voucher->expires_at);
             return result;

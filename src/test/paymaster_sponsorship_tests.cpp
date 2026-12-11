@@ -125,6 +125,65 @@ BOOST_AUTO_TEST_CASE(merchant_batch_voucher_binds_ordered_recipients_and_miner_f
         voucher.invoice_commitment, recipients.front().script_pub_key, voucher.amount, FundingModel::SPONSORED, now, error));
 }
 
+BOOST_AUTO_TEST_CASE(canonical_invoice_binds_the_batch_and_tariff_separately)
+{
+    CKey issuer;
+    issuer.MakeNewKey(true);
+    const XOnlyPubKey identity{issuer.GetPubKey()};
+    MerchantVoucher voucher;
+    voucher.version = MerchantVoucher::CANONICAL_BATCH_VERSION;
+    voucher.genesis_hash = uint256S("01");
+    voucher.provider_id = GetPaymasterId(identity);
+    voucher.nonce = uint256S("02");
+    voucher.invoice_commitment = uint256S("03");
+    voucher.batch_commitment = uint256S("04");
+    voucher.amount = DDCents{501};
+    voucher.maximum_network_fee = DGBSatoshis{1000};
+    voucher.issued_at = 100;
+    voucher.expires_at = 200;
+    voucher.issuer_signature.resize(64);
+    for (const auto fee : {0, 6}) {
+        if (fee) {
+            voucher.funding_model = FundingModel::USER_PAID;
+            voucher.maximum_service_fee = DDCents{fee};
+            voucher.terms_commitment = uint256S("05");
+        }
+        BOOST_REQUIRE(issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher),
+            voucher.issuer_signature, nullptr, uint256{}));
+        DataStream encoded;
+        encoded << voucher;
+        MerchantVoucher decoded;
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(DecodeMerchantVoucher(MakeUCharSpan(encoded), decoded, error), error);
+        const auto valid = [&](int64_t charged) {
+            return ValidateMerchantBatchVoucher(decoded, identity, voucher.genesis_hash, voucher.invoice_commitment,
+                voucher.batch_commitment, voucher.amount, voucher.maximum_network_fee, 150, error, DDCents{charged});
+        };
+        BOOST_REQUIRE_MESSAGE(valid(fee), error);
+        BOOST_CHECK(!valid(fee + 1));
+        decoded.terms_commitment = uint256S("06");
+        BOOST_CHECK(!valid(fee));
+        decoded = voucher;
+        decoded.batch_commitment = uint256S("07");
+        BOOST_CHECK(!valid(fee));
+        DigiDollarInvoiceURI invoice;
+        invoice.sponsor = voucher.provider_id;
+        invoice.amount = voucher.amount;
+        invoice.batch_commitment = voucher.batch_commitment;
+        invoice.invoice_commitment = voucher.invoice_commitment;
+        invoice.voucher_commitment = GetMerchantVoucherSignatureHash(voucher);
+        invoice.requires_sponsorship = fee == 0;
+        const auto reject_address = [](const std::string&) { return false; };
+        const auto link = FormatDigiDollarInvoiceURI(invoice, reject_address, error);
+        BOOST_REQUIRE_MESSAGE(link, error);
+        BOOST_CHECK(!ParseDigiDollarInvoiceURI(*link, reject_address, error));
+        const auto parsed = ParseDigiDollarInvoiceURI(*link, reject_address, error, /*allow_batch=*/true);
+        BOOST_REQUIRE_MESSAGE(parsed, error);
+        BOOST_CHECK(ValidateMerchantVoucherReference(voucher, *parsed, {}, error));
+        BOOST_CHECK(!ValidateMerchantVoucherReference(decoded, *parsed, {}, error));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(descriptor_binds_provider_endpoint_policy_and_sponsor_key)
 {
     CKey provider_key;

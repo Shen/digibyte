@@ -58,6 +58,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--sponsored-batch", action="store_true")
         parser.add_argument("--sendmany-rpc", action="store_true")
+        parser.add_argument("--paid-batch", action="store_true")
         parser.add_argument("--merchant-batch", action="store_true")
         parser.add_argument("--estimate-network-fee", action="store_true")
         parser.add_argument("--replaceable", action="store_true")
@@ -606,18 +607,51 @@ class PaymasterFailoverTest(DigiByteTestFramework):
     def sendmany_payment(self, provider, client, first_wallet, second_wallet, provider_id):
         node = self.nodes[3]
         amounts = {first_wallet.getdigidollaraddress(): 100, second_wallet.getdigidollaraddress(): 401}
+        info = client.getpaymasterclientinfo()
+        assert_equal(info["maximum_batch_recipients"], 32)
+        assert_equal(info["merchant_voucher_models"], ["merchant_voucher", "merchant_discount"])
+        merchant = self.options.merchant_batch or self.options.merchant_discount_payment
+        user_first = self.options.paid_batch
+        service_fee = 6 if self.options.merchant_discount_payment else 3 if user_first else 0
         options = {
             "request_id": "550e8400-e29b-41d4-a716-446655442520",
-            "fee_mode": "paymaster",
-            "signing_order": "provider_first",
-            "maximum_paymaster_fee_cents": 0,
+            "fee_mode": "auto" if user_first else "paymaster",
+            "signing_order": "user_first" if user_first else "provider_first",
+            "maximum_paymaster_fee_cents": service_fee,
         }
-        self.wait_until(lambda: any(entry["provider_id"] == provider_id for entry in
-                                    client.getpaymasteroffers(501, {"signing_order": "provider_first"})))
+        if merchant:
+            self.wait_until(lambda: provider_id in {entry["provider_id"] for entry in node.listpaymasters()})
+            invoice = {
+                "commitment": "cd" * 32,
+                "recipients": [{"address": address, "amount_cents": cents} for address, cents in amounts.items()],
+                "maximum_service_fee_cents": service_fee,
+                "maximum_network_fee_satoshis": 10_000_000,
+                "expires_in": 600,
+            }
+            issuance = provider.issuemerchantpaymastervoucher(invoice)
+            voucher = bytes.fromhex(issuance["voucher"])
+            assert_equal(voucher[:2], b"\x04\x00")
+            commitment = TaggedHash("DigiByte Paymaster Canonical Batch Voucher v4", voucher[:-65])[::-1].hex()
+            assert "pm-voucher=" + commitment in issuance["invoice_uri"]
+            assert "req-pm-batch=" + issuance["batch_commitment"] in issuance["invoice_uri"]
+            assert issuance["voucher"] not in issuance["invoice_uri"]
+            options.update(merchant_voucher=issuance["voucher"], invoice_uri=issuance["invoice_uri"])
+        else:
+            def offers():
+                return [entry for entry in client.getpaymasteroffers(501, {"signing_order": options["signing_order"], "batch": True})
+                        if entry["provider_id"] == provider_id]
+            self.wait_until(lambda: bool(offers()))
+            if user_first:
+                options.update(preferred_provider_id=provider_id, preferred_offer_id=offers()[0]["offer_id"])
 
         def prepare(entries, **overrides):
             return client.sendmanydigidollar("", entries, options=dict(options, **overrides))
 
+        assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, subtract_paymaster_fee_from_amount=True)
+        assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, send_all_spendable_dd=True)
+        if merchant:
+            assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_INVOICE", prepare,
+                                    {address: 501 - cents for address, cents in amounts.items()})
         quote = {}
 
         def receive_quote():
@@ -633,22 +667,33 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(prepare(dict(reversed(list(amounts.items()))))["authorization_commitment"], manifest)
         different = amounts.copy()
         different[next(iter(amounts))] += 1
-        assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", prepare, different)
-        assert_equal(quote["user_total_cents"], 501)
-        assert_equal(quote["service_fee_cents"], 0)
+        if merchant:
+            assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", prepare, different)
+        else:
+            assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", prepare, different)
+            assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", prepare,
+                                    {address: 501 - cents for address, cents in amounts.items()})
+        assert_equal(quote["user_total_cents"], 501 + service_fee)
+        assert_equal(quote["service_fee_cents"], service_fee)
         assert_equal({row["address"]: row["amount_cents"] for row in quote["resume_order"]["recipients"]}, amounts)
+
+        published = {}
 
         def receive_signature():
             result = prepare(amounts, authorization_commitment=manifest)
-            if result.get("processed"):
+            if user_first and result.get("txid"):
+                published.update(result)
+                return True
+            if not user_first and result.get("processed"):
                 return True
             progress = wait_for_paymaster_idle(self, provider.processpaymastersubmits)
             assert_equal(progress.get("rejected", False), False)
             return False
 
         self.wait_until(receive_signature)
-        published = client.resolvepaymastersession({"request_id": options["request_id"]}, "publish",
-                                                    {"authorization_commitment": manifest})
+        if not user_first:
+            published = client.resolvepaymastersession({"request_id": options["request_id"]}, "publish",
+                                                        {"authorization_commitment": manifest})
         self.sync_mempools()
         fee = int(node.getmempoolentry(published["txid"])["fees"]["base"] * 100_000_000)
         assert_equal(fee, quote["network_fee_satoshis"])
@@ -661,7 +706,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(len(outputs), 1)
             assert_equal(outputs[0]["vout"], rows[address]["vout"])
             assert_equal(outputs[0]["amount"], amounts[address])
-        self.assert_batch_transfer_finance(provider, published["txid"], fee)
+        self.assert_batch_transfer_finance(provider, published["txid"], fee, service_fee)
+        self.wait_until(lambda: client.getdigidollarsendsession({"request_id": options["request_id"]})["payment_confirmed"])
+        assert_equal(client.getdigidollarbalance()["total"], 1500 - 501 - service_fee)
+        assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
+        assert_equal(prepare(amounts)["txid"], published["txid"])
         assert_equal(client.getbalance(), 0)
 
     def sponsored_batch_payment(self, provider, client, first_wallet, second_wallet, provider_id):
@@ -694,6 +743,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             commitment = "bc" * 32
             issuance = provider.issuemerchantpaymastervoucher({
                 "commitment": commitment,
+                "batch_format": "ordered",
                 "recipients": recipients,
                 "maximum_network_fee_satoshis": 20_000_000 if self.options.estimate_network_fee else 10_000_000,
                 "expires_in": 600,
@@ -901,8 +951,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(published["relay_submitted"], True)
         return ready["txid"]
 
-    def assert_batch_transfer_finance(self, provider, txid, miner_fee):
+    def assert_batch_transfer_finance(self, provider, txid, miner_fee, service_fee=0):
         classification = "restricted_sponsored_transfers" if self.options.merchant_batch else "public_sponsored_transfers"
+
+        if service_fee:
+            classification = "user_paid_transfers"
 
         def exact_finance():
             finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
@@ -911,7 +964,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                 return False
             assert_equal(len(events), 1)
             assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
-            assert_equal(events[0]["dd_income_cents"], 0)
+            assert_equal(events[0]["dd_income_cents"], service_fee)
             return True
 
         self.wait_until(exact_finance)
@@ -1004,7 +1057,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         cheap_identity = self.configure_provider(
             cheap, cheap_cli, "Capacity-limited cheap provider", 200 if self.options.merchant_discount_payment else 50,
             operational_slots=3 if self.options.estimate_network_fee else 2 if self.options.merchant_batch else 1,
-            sponsored=self.options.sponsored or batch_payment, merchant_scope=merchant_scope,
+            sponsored=self.options.sponsored or (batch_payment and not self.options.paid_batch and not self.options.merchant_discount_payment),
+            merchant_scope=merchant_scope,
             estimate_network_fee=self.options.estimate_network_fee)
         if not batch_payment:
             standby_identity = self.configure_provider(

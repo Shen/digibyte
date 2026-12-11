@@ -1338,7 +1338,7 @@ bool PaymasterStore::AcceptClientAuthorization(
     if (!already_accepted) {
         if (IsMerchantVoucherDirectProtocolVersion(quote_request.version)) {
             ClientPaymentOrder order;
-            if (Params().GetChainType() != ChainType::REGTEST || !approval ||
+            if ((IsRegtestOnlyDirectProtocolVersion(quote_request.version) && Params().GetChainType() != ChainType::REGTEST) || !approval ||
                 batch.ReadPaymasterClientOrderWithStatus(session.request_id, order) != DatabaseReadStatus::FOUND ||
                 !ValidateClientPaymentOrder(order, session, &quote_request.intent, Params().GenesisBlock().GetHash(), error)) {
                 if (error.empty()) error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";

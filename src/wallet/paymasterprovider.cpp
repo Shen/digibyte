@@ -273,17 +273,13 @@ bool CheckPaymasterProviderPolicyActivation(const ProviderPolicy& policy, std::s
         return false;
     }
     if (!policy.UsesMerchantVouchers()) return CheckNewSponsorshipScope(policy.sponsorship_scope, error);
-    if (Params().GetChainType() != ChainType::REGTEST) {
-        error = "PAYMASTER_MERCHANT_VOUCHER_REGTEST_ONLY";
-        return false;
-    }
     return ValidateProviderPolicy(policy, error);
 }
 
 std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     CWallet& wallet, const uint256& invoice, const CScript& recipient, DDCents amount,
     DGBSatoshis maximum_network_fee, DDCents maximum_service_fee, int64_t lifetime, int64_t now, std::string& error,
-    const uint256& batch_commitment)
+    const uint256& batch_commitment, bool canonical_batch)
 {
     LOCK(wallet.cs_wallet);
     if (!CheckPaymasterProviderRestoreGuard(wallet, error)) return std::nullopt;
@@ -298,7 +294,9 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     if (!CheckPaymasterProviderPolicyActivation(policy, error) || !ValidateProviderSafetyPolicy(safety, policy, error)) {
         return std::nullopt;
     }
-    if (!batch_commitment.IsNull() && (policy.UsesMerchantTariff() || maximum_service_fee.value != 0)) {
+    if ((canonical_batch && batch_commitment.IsNull()) ||
+        (!canonical_batch && !batch_commitment.IsNull() &&
+         (Params().GetChainType() != ChainType::REGTEST || policy.UsesMerchantTariff() || maximum_service_fee.value != 0))) {
         error = "PAYMASTER_MERCHANT_VOUCHER_POLICY";
         return std::nullopt;
     }
@@ -336,11 +334,15 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     voucher.funding_model = model;
     voucher.maximum_network_fee = maximum_network_fee;
     voucher.maximum_service_fee = maximum_service_fee;
-    if (!batch_commitment.IsNull()) {
+    if (canonical_batch) {
+        voucher.version = MerchantVoucher::CANONICAL_BATCH_VERSION;
+        voucher.batch_commitment = batch_commitment;
+    } else if (!batch_commitment.IsNull()) {
         voucher.version = MerchantVoucher::SPONSORED_BATCH_VERSION;
         voucher.terms_commitment = batch_commitment;
-    } else if (policy.UsesMerchantTariff()) {
-        voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
+    }
+    if (policy.UsesMerchantTariff()) {
+        if (!canonical_batch) voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
         const auto policy_hash{GetProviderPolicyHash(policy)};
         voucher.terms_commitment = GetMerchantTariffId(policy_hash, GetOfferId(identity, policy_hash, model),
                                                ProviderServiceFeeRate(policy, model));
@@ -1839,7 +1841,7 @@ bool BuildPaymasterAnnouncement(CWallet& wallet,
     error.clear();
     announcement = {};
     if (!ValidateProviderIdentityRecord(identity) || !ValidateProviderPolicy(policy, error) ||
-        ((policy.UsesMerchantVouchers() || policy.EstimatesNetworkFee()) && Params().GetChainType() != ChainType::REGTEST) ||
+        (policy.EstimatesNetworkFee() && Params().GetChainType() != ChainType::REGTEST) ||
         (permitted_funding_models & ~FUNDING_MODEL_ALL) != 0 ||
         !IsSupportedPaymasterEndpoint(endpoint, Params().GetChainType() == ChainType::REGTEST) || genesis_hash.IsNull() || reference_block.IsNull() || now <= 0) {
         if (error.empty()) error = "PAYMASTER_INVALID_ANNOUNCEMENT_PARAMETERS";

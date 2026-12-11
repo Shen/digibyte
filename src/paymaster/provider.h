@@ -130,6 +130,7 @@ struct ProviderSafetyPolicy {
 struct ProviderBudgetReservation {
     static constexpr uint16_t CURRENT_VERSION{2};
     static constexpr uint16_t SPONSORED_BATCH_VERSION{3};
+    static constexpr uint16_t PAID_BATCH_VERSION{4};
     static constexpr uint16_t SETTLED_REPLACEMENT_VERSION_FLAG{0x0200};
 
     uint16_t version{CURRENT_VERSION};
@@ -163,7 +164,7 @@ struct ProviderBudgetReservation {
                   obj.network_fee, obj.recipient_bucket, obj.netgroup_bucket,
             Using<EnumByteFormatter<static_cast<uint8_t>(BudgetReservationState::RELEASED)>>(obj.state),
             obj.reserved_at, obj.updated_at);
-        if (obj.BaseVersion() == SPONSORED_BATCH_VERSION) {
+        if (obj.BaseVersion() == SPONSORED_BATCH_VERSION || obj.BaseVersion() == PAID_BATCH_VERSION) {
             READWRITE(Using<BoundedVectorFormatter<MAX_PAYMENT_BATCH_RECIPIENTS - 1>>(obj.additional_recipient_buckets));
         } else {
             SER_READ(obj, obj.additional_recipient_buckets.clear());

@@ -257,7 +257,7 @@ std::optional<DigiDollar::Paymaster::MerchantVoucher> IssuePaymasterMerchantVouc
     CWallet& wallet, const uint256& invoice, const CScript& recipient,
     DigiDollar::Paymaster::DDCents amount, DigiDollar::Paymaster::DGBSatoshis maximum_network_fee,
     DigiDollar::Paymaster::DDCents maximum_service_fee, int64_t lifetime, int64_t now, std::string& error,
-    const uint256& batch_commitment = {});
+    const uint256& batch_commitment = {}, bool canonical_batch = false);
 
 bool SetPaymasterProviderEnabled(CWallet& wallet,
                                  bool enabled,

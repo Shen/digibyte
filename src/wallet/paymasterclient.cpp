@@ -339,9 +339,9 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
     if (input.merchant_voucher.has_value() != !input.invoice_commitment.IsNull() ||
         (input.merchant_voucher && (restricted || input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST ||
             input.mode != FeeMode::PAYMASTER || input.maximum_attempts != 1 || input.subtract_fee || input.send_all ||
-            batch != (input.merchant_voucher->version == MerchantVoucher::SPONSORED_BATCH_VERSION) ||
-            !input.previous_session_id.IsNull() || input.merchant_voucher->invoice_commitment != input.invoice_commitment ||
-            Params().GetChainType() != ChainType::REGTEST))) {
+            batch != input.merchant_voucher->IsBatch() ||
+            input.canonical_batch != (input.merchant_voucher->version == MerchantVoucher::CANONICAL_BATCH_VERSION) ||
+            !input.previous_session_id.IsNull() || input.merchant_voucher->invoice_commitment != input.invoice_commitment))) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_OPTIONS");
     }
     if (restricted && input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
@@ -1057,7 +1057,8 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
         candidate.service_fee = DDCents{0};
         candidate.user_total = DDCents{payment};
     } else {
-        const auto funding = operation.input.batch_recipients.empty() ? FUNDING_MODEL_ALL : FUNDING_MODEL_SPONSORED;
+        const auto funding = operation.input.batch_recipients.empty() || operation.input.canonical_batch
+            ? FUNDING_MODEL_ALL : FUNDING_MODEL_SPONSORED;
         const auto candidates = BuildOfferCandidates(
             context.paymaster->GetDirectory().List(now), DDCents{payment}, funding,
             effective_fee_cap, reputation, now, error, Params().GetChainType() == ChainType::REGTEST);
@@ -1858,15 +1859,14 @@ std::optional<PaymentResult> TryResumeAutomaticPaymentAuthorization(AutomaticPay
                 *wallet, store, durable_session, now, durable_attempt,
                 durable_intent, durable_quote, error)) {
             ValidatePreferredClientOffer(input, store, durable_session);
-            const CDigiDollarAddress dd_address{address};
-            const CScript recipient_script = GetScriptForDestination(
-                dd_address.GetDigiDollarDestination());
             paymaster_app::ClientOrderRequest replayed;
             replayed.request_id = request_id;
             replayed.mode = requested_mode;
             replayed.privacy = privacy;
             replayed.selection = selection;
-            replayed.recipient_script = input.batch_recipients.empty() ? recipient_script : CScript{};
+            if (input.batch_recipients.empty()) {
+                replayed.recipient_script = GetScriptForDestination(CDigiDollarAddress{address}.GetDigiDollarDestination());
+            }
             replayed.batch_recipients = input.batch_recipients;
             replayed.requested_amount = amount;
             replayed.subtract_fee = subtract_fee;
@@ -2207,8 +2207,10 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
         reputation.emplace(record.provider_id, std::move(record));
     std::vector<OfferCandidate> candidates;
     if (operation.input.merchant_voucher) {
-        const CDigiDollarAddress address{operation.input.address};
-        const auto script = GetScriptForDestination(address.GetDigiDollarDestination());
+        CScript script;
+        if (operation.input.batch_recipients.empty()) {
+            script = GetScriptForDestination(CDigiDollarAddress{operation.input.address}.GetDigiDollarDestination());
+        }
         candidates.push_back(SelectMerchantInvoiceOffer(*context.paymaster, operation.input, script, DDCents{amount}, now));
     } else if (restricted) {
         if (!EnsureProviderNotEquivocationBlocked(

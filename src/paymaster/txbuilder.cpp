@@ -320,7 +320,8 @@ CollaborativeTransferResult BuildTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
     const CCoinsViewCache& coins,
-    std::optional<Span<const PaymentBatchRecipient>> batch)
+    std::optional<Span<const PaymentBatchRecipient>> batch,
+    FundingModel model = FundingModel::SPONSORED)
 {
     if (params.inputs.empty()) return Failure("PAYMASTER_NO_INPUTS");
     if (params.dd_outputs.empty()) return Failure("PAYMASTER_NO_DD_OUTPUTS");
@@ -332,6 +333,7 @@ CollaborativeTransferResult BuildTransfer(
 
     size_t recipient_count{0};
     bool has_user_change{false};
+    bool has_fee_output{false};
     CAmount total_dd_in{0};
     CAmount total_dgb_in{0};
     std::set<COutPoint> unique_inputs;
@@ -339,7 +341,8 @@ CollaborativeTransferResult BuildTransfer(
 
     for (const CollaborativeInput& input : params.inputs) {
         if (!IsKnownInputRole(input.role)) return Failure("PAYMASTER_INVALID_INPUT_ROLE");
-        if (batch && input.role != InputRole::USER_DD && input.role != InputRole::PROVIDER_DGB) {
+        if (batch && input.role != InputRole::USER_DD && input.role != InputRole::PROVIDER_DGB &&
+            !(model == FundingModel::USER_PAID && input.role == InputRole::PROVIDER_CARRIER)) {
             return Failure("PAYMASTER_BATCH_SPONSORED_ONLY");
         }
         if (!unique_inputs.insert(input.outpoint).second) return Failure("PAYMASTER_DUPLICATE_INPUT");
@@ -379,7 +382,7 @@ CollaborativeTransferResult BuildTransfer(
         if (!IsKnownDDOutputRole(output.role)) return Failure("PAYMASTER_INVALID_DD_OUTPUT_ROLE");
         if (output.role == DDOutputRole::RECIPIENT) {
             if (batch) {
-                if (has_user_change || recipient_count >= batch->size()) return Failure("PAYMASTER_BATCH_RECIPIENT_OUTPUT");
+                if (recipient_count >= batch->size()) return Failure("PAYMASTER_BATCH_RECIPIENT_OUTPUT");
                 const auto& recipient = (*batch)[recipient_count];
                 if (recipient.script_pub_key != output.script_pub_key || recipient.amount.value != output.amount) {
                     return Failure("PAYMASTER_BATCH_RECIPIENT_OUTPUT");
@@ -387,8 +390,16 @@ CollaborativeTransferResult BuildTransfer(
             }
             ++recipient_count;
         } else if (batch) {
-            if (has_user_change || output.role != DDOutputRole::USER_CHANGE) return Failure("PAYMASTER_BATCH_SPONSORED_ONLY");
-            has_user_change = true;
+            if (recipient_count != batch->size()) return Failure("PAYMASTER_RECIPIENT_COUNT");
+            if (has_fee_output) return Failure("PAYMASTER_BATCH_QUOTE_OUTPUT_LAYOUT");
+            if (output.role == DDOutputRole::USER_CHANGE && !has_user_change) {
+                has_user_change = true;
+            } else if (model == FundingModel::USER_PAID &&
+                       (output.role == DDOutputRole::CARRIER_SUCCESSOR || output.role == DDOutputRole::PROVIDER_FEE)) {
+                has_fee_output = true;
+            } else {
+                return Failure("PAYMASTER_BATCH_SPONSORED_ONLY");
+            }
         }
         if (output.amount < minimum_dd || output.amount > MAX_DD_OUTPUT_CENTS ||
             !IsCanonicalP2TR(output.script_pub_key) || !AddAmount(total_dd_out, output.amount)) {
@@ -439,9 +450,9 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
     const CCoinsViewCache& coins,
-    Span<const PaymentBatchRecipient> recipients)
+    Span<const PaymentBatchRecipient> recipients, FundingModel model)
 {
-    return BuildTransfer(params, chain_params, coins, recipients);
+    return BuildTransfer(params, chain_params, coins, recipients, model);
 }
 
 CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
@@ -457,10 +468,10 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
     const ChainstateManager& chainman,
-    Span<const PaymentBatchRecipient> recipients)
+    Span<const PaymentBatchRecipient> recipients, FundingModel model)
 {
     LOCK(cs_main);
-    return BuildUnsignedCollaborativeTransfer(params, chain_params, chainman.ActiveChainstate().CoinsTip(), recipients);
+    return BuildUnsignedCollaborativeTransfer(params, chain_params, chainman.ActiveChainstate().CoinsTip(), recipients, model);
 }
 
 } // namespace DigiDollar::Paymaster

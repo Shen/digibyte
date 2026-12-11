@@ -106,11 +106,11 @@ ClientPaymentOptions ParseClientPaymentOptions(const UniValue& options, bool res
     return input;
 }
 
-DigiDollarInvoiceURI ParsePaymentInvoice(const UniValue& uri)
+DigiDollarInvoiceURI ParsePaymentInvoice(const UniValue& uri, bool allow_batch = false)
 {
     std::string error;
     const auto invoice = ParseDigiDollarInvoiceURI(uri.get_str(),
-        [](const std::string& address) { return CDigiDollarAddress{address}.IsValidForCurrentNetwork(); }, error);
+        [](const std::string& address) { return CDigiDollarAddress{address}.IsValidForCurrentNetwork(); }, error, allow_batch);
     if (!invoice || !invoice->amount) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, error.empty() ? "PAYMASTER_INVOICE_URI_AMOUNT" : error);
     }
@@ -135,7 +135,12 @@ void ReadPaymentVoucher(const UniValue& encoded, const std::optional<DigiDollarI
         throw JSONRPCError(RPC_INVALID_PARAMETER, error);
     }
     if (invoice) {
-        const auto script = GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination());
+        CScript script;
+        if (input.batch_recipients.empty()) {
+            script = GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination());
+        } else if (invoice->batch_commitment != GetMerchantBatchCommitment(input.batch_recipients)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_MERCHANT_VOUCHER_INVOICE");
+        }
         if (!ValidateMerchantVoucherReference(voucher, *invoice, script, error)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, error);
         }
@@ -178,6 +183,7 @@ RPCHelpMan getpaymasteroffers()
                 {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Requested fee ceiling, further limited by wallet policy and remaining daily budget"},
                 {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard or high; high includes only Tor endpoints"},
                 {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "provider_first limits the preview to providers with a current signed capability"},
+                {"batch", RPCArg::Type::BOOL, RPCArg::Default{false}, "Preview the sum of all recipients with providers advertising canonical batch support"},
                 {"include_fee_rejected", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Include otherwise matching offers rejected by client fee limits, marked eligible=false; default false"},
             }},
         },
@@ -228,6 +234,7 @@ RPCHelpMan getpaymasteroffers()
             bool subtract_fee{false};
             bool include_fee_rejected{false};
             bool provider_first{false};
+            bool batch{false};
             int64_t requested_fee_limit{DigiDollar::Paymaster::MAX_DD_OUTPUT_CENTS};
             PrivacyProfile privacy{PrivacyProfile::STANDARD};
             if (!request.params[1].isNull()) {
@@ -238,6 +245,7 @@ RPCHelpMan getpaymasteroffers()
                      {"maximum_paymaster_fee_cents", UniValueType(UniValue::VNUM)},
                      {"privacy", UniValueType(UniValue::VSTR)},
                      {"signing_order", UniValueType(UniValue::VSTR)},
+                     {"batch", UniValueType(UniValue::VBOOL)},
                      {"include_fee_rejected", UniValueType(UniValue::VBOOL)}},
                     /*fAllowNull=*/true, /*fStrict=*/true);
                 if (!options.find_value(
@@ -249,6 +257,8 @@ RPCHelpMan getpaymasteroffers()
                     requested_fee_limit = options.find_value(
                         "maximum_paymaster_fee_cents").getInt<int64_t>();
                 }
+                batch = options.find_value("batch").isTrue();
+                if (batch && subtract_fee) throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_BATCH_OPTIONS");
                 include_fee_rejected = options.find_value("include_fee_rejected").isTrue();
                 if (!options.find_value("signing_order").isNull()) {
                     const auto order = options.find_value("signing_order").get_str();
@@ -297,6 +307,7 @@ RPCHelpMan getpaymasteroffers()
             for (const auto& candidate : candidates) {
                 if (!IsEndpointAllowedForPrivacyProfile(candidate.endpoint, privacy,
                                                        Params().GetChainType() == ChainType::REGTEST)) continue;
+                if (batch && !context.paymaster->GetDirectory().SupportsCanonicalBatch(candidate.provider_id, now)) continue;
                 if (provider_first && !context.paymaster->GetDirectory().SupportsProviderFirst(candidate.provider_id, now)) continue;
                 const bool within_policy = CheckClientServiceFee(
                     client_policy, candidate.payment, candidate.service_fee, error) &&
@@ -372,7 +383,7 @@ RPCHelpMan requestpaymasterquote()
                                                                                                          {"provider_identity_key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Required x-only provider identity for a restricted offer"},
                                                                                                          {"restricted_service_descriptor", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Canonical provider-signed restricted descriptor"},
                                                                                                          {"sponsorship_capability", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "One-payment sponsor capability; never persist or place in shell history"},
-                                                                                                         {"merchant_voucher", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Provider-signed invoice voucher, supplied privately on Regtest"},
+                                                                                                         {"merchant_voucher", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Provider-signed invoice voucher, supplied privately"},
                                                                                                          {"invoice_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Expected invoice commitment for a merchant voucher"},
                                                                                                          {"retry_transport", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Explicitly retry a failed local connection; never extends a signed request or changes its inputs"},
                                                                                                          {"selected_inputs", RPCArg::Type::ARR, RPCArg::Optional::NO, "Exact USER_DD input set", {{"input", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "", {{"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Input transaction"}, {"vout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Output index"}}}}},
@@ -488,7 +499,7 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
     input.batch_recipients = recipients;
     input.canonical_batch = !recipients.empty();
     if (!options.find_value("invoice_uri").isNull()) {
-        const auto invoice = ParsePaymentInvoice(options.find_value("invoice_uri"));
+        const auto invoice = ParsePaymentInvoice(options.find_value("invoice_uri"), input.canonical_batch);
         if (invoice.address != address || invoice.amount->value != amount) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_PARAMETERS");
         }

@@ -1502,7 +1502,7 @@ BOOST_AUTO_TEST_CASE(public_sponsorship_requires_explicit_finite_safety_limits)
     BOOST_CHECK(ValidateProviderSafetyPolicy(safety, user_paid_only, error));
 }
 
-BOOST_AUTO_TEST_CASE(sponsored_batch_reserves_one_fee_and_counts_every_recipient)
+static void CheckBatchRecipientBudgets(FundingModel funding)
 {
     ProviderSafetyPolicy policy = SafetyPolicy(SafetyLimits());
     policy.maximum_active_quotes_per_recipient = 1;
@@ -1513,7 +1513,6 @@ BOOST_AUTO_TEST_CASE(sponsored_batch_reserves_one_fee_and_counts_every_recipient
     const uint256 commit = uint256S("10");
     const uint256 netgroup = uint256S("20");
     const std::vector<uint256> recipients{first, second};
-    constexpr auto funding = FundingModel::SPONSORED;
     constexpr auto scope = SponsorshipScope::PUBLIC;
     const DGBSatoshis fee{50};
     std::string error;
@@ -1546,6 +1545,16 @@ BOOST_AUTO_TEST_CASE(sponsored_batch_reserves_one_fee_and_counts_every_recipient
     const auto spent = EvaluateProviderSafetyStatus(restored, policy, funding, scope, second, fee, 1001);
     BOOST_CHECK(spent.can_accept_quote);
     BOOST_CHECK_EQUAL(spent.spent_network_fee_last_day.value, fee.value);
+}
+
+BOOST_AUTO_TEST_CASE(sponsored_batch_reserves_one_fee_and_counts_every_recipient)
+{
+    CheckBatchRecipientBudgets(FundingModel::SPONSORED);
+}
+
+BOOST_AUTO_TEST_CASE(paid_batch_reserves_one_fee_and_counts_every_recipient)
+{
+    CheckBatchRecipientBudgets(FundingModel::USER_PAID);
 }
 
 BOOST_AUTO_TEST_CASE(provider_budget_enforces_per_transaction_reserved_and_quote_ceilings)

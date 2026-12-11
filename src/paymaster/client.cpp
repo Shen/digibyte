@@ -509,7 +509,9 @@ std::optional<OfferCandidate> BuildMerchantVoucherOffer(
     const CScript& recipient_script, DDCents amount, int64_t now,
     std::string& error, bool allow_local_endpoint, const uint256& batch_commitment)
 {
-    if (!announcement.SupportsMerchantVouchers()) {
+    if (!announcement.SupportsMerchantVouchers() ||
+        (voucher.version == MerchantVoucher::CANONICAL_BATCH_VERSION &&
+         !(announcement.capability_flags & ANNOUNCEMENT_CAP_CANONICAL_BATCH))) {
         error = "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE";
         return std::nullopt;
     }
@@ -540,7 +542,7 @@ std::optional<OfferCandidate> BuildMerchantVoucherOffer(
         ? ValidateMerchantVoucher(voucher, announcement.identity_key, genesis, invoice_commitment, recipient_script,
             amount, terms->funding_model, voucher.maximum_network_fee, service_fee, now, error)
         : ValidateMerchantBatchVoucher(voucher, announcement.identity_key, genesis, invoice_commitment, batch_commitment,
-            amount, voucher.maximum_network_fee, now, error);
+            amount, voucher.maximum_network_fee, now, error, service_fee);
     if (!valid) return std::nullopt;
     return OfferCandidate{voucher.provider_id, announcement.identity_key, announcement.display_name,
         announcement.endpoint, announcement.sequence, std::min(announcement.expires_at, voucher.expires_at),

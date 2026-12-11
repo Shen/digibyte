@@ -99,7 +99,7 @@ constexpr bool IsMerchantVoucherDirectProtocolVersion(uint16_t version)
 
 constexpr bool IsRegtestOnlyDirectProtocolVersion(uint16_t version)
 {
-    return IsMerchantVoucherDirectProtocolVersion(version) || version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
+    return version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION || version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
 }
 
 /** SENDPMASTERS capability used by the outbound half of a short-lived

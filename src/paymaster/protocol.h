@@ -146,7 +146,7 @@ constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, Col
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::SPONSORED) ||
                (base_version == PaymentIntent::MERCHANT_BATCH_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
-               (base_version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
+               ((base_version == PaymentIntent::MERCHANT_VOUCHER_VERSION || base_version == PaymentIntent::MERCHANT_INVOICE_BATCH_VERSION) &&
                 ((intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
                  (intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::USER_PAID)));
     }

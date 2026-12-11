@@ -14,6 +14,7 @@
 #include <key.h>
 #include <paymaster/directory.h>
 #include <paymaster/manager.h>
+#include <paymaster/txbuilder.h>
 #include <paymaster/validation.h>
 #include <paymaster/wire.h>
 #include <script/standard.h>
@@ -1464,6 +1465,44 @@ BOOST_AUTO_TEST_CASE(sponsored_batch_intent_binds_every_recipient_to_the_input_p
     changed = intent;
     changed.funding_model = FundingModel::USER_PAID;
     BOOST_CHECK(!ValidatePaymentIntent(changed, genesis, now, keys, order, error));
+}
+
+BOOST_AUTO_TEST_CASE(canonical_batch_requires_the_signed_order_and_network)
+{
+    const uint256 genesis = CChainParams::Main()->GenesisBlock().GetHash();
+    const int64_t now{1234567890};
+    CKey key;
+    key.MakeNewKey(true);
+    const std::vector<XOnlyPubKey> keys{BIP86OutputKey(key)};
+    std::string error;
+    for (const auto order : {CollaborativeSigningOrder::USER_FIRST, CollaborativeSigningOrder::PROVIDER_FIRST}) {
+        const bool provider_first = order == CollaborativeSigningOrder::PROVIDER_FIRST;
+        PaymasterQuoteRequest request;
+        request.version = provider_first ? PROVIDER_FIRST_BATCH_DIRECT_VERSION : USER_FIRST_BATCH_DIRECT_VERSION;
+        auto& intent = request.intent;
+        intent = Intent(genesis, now, SponsorshipScope::PUBLIC);
+        intent.version = provider_first ? PaymentIntent::PROVIDER_FIRST_BATCH_VERSION : PaymentIntent::USER_FIRST_BATCH_VERSION;
+        intent.funding_model = FundingModel::USER_PAID;
+        intent.recipient_script.clear();
+        intent.recipient_amount = DDCents{650};
+        intent.batch_recipients = {{P2TRScript(), DDCents{150}}, {P2TRScript(), DDCents{500}}};
+        CanonicalizePaymentBatch(intent.batch_recipients);
+        SignBIP86ControlProof(key, GetUserInputControlHash(intent, intent.user_dd_inputs.front()),
+                              intent.user_input_proofs.front().signature);
+        BOOST_CHECK(!IsRegtestOnlyDirectProtocolVersion(request.version));
+        BOOST_REQUIRE_MESSAGE(ValidateQuoteRequestEnvelope(request, genesis, now, order, error), error);
+        BOOST_REQUIRE_MESSAGE(ValidatePaymentIntent(intent, genesis, now, keys, order, error), error);
+        BOOST_CHECK(!ValidateQuoteRequestEnvelope(request, uint256S("02"), now, order, error));
+        auto downgraded = request;
+        downgraded.version = provider_first ? PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION : DigiDollar::Paymaster::PROTOCOL_VERSION;
+        BOOST_CHECK(!ValidateQuoteRequestEnvelope(downgraded, genesis, now, order, error));
+        std::swap(intent.batch_recipients[0], intent.batch_recipients[1]);
+        BOOST_CHECK(!ValidateQuoteRequestEnvelope(request, genesis, now, order, error));
+    }
+    BOOST_CHECK(!IsRegtestOnlyDirectProtocolVersion(MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION));
+    BOOST_CHECK(!IsRegtestOnlyDirectProtocolVersion(MERCHANT_INVOICE_BATCH_DIRECT_VERSION));
+    BOOST_CHECK(IsRegtestOnlyDirectProtocolVersion(MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION));
+    BOOST_CHECK(IsRegtestOnlyDirectProtocolVersion(SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION));
 }
 
 BOOST_AUTO_TEST_CASE(merchant_voucher_quote_binds_invoice_terms_and_direct_version)

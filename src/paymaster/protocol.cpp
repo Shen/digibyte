@@ -118,6 +118,30 @@ bool ValidateQuoteResources(const PaymasterQuote& quote, int64_t quote_ttl,
     return true;
 }
 
+bool GetQuoteServiceFeeOutput(const PaymasterQuote& quote, std::optional<CollaborativeDDOutput>& output,
+                              std::string& error)
+{
+    output.reset();
+    if (quote.service_fee.value > 0 && quote.service_fee.value < 100) {
+        if (!quote.reserved_carrier || !quote.carrier_return_script) {
+            error = "PAYMASTER_CARRIER_OUTPUT_MISMATCH";
+            return false;
+        }
+        const auto successor = ComputeCarrierSuccessor(
+            quote.reserved_carrier->value, quote.service_fee, error);
+        if (!successor) return false;
+        output = CollaborativeDDOutput{*quote.carrier_return_script, successor->value, DDOutputRole::CARRIER_SUCCESSOR};
+    } else if (quote.service_fee.value >= 100) {
+        if (!quote.provider_fee_script) {
+            error = "PAYMASTER_PROVIDER_FEE_OUTPUT_MISMATCH";
+            return false;
+        }
+        output = CollaborativeDDOutput{*quote.provider_fee_script, quote.service_fee.value, DDOutputRole::PROVIDER_FEE};
+    }
+
+    return true;
+}
+
 bool ValidateQuoteTransactionAndSignature(const PaymasterQuote& quote,
                                         const XOnlyPubKey& provider_identity_key,
                                         std::string& error)
@@ -260,10 +284,13 @@ bool ValidateSponsoredBatchQuoteOutputs(const PaymentIntent& intent,
     if (!ValidateIntentRecipients(intent, error)) return false;
     const bool dd_change = !intent.user_dd_change_script.empty();
     const auto& outputs = quote.unsigned_transaction.vout;
-    const size_t dd_output_count = intent.batch_recipients.size() + dd_change;
-    if (!intent.IsSponsoredBatch() || quote.funding_model != FundingModel::SPONSORED ||
-        quote.sponsorship_scope != intent.sponsorship_scope || quote.service_fee.value != 0 ||
-        quote.reserved_carrier || quote.carrier_return_script || quote.provider_fee_script ||
+    std::optional<CollaborativeDDOutput> fee_output;
+    if (!GetQuoteServiceFeeOutput(quote, fee_output, error)) return false;
+    const size_t dd_output_count = intent.batch_recipients.size() + dd_change + fee_output.has_value();
+    const bool paid = intent.IsCanonicalBatch() && intent.funding_model == FundingModel::USER_PAID;
+    if (!intent.IsSponsoredBatch() || quote.funding_model != intent.funding_model ||
+        quote.sponsorship_scope != intent.sponsorship_scope || quote.service_fee.value < 0 ||
+        (!paid && (quote.service_fee.value != 0 || quote.reserved_carrier || quote.carrier_return_script || quote.provider_fee_script)) ||
         outputs.size() != dd_output_count + quote.dgb_change_script.has_value() + 1 ||
         outputs.back().nValue != 0 || outputs.back().scriptPubKey.empty() ||
         outputs.back().scriptPubKey.front() != OP_RETURN) {
@@ -276,7 +303,7 @@ bool ValidateSponsoredBatchQuoteOutputs(const PaymentIntent& intent,
     for (uint32_t index{0}; index < intent.batch_recipients.size(); ++index) {
         const auto& recipient = intent.batch_recipients[index];
         CAmount amount{0};
-        if (outputs[index].scriptPubKey != recipient.script_pub_key ||
+        if (outputs[index].nValue != 0 || outputs[index].scriptPubKey != recipient.script_pub_key ||
             !ExtractDDAmountFromTransaction(transaction, COutPoint{txid, index}, amount) ||
             amount != recipient.amount.value) {
             error = "PAYMASTER_BATCH_RECIPIENT_OUTPUT";
@@ -286,9 +313,18 @@ bool ValidateSponsoredBatchQuoteOutputs(const PaymentIntent& intent,
     if (dd_change) {
         const uint32_t index = intent.batch_recipients.size();
         CAmount change{0};
-        if (outputs[index].scriptPubKey != intent.user_dd_change_script ||
+        if (outputs[index].nValue != 0 || outputs[index].scriptPubKey != intent.user_dd_change_script ||
             !ExtractDDAmountFromTransaction(transaction, COutPoint{txid, index}, change) || change < 100) {
             error = "PAYMASTER_USER_CHANGE_MISMATCH";
+            return false;
+        }
+    }
+    if (fee_output) {
+        const uint32_t index = dd_output_count - 1;
+        CAmount amount{0};
+        if (outputs[index].nValue != 0 || outputs[index].scriptPubKey != fee_output->script_pub_key ||
+            !ExtractDDAmountFromTransaction(transaction, COutPoint{txid, index}, amount) || amount != fee_output->amount) {
+            error = "PAYMASTER_INVALID_QUOTE_FEE_OUTPUT";
             return false;
         }
     }
@@ -581,24 +617,9 @@ bool BuildQuoteTransferParameters(
         return false;
     }
 
-    if (quote.service_fee.value > 0 && quote.service_fee.value < 100) {
-        if (!quote.reserved_carrier || !quote.carrier_return_script) {
-            error = "PAYMASTER_CARRIER_OUTPUT_MISMATCH";
-            return false;
-        }
-        const auto successor = ComputeCarrierSuccessor(
-            quote.reserved_carrier->value, quote.service_fee, error);
-        if (!successor) return false;
-        candidate.dd_outputs.push_back(
-            {*quote.carrier_return_script, successor->value, DDOutputRole::CARRIER_SUCCESSOR});
-    } else if (quote.service_fee.value >= 100) {
-        if (!quote.provider_fee_script) {
-            error = "PAYMASTER_PROVIDER_FEE_OUTPUT_MISMATCH";
-            return false;
-        }
-        candidate.dd_outputs.push_back(
-            {*quote.provider_fee_script, quote.service_fee.value, DDOutputRole::PROVIDER_FEE});
-    }
+    std::optional<CollaborativeDDOutput> fee_output;
+    if (!GetQuoteServiceFeeOutput(quote, fee_output, error)) return false;
+    if (fee_output) candidate.dd_outputs.push_back(*fee_output);
 
     if (quote.network_fee.value <= 0 || quote.network_fee.value > provider_dgb_total) {
         error = "PAYMASTER_DGB_CONSERVATION";
@@ -835,7 +856,8 @@ bool BuildUnsignedProviderQuote(
         return false;
     }
     auto built = intent.IsSponsoredBatch()
-        ? BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins, intent.batch_recipients)
+        ? BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins, intent.batch_recipients,
+              intent.IsCanonicalBatch() ? intent.funding_model : FundingModel::SPONSORED)
         : BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins);
     if (!built.success) {
         error = built.error;

@@ -2190,32 +2190,33 @@ RPCHelpMan mintdigidollar()
     };
 }
 
-static RPCArg DigiDollarSendOptionsArg()
+static RPCArg DigiDollarSendOptionsArg(bool single_recipient)
 {
-    return {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Optional idempotent fee-funding policy",
-        {
-            {"fee_mode", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "dgb, paymaster, or auto (default: auto). New auto requests with suitable own DGB require an explicit dgb call; auto never authorizes a direct payment"},
-            {"request_id", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Required canonical lowercase UUID for paymaster or auto"},
-            {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Required hard service-fee cap for paymaster or auto"},
-            {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strictly sequential provider-attempt limit (default 3; high privacy requires 1)"},
-             {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard (default) or high"},
-             {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "lowest_total_cost (default) or privacy_weighted"},
-             {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Paymaster signing order: user_first (default) or provider_first"},
-             {"invoice_uri", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Bound DigiDollar invoice link. Requires fee_mode paymaster, signing_order provider_first, and its matching merchant_voucher"},
-             {"merchant_voucher", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Private signed merchant voucher in hex, supplied separately from invoice_uri"},
-             {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and exact preferred offer"},
-             {"preferred_provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact first public provider; supply with preferred_offer_id. Unavailability fails rather than silently choosing another provider"},
-             {"preferred_offer_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact first public offer from getpaymasteroffers; supply with preferred_provider_id"},
-             {"provider_identity_key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Restricted sponsorship provider x-only identity"},
-             {"restricted_service_descriptor", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Canonical provider-signed restricted descriptor"},
-             {"sponsorship_capability", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Secret one-payment capability; use authenticated RPC, never shell history"},
-             {"retry_transport", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Explicitly retry failed Paymaster transport without changing the payment or renewing authorization"},
-             {"prepare_only", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Compatibility hint to prepare and return the exact Paymaster authorization; every call without authorization_commitment is prepare-only. Preparing signs nothing but is not free of effects: it records the session under request_id, reserves the DD inputs, contacts providers and may reserve client fee budget until the quote expires or abandon_unsigned or fallback releases them. Not combinable with authorization_commitment"},
-            {"authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact commitment returned by a prior preparation call; mandatory before any new USER signature"},
-            {"subtract_paymaster_fee_from_amount", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Treat amount as the exact total DD outflow when a Paymaster is used; the recipient receives amount minus the exact service fee"},
-            {"send_all_spendable_dd", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Require amount to equal every currently confirmed, ordinary spendable DD input and spend that exact snapshot"},
-        },
+    std::vector<RPCArg> fields{
+        {"fee_mode", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "dgb, paymaster, or auto (default: auto). New auto requests with suitable own DGB require an explicit dgb call; auto never authorizes a direct payment"},
+        {"request_id", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Required canonical lowercase UUID for paymaster or auto"},
+        {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Required hard service-fee cap for paymaster or auto"},
+        {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strictly sequential provider-attempt limit (default 3; high privacy requires 1)"},
+        {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard (default) or high"},
+        {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "lowest_total_cost (default) or privacy_weighted"},
+        {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Paymaster signing order: user_first (default) or provider_first"},
+        {"invoice_uri", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Bound DigiDollar invoice link. Requires fee_mode paymaster, signing_order provider_first, and its matching merchant_voucher"},
+        {"merchant_voucher", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Private signed merchant voucher in hex, supplied separately from invoice_uri"},
+        {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and exact preferred offer"},
+        {"preferred_provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact first public provider; supply with preferred_offer_id. Unavailability fails rather than silently choosing another provider"},
+        {"preferred_offer_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact first public offer from getpaymasteroffers; supply with preferred_provider_id"},
+        {"provider_identity_key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Restricted sponsorship provider x-only identity"},
+        {"restricted_service_descriptor", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Canonical provider-signed restricted descriptor"},
+        {"sponsorship_capability", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Secret one-payment capability; use authenticated RPC, never shell history"},
+        {"retry_transport", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Explicitly retry failed Paymaster transport without changing the payment or renewing authorization"},
+        {"prepare_only", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Compatibility hint to prepare and return the exact Paymaster authorization; every call without authorization_commitment is prepare-only. Preparing signs nothing but is not free of effects: it records the session under request_id, reserves the DD inputs, contacts providers and may reserve client fee budget until the quote expires or abandon_unsigned or fallback releases them. Not combinable with authorization_commitment"},
+        {"authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact commitment returned by a prior preparation call; mandatory before any new USER signature"},
     };
+    if (single_recipient) {
+        fields.push_back({"subtract_paymaster_fee_from_amount", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Treat amount as the exact total DD outflow when a Paymaster is used; the recipient receives amount minus the exact service fee"});
+        fields.push_back({"send_all_spendable_dd", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Require amount to equal every currently confirmed, ordinary spendable DD input and spend that exact snapshot"});
+    }
+    return {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Optional idempotent fee-funding policy", std::move(fields)};
 }
 
 static RPCResult DigiDollarSendResult()
@@ -2323,7 +2324,7 @@ RPCHelpMan senddigidollar()
                         },
                     },
                     {"amount_unit", RPCArg::Type::STR, RPCArg::Optional::OMITTED, DD_AMOUNT_UNIT_HELP},
-                    DigiDollarSendOptionsArg(),
+                    DigiDollarSendOptionsArg(/*single_recipient=*/true),
                 },
                 DigiDollarSendResult(),
                 RPCExamples{
@@ -2494,7 +2495,9 @@ RPCHelpMan sendmanydigidollar()
                 "Each recipient must receive at least 100 cents ($1.00). Change from the selected inputs must be zero or at least 100 cents ($1.00).\n"
                 "\nSend DigiDollar to multiple DigiDollar addresses in one transaction.\n"
                 "Every amount is a whole number of cents unless amount_unit says otherwise: 5000 is $50.00.\n"
-                "One amount_unit applies to every recipient in the request.\n",
+                "One amount_unit applies to every recipient in the request.\n"
+                "Omit options to pay in DGB. With a Paymaster every recipient receives the exact amount,\n"
+                "and the sender pays one service fee on the total. Check resume_order.recipients before authorizing.\n",
                 {
                     {"dummy", RPCArg::Type::STR, RPCArg::Default{"\"\""}, "Must be set to \"\" for compatibility with sendmany."},
                     {"amounts", RPCArg::Type::OBJ_USER_KEYS, RPCArg::Optional::NO, "DigiDollar addresses and amounts",
@@ -2514,7 +2517,7 @@ RPCHelpMan sendmanydigidollar()
                         },
                     },
                     {"amount_unit", RPCArg::Type::STR, RPCArg::Optional::OMITTED, DD_AMOUNT_UNIT_HELP},
-                    DigiDollarSendOptionsArg(),
+                    DigiDollarSendOptionsArg(/*single_recipient=*/false),
                 },
                 RPCResults{DigiDollarSendResult(), RPCResult{
                     RPCResult::Type::OBJ, "", "",
@@ -2559,7 +2562,12 @@ RPCHelpMan sendmanydigidollar()
             // createoraclekey). Preserves the legacy "walletpassphrase"
             // substring for backward compatibility with
             // digidollar_encrypted_wallet.py.
-            const auto paymaster_options = wallet::ParsePaymasterSendOptions(request.params[5]);
+            const auto& options = request.params[5];
+            if (!options.find_value("subtract_paymaster_fee_from_amount").isNull() ||
+                !options.find_value("send_all_spendable_dd").isNull()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Paymaster batch recipients must receive their exact amounts");
+            }
+            const auto paymaster_options = wallet::ParsePaymasterSendOptions(options);
             if (pwallet->IsLocked() && paymaster_options.fee_mode == DigiDollar::Paymaster::FeeMode::DGB) {
                 throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED,
                     "DigiDollar send requires the wallet to be unlocked. "
@@ -2657,16 +2665,11 @@ RPCHelpMan sendmanydigidollar()
             }
 
             std::vector<DigiDollar::Paymaster::PaymentBatchRecipient> batch;
-            if (paymaster_options.fee_mode != DigiDollar::Paymaster::FeeMode::DGB) {
-                if (paymaster_options.subtract_paymaster_fee_from_amount || paymaster_options.send_all_spendable_dd) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Paymaster batch recipients must receive their exact amounts");
+            if (paymaster_options.fee_mode != DigiDollar::Paymaster::FeeMode::DGB && recipients.size() > 1) {
+                for (const auto& [address, cents] : recipients) {
+                    batch.push_back({GetScriptForDestination(address.GetDigiDollarDestination()), DigiDollar::Paymaster::DDCents{cents}});
                 }
-                if (recipients.size() > 1) {
-                    for (const auto& [address, cents] : recipients) {
-                        batch.push_back({GetScriptForDestination(address.GetDigiDollarDestination()), DigiDollar::Paymaster::DDCents{cents}});
-                    }
-                    DigiDollar::Paymaster::CanonicalizePaymentBatch(batch);
-                }
+                DigiDollar::Paymaster::CanonicalizePaymentBatch(batch);
             }
             if (auto funded = wallet::PrepareDigiDollarFeeFunding(request, *pwallet, *dd_wallet,
                     recipients.size() == 1 ? keys.front() : std::string{}, total_amount,

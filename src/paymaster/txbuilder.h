@@ -126,7 +126,8 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
     const ChainstateManager& chainman,
-    Span<const PaymentBatchRecipient> recipients);
+    Span<const PaymentBatchRecipient> recipients,
+    FundingModel model = FundingModel::SPONSORED);
 
 /** Validation-view overload used by focused tests and callers that already
  * hold a stable coins view. The creating transactions remain independently
@@ -142,7 +143,8 @@ CollaborativeTransferResult BuildUnsignedCollaborativeTransfer(
     const CollaborativeTransferParams& params,
     const CChainParams& chain_params,
     const CCoinsViewCache& coins,
-    Span<const PaymentBatchRecipient> recipients);
+    Span<const PaymentBatchRecipient> recipients,
+    FundingModel model = FundingModel::SPONSORED);
 
 } // namespace DigiDollar::Paymaster
 

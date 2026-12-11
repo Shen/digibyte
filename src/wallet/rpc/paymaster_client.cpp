@@ -147,9 +147,11 @@ RPCHelpMan getpaymasterclientinfo()
             {RPCResult::Type::NUM, "minimum_payment_cents", "Minimum recipient output"},
             {RPCResult::Type::NUM, "maximum_payment_cents", "Maximum recipient output; fees can further constrain the order"},
             {RPCResult::Type::NUM, "maximum_user_total_cents", "Upper bound on recipient amount plus service fee"},
-            {RPCResult::Type::ARR, "fee_modes", "Supported senddigidollar fee modes", {{RPCResult::Type::STR, "", "Mode"}}},
+            {RPCResult::Type::NUM, "maximum_batch_recipients", "Upper bound before checking transaction metadata size"},
+            {RPCResult::Type::ARR, "merchant_voucher_models", "Provider-first invoice terms", {{RPCResult::Type::STR, "", "Model"}}},
+            {RPCResult::Type::ARR, "fee_modes", "Supported senddigidollar and sendmanydigidollar fee modes", {{RPCResult::Type::STR, "", "Mode"}}},
             {RPCResult::Type::ARR, "funding_models", "Supported Paymaster funding models", {{RPCResult::Type::STR, "", "Model"}}},
-            {RPCResult::Type::ARR, "sponsorship_scopes", "Supported sponsorship scopes", {{RPCResult::Type::STR, "", "Scope"}}},
+            {RPCResult::Type::ARR, "sponsorship_scopes", "Public offer sponsorship scopes", {{RPCResult::Type::STR, "", "Scope"}}},
             PaymasterTransportResult(),
             {RPCResult::Type::BOOL, "supported", "This binary implements the client integration contract"},
             {RPCResult::Type::BOOL, "ready", "Local prerequisites for authorization currently met"},
@@ -208,6 +210,8 @@ RPCHelpMan getpaymasterclientinfo()
             result.pushKV("minimum_payment_cents", 100);
             result.pushKV("maximum_payment_cents", MAX_DD_OUTPUT_CENTS);
             result.pushKV("maximum_user_total_cents", MAX_DD_OUTPUT_CENTS);
+            result.pushKV("maximum_batch_recipients", MAX_PAYMENT_BATCH_RECIPIENTS);
+            result.pushKV("merchant_voucher_models", strings({"merchant_voucher", "merchant_discount"}));
             result.pushKV("fee_modes", strings({"dgb", "paymaster", "auto"}));
             result.pushKV("funding_models", strings({"user_paid", "sponsored"}));
             result.pushKV("sponsorship_scopes", strings({"public"}));

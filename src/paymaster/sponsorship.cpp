@@ -76,7 +76,8 @@ bool ValidInvoiceURI(const DigiDollarInvoiceURI& invoice, std::string& error)
         return false;
     }
     const bool bound{!invoice.voucher_commitment.IsNull()};
-    if (bound != !invoice.invoice_commitment.IsNull() ||
+    if ((!invoice.batch_commitment.IsNull() && (!invoice.address.empty() || !bound)) ||
+        bound != !invoice.invoice_commitment.IsNull() ||
         (invoice.requires_sponsorship && !bound) ||
         (bound && (invoice.sponsor.IsNull() || !invoice.amount || invoice.amount->value < 100))) {
         error = "PAYMASTER_INVOICE_URI_SPONSOR";
@@ -122,7 +123,9 @@ uint256 GetSponsorshipCapabilityHash(const SponsorshipCapability& capability)
 
 uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher)
 {
-    const auto tag = voucher.version == MerchantVoucher::SPONSORED_BATCH_VERSION
+    const auto tag = voucher.version == MerchantVoucher::CANONICAL_BATCH_VERSION
+        ? "DigiByte Paymaster Canonical Batch Voucher v4"
+        : voucher.version == MerchantVoucher::SPONSORED_BATCH_VERSION
         ? "DigiByte Paymaster Merchant Batch Voucher v3"
         : voucher.version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION
             ? "DigiByte Paymaster Merchant Invoice Voucher v2" : "DigiByte Paymaster Merchant Invoice Voucher v1";
@@ -130,7 +133,9 @@ uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher)
     hasher << voucher.version << static_cast<uint8_t>(voucher.purpose) << voucher.genesis_hash
            << voucher.provider_id << voucher.nonce << voucher.invoice_commitment << voucher.recipient_script
            << voucher.amount << static_cast<uint8_t>(voucher.funding_model) << voucher.maximum_network_fee
-           << voucher.maximum_service_fee << voucher.terms_commitment << voucher.issued_at << voucher.expires_at;
+           << voucher.maximum_service_fee << voucher.terms_commitment;
+    if (voucher.version == MerchantVoucher::CANONICAL_BATCH_VERSION) hasher << voucher.batch_commitment;
+    hasher << voucher.issued_at << voucher.expires_at;
     return hasher.GetSHA256();
 }
 
@@ -156,7 +161,7 @@ uint256 GetMerchantTariffId(const uint256& policy_hash, const uint256& offer_id,
 }
 
 std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
-    std::string_view uri, const InvoiceAddressValidator& valid_address, std::string& error)
+    std::string_view uri, const InvoiceAddressValidator& valid_address, std::string& error, bool allow_batch)
 {
     error = "PAYMASTER_INVOICE_URI_ENCODING";
     if (uri.size() > DigiDollarInvoiceURI::MAX_BYTES || !uri.starts_with(INVOICE_SCHEME) ||
@@ -165,7 +170,7 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
     const auto query_start{uri.find('?')};
     DigiDollarInvoiceURI invoice;
     invoice.address = uri.substr(0, query_start);
-    if (!valid_address || !valid_address(invoice.address)) {
+    if (!(allow_batch && invoice.address.empty()) && (!valid_address || !valid_address(invoice.address))) {
         error = "PAYMASTER_INVOICE_URI_ADDRESS";
         return std::nullopt;
     }
@@ -202,6 +207,8 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
             if (!parse_commitment(invoice.invoice_commitment)) return std::nullopt;
         } else if (*key == "pm-voucher") {
             if (!parse_commitment(invoice.voucher_commitment)) return std::nullopt;
+        } else if (*key == "req-pm-batch" && allow_batch) {
+            if (!parse_commitment(invoice.batch_commitment)) return std::nullopt;
         } else if (*key == "pm-version" || *key == "req-paymaster") {
             if (*value != "1") {
                 error = "PAYMASTER_INVOICE_URI_VERSION";
@@ -215,6 +222,10 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
         if (ampersand == std::string_view::npos) break;
         query.remove_prefix(ampersand + 1);
         if (query.empty()) return std::nullopt;
+    }
+    if (invoice.address.empty() != !invoice.batch_commitment.IsNull()) {
+        error = "PAYMASTER_INVOICE_URI_ADDRESS";
+        return std::nullopt;
     }
     if (seen.contains("pm-version") == invoice.sponsor.IsNull()) {
         error = "PAYMASTER_INVOICE_URI_SPONSOR";
@@ -233,7 +244,7 @@ std::optional<std::string> FormatDigiDollarInvoiceURI(
         error = "PAYMASTER_INVOICE_URI_ENCODING";
         return std::nullopt;
     }
-    if (!valid_address || !valid_address(invoice.address)) {
+    if (invoice.batch_commitment.IsNull() && (!valid_address || !valid_address(invoice.address))) {
         error = "PAYMASTER_INVOICE_URI_ADDRESS";
         return std::nullopt;
     }
@@ -262,6 +273,7 @@ std::optional<std::string> FormatDigiDollarInvoiceURI(
         append("pm-invoice", invoice.invoice_commitment.GetHex());
         append("pm-voucher", invoice.voucher_commitment.GetHex());
     }
+    if (!invoice.batch_commitment.IsNull()) append("req-pm-batch", invoice.batch_commitment.GetHex());
     if (invoice.requires_sponsorship) append("req-paymaster", "1");
     if (uri.size() > DigiDollarInvoiceURI::MAX_BYTES) {
         error = "PAYMASTER_INVOICE_URI_ENCODING";
@@ -276,7 +288,8 @@ bool ValidateMerchantVoucherReference(const MerchantVoucher& voucher, const Digi
     if (!ValidInvoiceURI(invoice, error)) return false;
     if (!invoice.amount || invoice.sponsor != voucher.provider_id || invoice.invoice_commitment.IsNull() ||
         voucher.invoice_commitment != invoice.invoice_commitment || voucher.amount != *invoice.amount ||
-        voucher.recipient_script != recipient_script ||
+        voucher.recipient_script != recipient_script || voucher.batch_commitment != invoice.batch_commitment ||
+        voucher.IsBatch() != !invoice.batch_commitment.IsNull() ||
         GetMerchantVoucherSignatureHash(voucher) != invoice.voucher_commitment ||
         (invoice.requires_sponsorship && voucher.funding_model != FundingModel::SPONSORED)) {
         error = "PAYMASTER_INVOICE_URI_VOUCHER";
@@ -336,8 +349,8 @@ static bool CheckMerchantVoucherTerms(const MerchantVoucher& voucher, const uint
                                   const uint256& batch_commitment,
                                   int64_t now, std::string& error)
 {
-    const bool discounted{voucher.version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION};
-    const bool batch{voucher.version == MerchantVoucher::SPONSORED_BATCH_VERSION};
+    const bool discounted{voucher.IsDiscounted()};
+    const bool batch{voucher.IsBatch()};
     if ((!discounted && !batch && voucher.version != MerchantVoucher::CURRENT_VERSION) ||
         voucher.purpose != MerchantVoucherPurpose::INVOICE ||
         expected_genesis.IsNull() || voucher.genesis_hash != expected_genesis) {
@@ -352,7 +365,8 @@ static bool CheckMerchantVoucherTerms(const MerchantVoucher& voucher, const uint
     std::vector<unsigned char> witness_program;
     const bool matches_recipient = batch
         ? recipient_script.empty() && voucher.recipient_script.empty() &&
-          !batch_commitment.IsNull() && voucher.terms_commitment == batch_commitment
+          !batch_commitment.IsNull() && (voucher.version == MerchantVoucher::CANONICAL_BATCH_VERSION
+              ? voucher.batch_commitment : voucher.terms_commitment) == batch_commitment
         : batch_commitment.IsNull() && voucher.recipient_script == recipient_script &&
           recipient_script.IsWitnessProgram(witness_version, witness_program) &&
           witness_version == 1 && witness_program.size() == 32 && XOnlyPubKey{witness_program}.IsFullyValid();
@@ -365,7 +379,7 @@ static bool CheckMerchantVoucherTerms(const MerchantVoucher& voucher, const uint
     if (funding_model != (discounted ? FundingModel::USER_PAID : FundingModel::SPONSORED) || voucher.funding_model != funding_model ||
         (discounted ? (voucher.terms_commitment.IsNull() || voucher.maximum_service_fee.value <= 0 ||
                        voucher.maximum_service_fee.value > MAX_DD_OUTPUT_CENTS)
-                    : ((!batch && !voucher.terms_commitment.IsNull()) || voucher.maximum_service_fee.value != 0)) ||
+                    : ((voucher.version != MerchantVoucher::SPONSORED_BATCH_VERSION && !voucher.terms_commitment.IsNull()) || voucher.maximum_service_fee.value != 0)) ||
         voucher.maximum_network_fee.value <= 0 || !MoneyRange(voucher.maximum_network_fee.value)) {
         error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
         return false;
@@ -397,7 +411,7 @@ bool ValidateMerchantBatchVoucherTerms(const MerchantVoucher& voucher, const uin
                                        const uint256& batch_commitment, DDCents amount, int64_t now, std::string& error)
 {
     return CheckMerchantVoucherTerms(voucher, expected_genesis, provider_id, invoice_commitment,
-        {}, amount, FundingModel::SPONSORED, batch_commitment, now, error);
+        {}, amount, voucher.funding_model, batch_commitment, now, error);
 }
 
 static bool CheckMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
@@ -440,10 +454,10 @@ bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& 
 bool ValidateMerchantBatchVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
                                   const uint256& expected_genesis, const uint256& invoice_commitment,
                                   const uint256& batch_commitment, DDCents amount,
-                                  DGBSatoshis network_fee, int64_t now, std::string& error)
+                                  DGBSatoshis network_fee, int64_t now, std::string& error, DDCents service_fee)
 {
     return CheckMerchantVoucher(voucher, provider_identity_key, expected_genesis, invoice_commitment,
-        {}, amount, FundingModel::SPONSORED, batch_commitment, network_fee, DDCents{0}, now, error);
+        {}, amount, voucher.funding_model, batch_commitment, network_fee, service_fee, now, error);
 }
 
 bool ValidateRestrictedServiceDescriptor(const RestrictedServiceDescriptor& descriptor,

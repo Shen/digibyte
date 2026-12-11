@@ -441,6 +441,55 @@ BOOST_AUTO_TEST_CASE(binds_public_batch_to_ordered_recipient_outputs)
                       "PAYMASTER_RECIPIENT_COUNT");
 }
 
+BOOST_AUTO_TEST_CASE(canonical_batch_charges_one_exact_fee_after_all_recipients)
+{
+    PaymentIntent intent;
+    intent.version = PaymentIntent::PROVIDER_FIRST_BATCH_VERSION;
+    intent.funding_model = FundingModel::USER_PAID;
+    intent.recipient_amount = DDCents{1500};
+    intent.batch_recipients = {{NewP2TRScript(), DDCents{100}}, {NewP2TRScript(), DDCents{1400}}};
+    CanonicalizePaymentBatch(intent.batch_recipients);
+    intent.user_dd_change_script = NewP2TRScript();
+    std::string error;
+    for (const CAmount fee : {1, 99, 100}) {
+        auto params = ValidParams();
+        params.dd_outputs.clear();
+        for (const auto& recipient : intent.batch_recipients) {
+            params.dd_outputs.push_back({recipient.script_pub_key, recipient.amount.value, DDOutputRole::RECIPIENT});
+        }
+        params.dd_outputs.push_back({intent.user_dd_change_script, 500 - fee, DDOutputRole::USER_CHANGE});
+        PaymasterQuote quote;
+        quote.funding_model = intent.funding_model;
+        quote.service_fee = DDCents{fee};
+        quote.dgb_change_script = params.dgb_outputs.front().scriptPubKey;
+        if (fee < 100) {
+            quote.reserved_carrier.emplace();
+            quote.reserved_carrier->value = DDCents{100};
+            quote.carrier_return_script = NewP2TRScript();
+            params.dd_outputs.push_back({*quote.carrier_return_script, 100 + fee, DDOutputRole::CARRIER_SUCCESSOR});
+        } else {
+            params.inputs.erase(params.inputs.begin() + 1);
+            quote.provider_fee_script = NewP2TRScript();
+            params.dd_outputs.push_back({*quote.provider_fee_script, fee, DDOutputRole::PROVIDER_FEE});
+        }
+        BOOST_CHECK(!BuildUnsignedCollaborativeTransfer(params, Params(), coins, intent.batch_recipients).success);
+        const auto built = BuildUnsignedCollaborativeTransfer(params, Params(), coins, intent.batch_recipients, intent.funding_model);
+        BOOST_REQUIRE_MESSAGE(built.success, built.error);
+        quote.unsigned_transaction = built.tx;
+        BOOST_REQUIRE_MESSAGE(ValidateSponsoredBatchQuoteOutputs(intent, quote, error), error);
+        auto replaced = intent;
+        replaced.batch_recipients[0].amount.value++;
+        replaced.batch_recipients[1].amount.value--;
+        BOOST_CHECK(!ValidateSponsoredBatchQuoteOutputs(replaced, quote, error));
+        auto wrong_fee = quote;
+        wrong_fee.unsigned_transaction.vout[3].scriptPubKey = NewP2TRScript();
+        BOOST_CHECK(!ValidateSponsoredBatchQuoteOutputs(intent, wrong_fee, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_QUOTE_FEE_OUTPUT");
+        std::swap(quote.unsigned_transaction.vout[0], quote.unsigned_transaction.vout[1]);
+        BOOST_CHECK(!ValidateSponsoredBatchQuoteOutputs(intent, quote, error));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(validates_batch_limits_before_using_wallet_inputs)
 {
     std::string error;

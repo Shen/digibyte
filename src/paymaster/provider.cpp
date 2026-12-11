@@ -192,7 +192,8 @@ bool ProviderBudgetReservation::HasValidRecipientBuckets() const
 {
     if (recipient_bucket.IsNull()) return false;
     if (BaseVersion() == CURRENT_VERSION) return additional_recipient_buckets.empty();
-    return BaseVersion() == SPONSORED_BATCH_VERSION && funding_model == FundingModel::SPONSORED &&
+    return ((BaseVersion() == SPONSORED_BATCH_VERSION && funding_model == FundingModel::SPONSORED) ||
+            (BaseVersion() == PAID_BATCH_VERSION && funding_model == FundingModel::USER_PAID)) &&
            additional_recipient_buckets.size() < MAX_PAYMENT_BATCH_RECIPIENTS &&
            ValidRecipientBuckets(additional_recipient_buckets) &&
            std::find(additional_recipient_buckets.begin(), additional_recipient_buckets.end(), recipient_bucket) ==
@@ -750,8 +751,7 @@ static ProviderSafetyStatus EvaluateProviderSafetyForRecipients(const ProviderBu
         status.errors.push_back(validation_error);
         return status;
     }
-    if (now <= 0 || proposed_network_fee.value <= 0 || !ValidRecipientBuckets(recipient_buckets) ||
-        (recipient_buckets.size() > 1 && model != FundingModel::SPONSORED)) {
+    if (now <= 0 || proposed_network_fee.value <= 0 || !ValidRecipientBuckets(recipient_buckets)) {
         status.errors.push_back("PAYMASTER_INVALID_BUDGET_RESERVATION");
         return status;
     }
@@ -1075,7 +1075,8 @@ bool ReserveProviderBudgetForRecipients(ProviderBudgetLedger& ledger,
     reservation.network_fee = network_fee;
     reservation.recipient_bucket = recipient_buckets.front();
     if (recipient_buckets.size() > 1) {
-        reservation.version = ProviderBudgetReservation::SPONSORED_BATCH_VERSION;
+        reservation.version = model == FundingModel::USER_PAID ? ProviderBudgetReservation::PAID_BATCH_VERSION
+                                                              : ProviderBudgetReservation::SPONSORED_BATCH_VERSION;
         reservation.additional_recipient_buckets.assign(std::next(recipient_buckets.begin()), recipient_buckets.end());
     }
     reservation.netgroup_bucket = netgroup_bucket;

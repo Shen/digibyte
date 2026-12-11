@@ -724,6 +724,8 @@ bool ValidateQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
     if (IsMerchantVoucherDirectProtocolVersion(request.version)) {
         const auto& intent{request.intent};
         if (!request.merchant_voucher || request.merchant_voucher->expires_at < intent.expires_at ||
+            request.merchant_voucher->funding_model != intent.funding_model ||
+            (request.merchant_voucher->version == MerchantVoucher::CANONICAL_BATCH_VERSION) != intent.IsCanonicalBatch() ||
             GetMerchantVoucherSignatureHash(*request.merchant_voucher) != intent.sponsorship_authorization_hash) {
             error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
             return false;
@@ -878,13 +880,9 @@ bool ValidateMerchantVoucherAuthorization(const PaymasterQuoteRequest& request,
         return false;
     }
     if (intent.IsSponsoredBatch()) {
-        if (service_fee.value != 0) {
-            error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
-            return false;
-        }
         return ValidateMerchantBatchVoucher(*request.merchant_voucher, provider_identity_key, intent.genesis_hash,
             request.invoice_commitment, GetMerchantBatchCommitment(intent.batch_recipients),
-            intent.recipient_amount, network_fee, now, error);
+            intent.recipient_amount, network_fee, now, error, service_fee);
     }
     return ValidateMerchantVoucher(*request.merchant_voucher, provider_identity_key, intent.genesis_hash,
         request.invoice_commitment, intent.recipient_script, intent.recipient_amount,
@@ -911,7 +909,7 @@ bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
         error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
         return false;
     }
-    if (voucher->version == MerchantVoucher::DISCOUNTED_TARIFF_VERSION
+    if (voucher->IsDiscounted()
             ? quote.fee_rate_bps == 0 || voucher->terms_commitment != GetMerchantTariffId(quote.policy_hash, quote.offer_id, quote.fee_rate_bps)
             : quote.fee_rate_bps != 0) {
         error = "PAYMASTER_MERCHANT_VOUCHER_TARIFF";

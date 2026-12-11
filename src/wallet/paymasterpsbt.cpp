@@ -519,7 +519,8 @@ bool BuildTrustedQuoteTemplate(
     }
 
     auto built = intent.IsSponsoredBatch()
-        ? BuildUnsignedCollaborativeTransfer(params, chain_params, chainman, intent.batch_recipients)
+        ? BuildUnsignedCollaborativeTransfer(params, chain_params, chainman, intent.batch_recipients,
+              intent.IsCanonicalBatch() ? intent.funding_model : FundingModel::SPONSORED)
         : BuildUnsignedCollaborativeTransfer(params, chain_params, chainman);
     if (!built.success) {
         error = built.error;
