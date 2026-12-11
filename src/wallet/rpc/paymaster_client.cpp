@@ -344,6 +344,136 @@ RPCHelpMan listdigidollarsendsessions()
     };
 }
 
+static RPCResult PaymasterReplacementResult()
+{
+    return RPCResult{"For a replacement action", RPCResult::Type::OBJ, "", "Replacement review or execution state", {
+        {RPCResult::Type::STR_HEX, "session_id", "Persistent session id"},
+        {RPCResult::Type::STR_HEX, "commitment", /*optional=*/true, "Exact replacement authority to review"},
+        {RPCResult::Type::STR_HEX, "predecessor_txid", /*optional=*/true, "Transaction the new fee replaces"},
+        {RPCResult::Type::NUM, "previous_network_fee_satoshis", /*optional=*/true, "Previous DGB miner fee"},
+        {RPCResult::Type::NUM, "network_fee_satoshis", /*optional=*/true, "New DGB miner fee"},
+        {RPCResult::Type::NUM, "additional_network_fee_satoshis", /*optional=*/true, "Additional DGB miner fee"},
+        {RPCResult::Type::NUM, "maximum_replacement_fee_satoshis", /*optional=*/true, "Original order's absolute DGB ceiling"},
+        {RPCResult::Type::NUM, "approved_network_fee_satoshis", /*optional=*/true, "Previously approved DGB miner fee"},
+        {RPCResult::Type::NUM_TIME, "expires_at", /*optional=*/true, "Deadline for new signatures"},
+        {RPCResult::Type::STR_HEX, "approval", /*optional=*/true, "Private approval from the client"},
+        {RPCResult::Type::STR_HEX, "provider_response", /*optional=*/true, "Private response carrying the provider witnesses"},
+        {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Durably finalized replacement transaction"},
+        {RPCResult::Type::BOOL, "already_confirmed", /*optional=*/true, "Exact replacement already in the active chain"},
+        {RPCResult::Type::BOOL, "relay_submitted", /*optional=*/true, "Replacement submitted to local relay"},
+    }};
+}
+
+static UniValue ResolvePaymasterFeeReplacement(CWallet& wallet, const UniValue& lookup,
+    std::string_view action, const UniValue& options)
+{
+    if (Params().GetChainType() != ChainType::REGTEST) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_NOT_ACTIVE");
+    }
+    const auto require_options = [&](std::initializer_list<std::string_view> names) {
+        if (options.size() != names.size()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid options for Paymaster fee replacement action");
+        }
+        for (const auto name : names) {
+            if (options.find_value(name).isNull()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Missing Paymaster replacement option %s", name));
+            }
+        }
+    };
+    const auto encode = [](const auto& artifact) {
+        CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+        stream << artifact;
+        return HexStr(MakeUCharSpan(stream));
+    };
+    const auto decode = [&](std::string_view key, auto& artifact) {
+        const auto& hex = options.find_value(key).get_str();
+        if (hex.size() > 2 * MAX_DIRECT_MESSAGE_BYTES || !IsHex(hex)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_ARTIFACT_ENCODING");
+        }
+        const auto bytes = ParseHex(hex);
+        try {
+            SpanReader stream{::PROTOCOL_VERSION, bytes};
+            stream >> artifact;
+            if (stream.empty() && encode(artifact) == HexStr(bytes)) return;
+        } catch (const std::ios_base::failure&) {
+        }
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_ARTIFACT_ENCODING");
+    };
+
+    const int64_t now = GetTime();
+    PaymasterStore store{wallet};
+    PaymentSession session;
+    if (!FindSession(lookup, store, session)) throw JSONRPCError(RPC_WALLET_ERROR, "PAYMASTER_SESSION_NOT_FOUND");
+    const auto& session_id = session.session_id;
+    UniValue result{UniValue::VOBJ};
+    std::string error;
+    if (action == "status") {
+        require_options({});
+        ClientFeeReplacementReview review;
+        if (!store.GetClientFeeReplacementReview(session_id, now, review, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
+        result.pushKV("session_id", session_id.GetHex());
+        result.pushKV("predecessor_txid", review.predecessor_txid.GetHex());
+        result.pushKV("previous_network_fee_satoshis", review.predecessor_fee.value);
+        result.pushKV("maximum_replacement_fee_satoshis", review.maximum_fee.value);
+        if (review.approved_fee) result.pushKV("approved_network_fee_satoshis", review.approved_fee->value);
+        if (review.ready_to_publish) result.pushKV("txid", review.ready_to_publish->GetHex());
+    } else if (action == "preview" || action == "approve") {
+        const bool approving = action == "approve";
+        if (approving) require_options({"replacement_network_fee_satoshis", "replacement_commitment"});
+        else require_options({"replacement_network_fee_satoshis"});
+        const DGBSatoshis fee{options.find_value("replacement_network_fee_satoshis").getInt<int64_t>()};
+        const uint256 commitment = approving ? ParseHashO(options, "replacement_commitment") : uint256{};
+        if (fee.value <= 0 || !MoneyRange(fee.value) || (approving && commitment.IsNull())) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_FEE_OR_COMMITMENT_INVALID");
+        }
+        PaymasterFeeReplacementApproval approval;
+        if (!store.PrepareClientFeeReplacement(session_id, fee, commitment, now, approval, error)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, error);
+        }
+        result.pushKV("session_id", session_id.GetHex());
+        result.pushKV("commitment", approval.replacement_commitment.GetHex());
+        result.pushKV("predecessor_txid", approval.terms.predecessor_txid.GetHex());
+        result.pushKV("previous_network_fee_satoshis", approval.terms.predecessor_fee.value);
+        result.pushKV("network_fee_satoshis", approval.terms.network_fee.value);
+        result.pushKV("additional_network_fee_satoshis", approval.terms.network_fee.value - approval.terms.predecessor_fee.value);
+        result.pushKV("maximum_replacement_fee_satoshis", approval.terms.maximum_network_fee.value);
+        result.pushKV("expires_at", approval.expires_at);
+        if (approving) result.pushKV("approval", encode(approval));
+    } else if (action == "provider_sign") {
+        require_options({"replacement_approval"});
+        PaymasterFeeReplacementApproval approval;
+        decode("replacement_approval", approval);
+        if (approval.session_id != session_id) throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_APPROVAL_BINDING");
+        PaymasterFeeReplacementResponse response;
+        if (!store.SignProviderFeeReplacement(approval, now, response, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
+        result.pushKV("session_id", approval.session_id.GetHex());
+        result.pushKV("provider_response", encode(response));
+    } else if (action == "finalize") {
+        require_options({"replacement_provider_response"});
+        PaymasterFeeReplacementResponse response;
+        decode("replacement_provider_response", response);
+        uint256 txid;
+        if (!store.FinalizeClientFeeReplacement(session_id, response, now, txid, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
+        result.pushKV("session_id", session_id.GetHex());
+        result.pushKV("txid", txid.GetHex());
+    } else if (action == "publish") {
+        require_options({"replacement_txid"});
+        const uint256 txid = ParseHashO(options, "replacement_txid");
+        bool already_confirmed{false};
+        bool relay_submitted{false};
+        if (!store.PublishClientFeeReplacement(session_id, txid, now, already_confirmed, relay_submitted, error)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, error);
+        }
+        result.pushKV("session_id", session_id.GetHex());
+        result.pushKV("txid", txid.GetHex());
+        result.pushKV("already_confirmed", already_confirmed);
+        result.pushKV("relay_submitted", relay_submitted);
+    } else {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown Paymaster fee replacement action");
+    }
+    return result;
+}
+
 RPCHelpMan resolvepaymastersession()
 {
     // RPCResult cannot express nullable fields. Use the existing per-field
@@ -361,15 +491,18 @@ RPCHelpMan resolvepaymastersession()
         "fallback is allowed only before a user PSBT exists. abandon_unsigned "
         "atomically releases a session when Core proves that no payment signature could have left the wallet. "
         "publish signs and durably commits the exact provider-first payment before local broadcast. "
-        "cancel_to_self durably creates or resumes one exact same-input recovery transaction.\n" +
+        "cancel_to_self durably creates or resumes one exact same-input recovery transaction.\n"
+        "Regtest fee replacement uses replacement_status, replacement_preview, replacement_approve, replacement_provider_sign, "
+        "replacement_finalize and replacement_publish. Pass the approval and reply privately between wallets. "
+        "The original recipients, DD amounts, service fee and voucher remain bound.\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
             {"lookup", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Exactly one persistent session identifier", {
                                                                                                                  {"request_id", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Canonical lowercase UUID"},
                                                                                                                  {"session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Persistent session identifier"},
                                                                                                              }},
-            {"action", RPCArg::Type::STR, RPCArg::Optional::NO, "refresh, retry_same, fallback, abandon_unsigned, publish, or cancel_to_self; mutations must be present in the current Core-derived allowed_actions"},
-            {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Exact recovery selection and authorization", {
+            {"action", RPCArg::Type::STR, RPCArg::Optional::NO, "Inspect, retry, recover, publish, or perform a Regtest replacement action"},
+            {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Exact recovery, replacement or publication authorization", {
                                                                                                                         {"attempt_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Existing original attempt identifier"},
                                                                                                                         {"recovery_provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact distinct recovery provider"},
                                                                                                                         {"recovery_offer_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact USER_PAID recovery offer"},
@@ -378,9 +511,14 @@ RPCHelpMan resolvepaymastersession()
                                                                                                                         {"retry_transport", RPCArg::Type::BOOL, RPCArg::Default{false}, "Explicitly retry failed recovery transport without renewing financial authority"},
                                                                                                                         {"recovery_authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact commitment required before signing user inputs"},
                                                                                                                         {"authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact provider-first payment commitment required for publish"},
+                                                                                                                        {"replacement_network_fee_satoshis", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Exact proposed DGB miner fee"},
+                                                                                                                        {"replacement_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact replacement commitment shown by preview"},
+                                                                                                                        {"replacement_approval", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Private client approval for the provider wallet"},
+                                                                                                                        {"replacement_provider_response", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Private witness response for the customer wallet"},
+                                                                                                                        {"replacement_txid", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact durable replacement transaction to publish"},
                                                                                                                     }},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "Authoritative local recovery state", {
+        {RPCResult{"For a session or recovery action", RPCResult::Type::OBJ, "", "Authoritative local recovery state", {
                                                                                       {RPCResult::Type::STR, "action", "Performed local action"},
                                                                                       PaymasterClientSessionResult("session", /*include_observed_at=*/false, {}),
                                                                                        {RPCResult::Type::OBJ, "attempt", /*optional=*/false, "Selected persistent attempt, or null when none exists", {
@@ -416,13 +554,19 @@ RPCHelpMan resolvepaymastersession()
                                                                                       {RPCResult::Type::BOOL, "route_available", /*optional=*/true, "Whether the persisted provider route is available"},
                                                                                        {RPCResult::Type::STR, "result_status", /*optional=*/false, "Latest signed provider result, or null when none exists", {}, /*skip_type_check=*/true},
                                                                                        {RPCResult::Type::NUM, "result_sequence", /*optional=*/false, "Latest monotonic result sequence, or null when none exists", {}, /*skip_type_check=*/true},
-                                                                                  }},
+                                                                                  }}, PaymasterReplacementResult()},
         RPCExamples{HelpExampleCli("resolvepaymastersession", "'{\"request_id\":\"550e8400-e29b-41d4-a716-446655440000\"}' retry_same")},
         PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
             WalletContext& context = EnsureWalletContext(request.context);
             std::shared_ptr<CWallet> wallet = GetWalletForJSONRPCRequest(request);
             if (!wallet) return UniValue::VNULL;
             const std::string action = request.params[1].get_str();
+            constexpr std::string_view replacement_prefix{"replacement_"};
+            if (action.starts_with(replacement_prefix)) {
+                return ResolvePaymasterFeeReplacement(*wallet, request.params[0].get_obj(),
+                    std::string_view{action}.substr(replacement_prefix.size()),
+                    request.params[2].isNull() ? UniValue{UniValue::VOBJ} : request.params[2].get_obj());
+            }
             if (action != "refresh" && action != "retry_same" && action != "fallback" &&
                 action != "abandon_unsigned" && action != "publish" && action != "cancel_to_self") {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,

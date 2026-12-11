@@ -117,7 +117,28 @@ On Regtest, a provider-first `requestpaymasterquote` can set
 and an upper limit on the provider's future DGB miner fee. The original
 payment still uses the quoted `network_fee_satoshis`. The wallet includes the
 signed cap in `resume_order` and requires a fresh order for a different cap.
-The wallet workflow for requesting and publishing a new fee variant is pending.
+
+Use the same session lookup with `resolvepaymastersession` for every
+replacement step. The predecessor must be in the local mempool for both
+wallets when they sign.
+
+| Action | Wallet | Required options |
+| --- | --- | --- |
+| `replacement_status` | Client | None. Read the current fee, ceiling and any saved approval or replacement ready to publish. |
+| `replacement_preview` | Client | `replacement_network_fee_satoshis`. Review the additional DGB fee and exact commitment. |
+| `replacement_approve` | Client | The same fee and `replacement_commitment` from preview. The wallet checkpoints the approval. |
+| `replacement_provider_sign` | Provider | `replacement_approval` from the client. The wallet reserves the highest live fee and checkpoints its witnesses. |
+| `replacement_finalize` | Client | `replacement_provider_response` from the provider. The wallet checkpoints the complete replacement. |
+| `replacement_publish` | Client | `replacement_txid` returned by finalize. Reuse this exact transaction ID after a relay failure. |
+
+Send the approval and reply over a private channel. All variants keep the
+same recipient outputs, DD service fee and original voucher. The current
+observed transaction ID and miner fee follow the variant in the pool or the
+active chain. A new approval is separate from resuming the original
+transaction or recovering funds to the client's wallet.
+In Qt, open the saved payment and select **Increase miner fee** under the
+session actions. The provider can sign the private approval using the RPC
+above.
 
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the

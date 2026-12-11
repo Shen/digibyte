@@ -503,6 +503,14 @@ void PaymasterFinanceTransactionEnd(const WalletBatch* owner, bool committed)
         };
         if (change.previous) {
             state->events_by_time.erase(EventPosition(*change.previous));
+            if (change.previous->transaction_id != change.current.transaction_id) {
+                const auto old_transaction = state->events_by_transaction.find(change.previous->transaction_id);
+                if (old_transaction == state->events_by_transaction.end() || old_transaction->second.erase(id) != 1) {
+                    state->initialized = false;
+                    break;
+                }
+                if (old_transaction->second.empty()) state->events_by_transaction.erase(old_transaction);
+            }
             if (!contribute(*change.previous, -1)) { state->initialized = false; break; }
         }
         const auto& event = change.current;

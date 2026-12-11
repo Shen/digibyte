@@ -78,6 +78,22 @@ wallet regressions passed again. This verifies the storage transition and
 ordinary replay. The live Paymaster reorg scenario remains part of the
 end-to-end gate.
 
+The Regtest replacement workflow passed
+`wallet_paymaster_failover.py --descriptors --merchant-batch
+--estimate-network-fee --fee-replacement` with a rebuilt Windows daemon.
+Two privately authorized fee increases propagated using default opt-in RBF.
+Client finalization left the preceding transaction in the pool until explicit
+publication. The last replacement confirmed with both exact DD outputs and
+one miner-fee event. A longer fork confirmed the original and the provider
+kept one event at the original fee. The test exposed a stale transaction
+entry in the warm finance cache. The fix and the warm-cache regression
+passed both the native finance test and the live scenario.
+
+Qt's client action matrix passed all 19 checks, including the independent
+miner-fee action on a Core-authorized session. The live exchange used RPC.
+The current interface passes the approval and reply over an operator-chosen
+private channel.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

@@ -1837,9 +1837,16 @@ bool paymaster_store::internal::CheckFeeReplacementRelay(CTxMemPool& pool, const
 {
     LOCK(pool.cs);
     const auto predecessor = pool.GetIter(terms.predecessor_txid);
-    if (!predecessor || (*predecessor)->GetFee() != terms.predecessor_fee.value ||
-        IsRBFOptIn((*predecessor)->GetTx(), pool) != RBFTransactionState::REPLACEABLE_BIP125) {
+    if (!predecessor) {
         error = "PAYMASTER_REPLACEMENT_PREDECESSOR_NOT_IN_MEMPOOL";
+        return false;
+    }
+    if ((*predecessor)->GetFee() != terms.predecessor_fee.value) {
+        error = "PAYMASTER_REPLACEMENT_PREDECESSOR_FEE";
+        return false;
+    }
+    if (IsRBFOptIn((*predecessor)->GetTx(), pool) != RBFTransactionState::REPLACEABLE_BIP125) {
+        error = "PAYMASTER_REPLACEMENT_PREDECESSOR_RBF";
         return false;
     }
     CMutableTransaction signed_shape{*trusted.psbt.tx};

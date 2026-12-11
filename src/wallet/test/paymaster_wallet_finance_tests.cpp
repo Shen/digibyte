@@ -581,6 +581,7 @@ BOOST_FIXTURE_TEST_SUITE(paymaster_wallet_finance_tests, FinanceTestingSetup)
 
 BOOST_AUTO_TEST_CASE(confirmed_fee_replacement_moves_one_finance_event_and_its_transaction_index)
 {
+    Drain();
     LOCK(provider->cs_wallet);
     auto original = Event(1);
     original.state = ProviderFinanceEventState::CONFIRMED;
@@ -629,6 +630,9 @@ BOOST_AUTO_TEST_CASE(confirmed_fee_replacement_moves_one_finance_event_and_its_t
     BOOST_REQUIRE_MESSAGE(batch.ReplacePaymasterFinanceTransfer(Metadata(), replacement, reconfirmed, error), error);
     BOOST_REQUIRE(batch.TxnCommit());
     assert_booking(reconfirmed, replacement.transaction_id);
+    provider->NotifyTransactionChanged(replacement.transaction_id, CT_UPDATED);
+    BOOST_REQUIRE_MESSAGE(ReconcileProviderFinanceReport(*provider, false, error), error);
+    BOOST_CHECK_EQUAL(Metadata().event_count, 1U);
 }
 
 BOOST_FIXTURE_TEST_CASE(transfer_finance_authenticates_expired_and_conflicted_history, RegtestFinanceTestingSetup)

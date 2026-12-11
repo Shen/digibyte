@@ -151,6 +151,14 @@ struct PaymasterSessionObservation {
 
 enum class ClientAuthorizationState { NONE, ACCEPTED_UNSIGNED, CLOSED_UNSIGNED, SIGNED, FINAL };
 
+struct ClientFeeReplacementReview {
+    uint256 predecessor_txid;
+    DigiDollar::Paymaster::DGBSatoshis predecessor_fee;
+    DigiDollar::Paymaster::DGBSatoshis maximum_fee;
+    std::optional<DigiDollar::Paymaster::DGBSatoshis> approved_fee;
+    std::optional<uint256> ready_to_publish;
+};
+
 class PaymasterStore
 {
 public:
@@ -501,6 +509,8 @@ public:
     bool SignProviderFeeReplacement(const DigiDollar::Paymaster::PaymasterFeeReplacementApproval& approval,
                                     int64_t now, DigiDollar::Paymaster::PaymasterFeeReplacementResponse& durable_response,
                                     std::string& error);
+    bool GetClientFeeReplacementReview(const uint256& session_id, int64_t now,
+        ClientFeeReplacementReview& review, std::string& error) const;
 
     /** Prepare exact terms first. Ownership proofs require explicit approval
      * of the returned commitment and are retained before being exposed. */
@@ -510,6 +520,9 @@ public:
     bool FinalizeClientFeeReplacement(const uint256& session_id,
         const DigiDollar::Paymaster::PaymasterFeeReplacementResponse& response, int64_t now,
         uint256& txid, std::string& error);
+    /** Publish only the latest exact, already checkpointed replacement. */
+    bool PublishClientFeeReplacement(const uint256& session_id, const uint256& txid, int64_t now,
+        bool& already_confirmed, bool& relay_submitted, std::string& error);
 
     /** Atomically close a provider-side quote and release only its bound pool
      * and budget after proving no provider payment signature exists. Received

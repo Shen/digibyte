@@ -60,6 +60,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--merchant-batch", action="store_true")
         parser.add_argument("--estimate-network-fee", action="store_true")
         parser.add_argument("--replaceable", action="store_true")
+        parser.add_argument("--fee-replacement", action="store_true")
         parser.add_argument("--lose-provider-response", action="store_true")
 
     def skip_test_if_missing_module(self):
@@ -623,7 +624,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             "selected_inputs": [{"txid": entry["txid"], "vout": entry["vout"]}
                                 for entry in client.listdigidollarunspent()],
         }
-        if self.options.replaceable:
+        replaceable = self.options.replaceable or self.options.fee_replacement
+        if replaceable:
             options["maximum_replacement_fee_satoshis"] = 20_000_000
         if self.options.merchant_batch:
             self.wait_until(lambda: provider_id in {entry["provider_id"] for entry in client_node.listpaymasters()})
@@ -652,7 +654,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_raises_rpc_error(-8, "PAYMASTER_BATCH_OPTIONS", client.requestpaymasterquote,
                                 provider_id, dict(options, amount_cents=501))
         invalid_mode = dict(options, fee_mode="auto")
-        if self.options.replaceable:
+        if replaceable:
             assert_raises_rpc_error(-8, "PAYMASTER_REPLACEMENT_FEE_LIMIT", client.requestpaymasterquote,
                                     provider_id, invalid_mode)
             invalid_mode.pop("maximum_replacement_fee_satoshis")
@@ -672,8 +674,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(terms["service_fee_cents"], 0)
         assert_equal(terms["user_total_cents"], 501)
         decoded_tx = client_node.decodepsbt(terms["psbt"])["tx"]
-        assert_equal(decoded_tx["vin"][0]["sequence"], 0xfffffffd if self.options.replaceable else 0xffffffff)
-        if self.options.replaceable:
+        assert_equal(decoded_tx["vin"][0]["sequence"], 0xfffffffd if replaceable else 0xffffffff)
+        if replaceable:
             assert_equal(terms["resume_order"]["maximum_replacement_fee_satoshis"], options["maximum_replacement_fee_satoshis"])
             assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", client.requestpaymasterquote,
                                     provider_id, dict(options, maximum_replacement_fee_satoshis=19_999_999))
@@ -744,8 +746,9 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             return False
 
         self.wait_until(have_provider_signature)
-        provider_node.setnetworkactive(False)
-        self.wait_until(lambda: not provider_node.getpeerinfo())
+        if not self.options.fee_replacement:
+            provider_node.setnetworkactive(False)
+            self.wait_until(lambda: not provider_node.getpeerinfo())
         lookup = {"session_id": terms["session_id"]}
         published = client.resolvepaymastersession(lookup, "publish",
             {"authorization_commitment": terms["authorization_commitment"]})
@@ -756,6 +759,24 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         if self.options.estimate_network_fee:
             signed_vsize = client_node.getmempoolentry(published["txid"])["vsize"]
             assert miner_fee >= signed_vsize * 40_000
+        if self.options.fee_replacement:
+            original_txid = published["txid"]
+            original_fee = miner_fee
+            self.sync_mempools()
+            observer.setnetworkactive(False)
+            self.wait_until(lambda: not observer.getpeerinfo())
+            self.reconnect_block_relay(1, 3)
+            original_branch = self.generatetoaddress(observer, 1, first_wallet.getnewaddress(), sync_fun=self.no_op)[0]
+            assert original_txid in observer.getblock(original_branch)["tx"]
+            active = [provider_node, standby_node, client_node]
+            predecessor = original_txid
+            for increment in (50_000, 100_000):
+                miner_fee = original_fee + increment
+                predecessor = self.publish_batch_fee_replacement(provider, client, lookup, predecessor, miner_fee)
+                self.sync_mempools(active)
+                for node in active:
+                    assert_equal(node.getrawmempool(), [predecessor])
+            published["txid"] = predecessor
         confirmation_block = self.generatetoaddress(client_node, 1, first_wallet.getnewaddress(), sync_fun=self.no_op)[0]
         self.sync_blocks(active)
         self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
@@ -771,6 +792,18 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(second_wallet.getdigidollarbalance()["total"], second_balance + 401)
         assert_equal(client.getdigidollarbalance()["total"], 999)
         assert_equal(client.getbalance(), 0)
+        if self.options.fee_replacement:
+            self.assert_batch_transfer_finance(provider, published["txid"], miner_fee)
+            self.generatetoaddress(observer, 1, first_wallet.getnewaddress(), sync_fun=self.no_op)
+            observer.setnetworkactive(True)
+            self.reconnect_block_relay(2, 1)
+            self.sync_blocks()
+            self.wait_until(lambda: client.getdigidollarsendsession(lookup).get("txid") == original_txid)
+            assert_equal(client.getdigidollarsendsession(lookup)["payment_confirmed"], True)
+            assert_equal(first_wallet.getdigidollarbalance()["total"], 100)
+            assert_equal(second_wallet.getdigidollarbalance()["total"], second_balance + 401)
+            self.assert_batch_transfer_finance(provider, original_txid, original_fee)
+            return
         for node in active:
             node.invalidateblock(confirmation_block)
         self.wait_until(lambda: not client.getdigidollarsendsession(lookup)["payment_confirmed"])
@@ -782,13 +815,44 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         provider_node.setnetworkactive(True)
         self.reconnect_block_relay(0, 1)
         self.sync_blocks()
+        self.assert_batch_transfer_finance(provider, published["txid"], miner_fee)
+
+    def publish_batch_fee_replacement(self, provider, client, lookup, predecessor, fee):
+        assert_equal(client.getmempoolentry(predecessor)["bip125-replaceable"], True)
+        assert_equal(provider.getmempoolentry(predecessor)["bip125-replaceable"], True)
+        options = {"replacement_network_fee_satoshis": fee}
+        preview = client.resolvepaymastersession(lookup, "replacement_preview", options)
+        assert_equal(preview["predecessor_txid"], predecessor)
+        assert_equal(preview["network_fee_satoshis"], fee)
+        assert_equal(preview["additional_network_fee_satoshis"], 50_000)
+        assert "approval" not in preview
+        approved = client.resolvepaymastersession(lookup, "replacement_approve",
+                                                  dict(options, replacement_commitment=preview["commitment"]))
+        signature_options = {"replacement_approval": approved["approval"]}
+        signed = provider.resolvepaymastersession(lookup, "replacement_provider_sign", signature_options)
+        assert_equal(provider.resolvepaymastersession(lookup, "replacement_provider_sign", signature_options), signed)
+        ready = client.resolvepaymastersession(lookup, "replacement_finalize",
+                                               {"replacement_provider_response": signed["provider_response"]})
+        assert_equal(client.getrawmempool(), [predecessor])
+        published = client.resolvepaymastersession(lookup, "replacement_publish", {"replacement_txid": ready["txid"]})
+        assert_equal(published["txid"], ready["txid"])
+        assert_equal(published["relay_submitted"], True)
+        return ready["txid"]
+
+    def assert_batch_transfer_finance(self, provider, txid, miner_fee):
         classification = "restricted_sponsored_transfers" if self.options.merchant_batch else "public_sponsored_transfers"
-        self.wait_until(lambda: provider.getpaymasterfinancestatus({"period": "all"})[classification] == 1)
-        finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
-        events = [entry for entry in finance["events"] if entry["transaction_id"] == published["txid"]]
-        assert_equal(len(events), 1)
-        assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
-        assert_equal(events[0]["dd_income_cents"], 0)
+
+        def exact_finance():
+            finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
+            events = [entry for entry in finance["events"] if entry["transaction_id"] == txid]
+            if finance[classification] != 1 or not events:
+                return False
+            assert_equal(len(events), 1)
+            assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
+            assert_equal(events[0]["dd_income_cents"], 0)
+            return True
+
+        self.wait_until(exact_finance)
 
     def estimated_single_quote(self, provider, client, provider_id, address, batch_options):
         single = {
