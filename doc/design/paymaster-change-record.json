@@ -2,6 +2,12 @@
   "task_baseline": "33c680cba1",
   "official_baseline": "d7265fb05e26e1e799876bcd526225e4826c3ba8",
   "shared_changes": {
+    "src/qt/rpcconsole.cpp": {
+      "purpose": "Protect batch payment arguments and merchant voucher issuance results in the Qt RPC console. The operator approved this shared filter for the sendmanydigidollar integration.",
+      "reused_api": "The existing historyFilter controls command history, nested input redaction and reply suppression.",
+      "ordinary_callers": "Ordinary sendmanydigidollar calls in the Qt console also have their transcript hidden. Authenticated wallet RPC clients still receive the result.",
+      "regressions": "Check nested batch and issuance commands using synthetic voucher data and an ordinary non-sensitive command."
+    },
     "src/qt/qrimagewidget.cpp": {
       "purpose": "Support the bounded DigiDollar invoice size in the approved receive QR flow. The commitment fields alone exceed the ordinary 255-character URI limit.",
       "reused_api": "QRImageWidget::setQR and the existing libqrencode image and export paths.",

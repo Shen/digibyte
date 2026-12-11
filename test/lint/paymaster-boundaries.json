@@ -55,6 +55,7 @@
     "src/qt/qrimagewidget.cpp",
     "src/qt/qrimagewidget.h",
     "src/qt/paymentserver.cpp",
+    "src/qt/rpcconsole.cpp",
     "src/qt/paymentserver.h",
     "src/qt/digibytegui.cpp",
     "src/qt/digibytegui.h",
