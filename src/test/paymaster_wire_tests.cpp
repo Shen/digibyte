@@ -1416,6 +1416,56 @@ BOOST_AUTO_TEST_CASE(digidollar_invoice_uri_preserves_exact_amount_and_requires_
     BOOST_CHECK_EQUAL(error, "PAYMASTER_INVOICE_URI_ADDRESS");
 }
 
+BOOST_AUTO_TEST_CASE(sponsored_batch_intent_binds_every_recipient_to_the_input_proof)
+{
+    const uint256 genesis = Params().GenesisBlock().GetHash();
+    const int64_t now{1234567890};
+    const auto order{CollaborativeSigningOrder::PROVIDER_FIRST};
+    PaymasterQuoteRequest request;
+    request.version = SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
+    request.intent = Intent(genesis, now, SponsorshipScope::PUBLIC);
+    auto& intent = request.intent;
+    intent.version = PaymentIntent::SPONSORED_BATCH_VERSION;
+    intent.funding_model = FundingModel::SPONSORED;
+    intent.recipient_script.clear();
+    intent.recipient_amount = DDCents{650};
+    intent.batch_recipients = {{P2TRScript(), DDCents{150}}, {P2TRScript(), DDCents{500}}};
+    CKey client_key;
+    client_key.MakeNewKey(true);
+    const std::vector<XOnlyPubKey> keys{BIP86OutputKey(client_key)};
+    SignBIP86ControlProof(client_key, GetUserInputControlHash(intent, intent.user_dd_inputs.front()),
+                          intent.user_input_proofs.front().signature);
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ValidateQuoteRequestEnvelope(request, genesis, now, order, error), error);
+    BOOST_REQUIRE_MESSAGE(ValidatePaymentIntent(intent, genesis, now, keys, order, error), error);
+
+    CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+    stream << request;
+    PaymasterQuoteRequest decoded;
+    stream >> decoded;
+    BOOST_CHECK(stream.empty());
+    BOOST_CHECK(decoded.intent.batch_recipients == intent.batch_recipients);
+    BOOST_CHECK(GetPaymentIntentHash(decoded.intent) == GetPaymentIntentHash(intent));
+    decoded.version = PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
+    BOOST_CHECK(!ValidateQuoteRequestEnvelope(decoded, genesis, now, order, error));
+
+    auto changed = intent;
+    std::swap(changed.batch_recipients[0], changed.batch_recipients[1]);
+    BOOST_CHECK_NE(GetPaymentIntentHash(changed), GetPaymentIntentHash(intent));
+    BOOST_CHECK(!ValidatePaymentIntent(changed, genesis, now, keys, order, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_USER_INPUT_SIGNATURE");
+    changed = intent;
+    changed.batch_recipients[0].amount = DDCents{151};
+    BOOST_CHECK(!ValidatePaymentIntent(changed, genesis, now, keys, order, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_INTENT_PAYMENT");
+    changed = intent;
+    changed.recipient_script = changed.batch_recipients.front().script_pub_key;
+    BOOST_CHECK(!ValidatePaymentIntent(changed, genesis, now, keys, order, error));
+    changed = intent;
+    changed.funding_model = FundingModel::USER_PAID;
+    BOOST_CHECK(!ValidatePaymentIntent(changed, genesis, now, keys, order, error));
+}
+
 BOOST_AUTO_TEST_CASE(merchant_voucher_quote_binds_invoice_terms_and_direct_version)
 {
     UniValue fixture;

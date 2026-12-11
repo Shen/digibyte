@@ -72,6 +72,7 @@ static constexpr uint16_t LEGACY_DIRECT_PROTOCOL_VERSION{5};
  * Direct handlers must never accept this version for financial messages. */
 static constexpr uint16_t PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION{7};
 static constexpr uint16_t MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION{8};
+static constexpr uint16_t SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION{9};
 
 enum class CollaborativeSigningOrder : uint8_t {
     USER_FIRST,

@@ -57,15 +57,13 @@ bool ValidIntentShape(const PaymentIntent& intent, const uint256& expected_genes
          intent.privacy_profile != PrivacyProfile::HIGH) ||
         (intent.selection_mode != SelectionMode::LOWEST_TOTAL_COST &&
          intent.selection_mode != SelectionMode::PRIVACY_WEIGHTED) ||
-        !IsP2TR(intent.recipient_script) ||
         (!intent.user_dd_change_script.empty() && !IsP2TR(intent.user_dd_change_script)) ||
-        intent.recipient_amount.value < 100 ||
-        intent.recipient_amount.value > MAX_DD_OUTPUT_CENTS ||
         intent.expires_at <= now ||
         TimeDeltaExceeds(intent.expires_at, now, MAX_DIRECT_MESSAGE_TTL_SECONDS)) {
         return false;
     }
     std::string binding_error;
+    if (!ValidateIntentRecipients(intent, binding_error)) return false;
     if (!ValidateSponsorshipBinding(intent.funding_model, intent.sponsorship_scope,
                                     0, DDCents{0}, intent.sponsorship_authorization_hash,
                                     binding_error, intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) return false;

@@ -66,6 +66,7 @@ struct PaymentIntent {
     static constexpr uint16_t CURRENT_VERSION{2};
     static constexpr uint16_t PROVIDER_FIRST_VERSION{3};
     static constexpr uint16_t MERCHANT_VOUCHER_VERSION{4};
+    static constexpr uint16_t SPONSORED_BATCH_VERSION{5};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -91,6 +92,9 @@ struct PaymentIntent {
     FeeMode requested_fee_mode{FeeMode::PAYMASTER};
     PrivacyProfile privacy_profile{PrivacyProfile::STANDARD};
     SelectionMode selection_mode{SelectionMode::LOWEST_TOTAL_COST};
+    std::vector<PaymentBatchRecipient> batch_recipients;
+
+    bool IsSponsoredBatch() const { return version == SPONSORED_BATCH_VERSION; }
 
     SERIALIZE_METHODS(PaymentIntent, obj)
     {
@@ -106,6 +110,11 @@ struct PaymentIntent {
                   Using<EnumByteFormatter<static_cast<uint8_t>(FeeMode::AUTO)>>(obj.requested_fee_mode),
                   Using<EnumByteFormatter<static_cast<uint8_t>(PrivacyProfile::HIGH)>>(obj.privacy_profile),
                   Using<EnumByteFormatter<static_cast<uint8_t>(SelectionMode::PRIVACY_WEIGHTED)>>(obj.selection_mode));
+        if (obj.IsSponsoredBatch()) {
+            READWRITE(Using<BoundedVectorFormatter<MAX_PAYMENT_BATCH_RECIPIENTS>>(obj.batch_recipients));
+        } else {
+            SER_READ(obj, obj.batch_recipients.clear());
+        }
     }
 };
 
@@ -116,12 +125,16 @@ constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, Col
     case CollaborativeSigningOrder::PROVIDER_FIRST:
         return (intent.version == PaymentIntent::PROVIDER_FIRST_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
+               (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION &&
+                intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::SPONSORED) ||
                (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
                 ((intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
                  (intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::USER_PAID)));
     }
     return false;
 }
+
+bool ValidateIntentRecipients(const PaymentIntent& intent, std::string& error);
 
 struct VerifiedDGBInput {
     COutPoint outpoint;

@@ -74,6 +74,8 @@ struct PaymentBatchRecipient {
  */
 std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
                                          const CChainParams& chain_params, std::string& error);
+std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
+                                         CAmount minimum_dd, std::string& error);
 
 struct CollaborativeTransferParams {
     std::vector<CollaborativeInput> inputs;

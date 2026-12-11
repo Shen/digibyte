@@ -40,12 +40,14 @@ constexpr bool DirectVersionMatchesSigningOrder(uint16_t version, CollaborativeS
  * signed response against this mode before they reuse that request. */
 constexpr CollaborativeSigningOrder SigningOrderForDirectVersion(uint16_t version)
 {
-    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION || version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION
+    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION || version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION ||
+        version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION
         ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
 }
 
 constexpr uint16_t ProviderFirstQuoteVersion(const PaymentIntent& intent)
 {
+    if (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION) return SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
     return intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION
         ? MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION : PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
 }

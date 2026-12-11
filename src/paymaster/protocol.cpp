@@ -153,6 +153,7 @@ uint256 GetPaymentIntentCoreHash(const PaymentIntent& intent)
            << static_cast<uint8_t>(intent.requested_fee_mode)
            << static_cast<uint8_t>(intent.privacy_profile)
            << static_cast<uint8_t>(intent.selection_mode);
+    if (intent.IsSponsoredBatch()) hasher << intent.batch_recipients;
     return hasher.GetSHA256();
 }
 
@@ -226,6 +227,21 @@ uint256 GetPaymasterCommitKey(const PaymasterId& provider_id,
     return hasher.GetSHA256();
 }
 
+bool ValidateIntentRecipients(const PaymentIntent& intent, std::string& error)
+{
+    if (intent.IsSponsoredBatch()) {
+        const auto total = ValidatePaymentBatch(intent.batch_recipients, /*minimum_dd=*/100, error);
+        if (!total) return false;
+        if (intent.recipient_script.empty() && intent.recipient_amount == *total &&
+            intent.requested_fee_mode == FeeMode::PAYMASTER) return true;
+    } else if (intent.batch_recipients.empty() && IsP2TR(intent.recipient_script) &&
+               intent.recipient_amount.value >= 100 && intent.recipient_amount.value <= MAX_DD_OUTPUT_CENTS) {
+        return true;
+    }
+    error = "PAYMASTER_INVALID_INTENT_PAYMENT";
+    return false;
+}
+
 bool ValidatePaymentIntent(const PaymentIntent& intent,
                            const uint256& expected_genesis,
                            int64_t now,
@@ -272,9 +288,8 @@ bool ValidatePaymentIntent(const PaymentIntent& intent,
         error = "PAYMASTER_INVALID_INTENT_INPUT_COUNT";
         return false;
     }
-    if (!IsP2TR(intent.recipient_script) ||
-        (!intent.user_dd_change_script.empty() && !IsP2TR(intent.user_dd_change_script)) ||
-        intent.recipient_amount.value < 100 || intent.recipient_amount.value > MAX_DD_OUTPUT_CENTS ||
+    if (!ValidateIntentRecipients(intent, error)) return false;
+    if ((!intent.user_dd_change_script.empty() && !IsP2TR(intent.user_dd_change_script)) ||
         intent.expires_at <= now || TimeDeltaExceeds(intent.expires_at, now, MAX_QUOTE_TTL_SECONDS)) {
         error = "PAYMASTER_INVALID_INTENT_PAYMENT";
         return false;
@@ -389,6 +404,13 @@ bool PreflightProviderQuoteRequest(
     result = {};
     const PaymentIntent& intent = request.intent;
     if (!ValidateProviderPolicy(policy, error)) return false;
+    if (intent.IsSponsoredBatch()) {
+        if (chain_params.GetChainType() != ChainType::REGTEST) {
+            error = "PAYMASTER_BATCH_REGTEST_ONLY";
+            return false;
+        }
+        if (!ValidatePaymentBatch(intent.batch_recipients, chain_params, error)) return false;
+    }
     if (now <= 0 || intent.policy_hash != GetProviderPolicyHash(policy) ||
         !PolicyAllowsFundingModel(policy, intent.funding_model) ||
         policy.sponsorship_scope != intent.sponsorship_scope ||
@@ -471,8 +493,15 @@ bool BuildQuoteTransferParameters(
         return false;
     }
     const CAmount user_change = user_dd_total - intent.recipient_amount.value - quote.service_fee.value;
-    candidate.dd_outputs.push_back(
-        {intent.recipient_script, intent.recipient_amount.value, DDOutputRole::RECIPIENT});
+    if (intent.IsSponsoredBatch()) {
+        if (!ValidateIntentRecipients(intent, error)) return false;
+        for (const auto& recipient : intent.batch_recipients) {
+            candidate.dd_outputs.push_back({recipient.script_pub_key, recipient.amount.value, DDOutputRole::RECIPIENT});
+        }
+    } else {
+        candidate.dd_outputs.push_back(
+            {intent.recipient_script, intent.recipient_amount.value, DDOutputRole::RECIPIENT});
+    }
     if (user_change > 0) {
         if (intent.user_dd_change_script.empty()) {
             error = "PAYMASTER_USER_CHANGE_MISMATCH";
@@ -620,7 +649,9 @@ bool BuildUnsignedProviderQuote(
             preflight.user_inputs.total_dd_amount, dgb_total, transfer, error)) {
         return false;
     }
-    const auto built = BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins);
+    const auto built = intent.IsSponsoredBatch()
+        ? BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins, intent.batch_recipients)
+        : BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins);
     if (!built.success) {
         error = built.error;
         return false;

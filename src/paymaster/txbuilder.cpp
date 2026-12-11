@@ -202,12 +202,17 @@ bool ValidateCollaborativeUserDDInputs(
 std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
                                          const CChainParams& chain_params, std::string& error)
 {
+    return ValidatePaymentBatch(recipients, GetMinimumDDOutput(chain_params.GetDigiDollarParams()), error);
+}
+
+std::optional<DDCents> ValidatePaymentBatch(Span<const PaymentBatchRecipient> recipients,
+                                         CAmount minimum_dd, std::string& error)
+{
     if (recipients.size() < 2 || recipients.size() > MAX_PAYMENT_BATCH_RECIPIENTS) {
         error = "PAYMASTER_BATCH_RECIPIENT_COUNT";
         return std::nullopt;
     }
 
-    const CAmount minimum_dd = GetMinimumDDOutput(chain_params.GetDigiDollarParams());
     CAmount total{0};
     std::set<CScript> scripts;
     std::vector<CAmount> metadata_amounts;
