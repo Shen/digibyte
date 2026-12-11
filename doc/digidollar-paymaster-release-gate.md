@@ -3,6 +3,15 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Merchant invoice voucher vectors (2026-12-11)
+
+A focused Windows x64 Release rebuild passed three native wire cases with
+186 assertions. The independent Python decoder verified the same fixed
+voucher bytes, Schnorr signature, redemption key and eight validation cases.
+These include exact expiry, a changed network, invoice or recipient, and
+one cent or one satoshi above the authorized amount. The vectors cover the
+voucher format and validation. Transport and redemption are not active yet.
+
 ## Provider-first send and switch in Qt (2026-12-11)
 
 A focused Windows x64 Release rebuild covered the Qt controls, RPC adapter

@@ -408,6 +408,53 @@ BOOST_AUTO_TEST_CASE(public_wire_interoperability_vectors)
     }
 }
 
+BOOST_AUTO_TEST_CASE(merchant_voucher_interoperability_vectors)
+{
+    UniValue fixture;
+    BOOST_REQUIRE(fixture.read(PAYMASTER_WIRE_VECTORS));
+    const auto& vectors = fixture["merchant_voucher"];
+    std::string hex;
+    for (const UniValue& line : vectors["wire_hex"].getValues()) hex += line.get_str();
+    const auto bytes{ParseHex(hex)};
+    const XOnlyPubKey provider_key{ParseHex(fixture["provider_identity_key"].get_str())};
+    MerchantVoucher voucher;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(DecodeMerchantVoucher(bytes, voucher, error), error);
+    BOOST_CHECK_EQUAL(GetMerchantVoucherSignatureHash(voucher).GetHex(), vectors["signature_hash"].get_str());
+    BOOST_CHECK_EQUAL(GetMerchantVoucherRedemptionKey(voucher).GetHex(), vectors["redemption_key"].get_str());
+    for (const auto& test : vectors["cases"].getValues()) {
+        BOOST_TEST_CONTEXT(test["name"].get_str()) {
+            const uint256 genesis{uint256S(test.exists("genesis") ? test["genesis"].get_str() : fixture["genesis"].get_str())};
+            const uint256 invoice{uint256S(test.exists("invoice_commitment") ? test["invoice_commitment"].get_str() :
+                                            vectors["invoice_commitment"].get_str())};
+            const auto script_bytes{ParseHex(test.exists("recipient_script") ? test["recipient_script"].get_str() :
+                                             vectors["recipient_script"].get_str())};
+            const CScript script{script_bytes.begin(), script_bytes.end()};
+            const DDCents amount{test.exists("recipient_cents") ? test["recipient_cents"].getInt<int64_t>() : 500};
+            const DGBSatoshis network_fee{test.exists("network_fee_satoshis") ? test["network_fee_satoshis"].getInt<int64_t>() : 10'000'000};
+            const DDCents service_fee{test.exists("service_fee_cents") ? test["service_fee_cents"].getInt<int64_t>() : 0};
+            const int64_t now{test.exists("now") ? test["now"].getInt<int64_t>() : fixture["now"].getInt<int64_t>()};
+            const auto& expected{test["expected_error"].get_str()};
+            BOOST_CHECK_EQUAL(ValidateMerchantVoucher(voucher, provider_key, genesis, invoice, script, amount,
+                FundingModel::SPONSORED, network_fee, service_fee, now, error), expected.empty());
+            BOOST_CHECK_EQUAL(error, expected);
+        }
+    }
+
+    auto tampered{voucher};
+    ++tampered.maximum_network_fee.value;
+    BOOST_CHECK(GetMerchantVoucherRedemptionKey(voucher) == GetMerchantVoucherRedemptionKey(tampered));
+    BOOST_CHECK(!ValidateMerchantVoucher(tampered, provider_key, voucher.genesis_hash, voucher.invoice_commitment,
+        voucher.recipient_script, voucher.amount, FundingModel::SPONSORED, DGBSatoshis{10'000'000}, DDCents{0},
+        fixture["now"].getInt<int64_t>(), error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_SIGNATURE");
+    auto trailing{bytes};
+    trailing.push_back(0);
+    BOOST_CHECK(!DecodeMerchantVoucher(trailing, tampered, error));
+    BOOST_CHECK(!DecodeMerchantVoucher(std::vector<unsigned char>(MerchantVoucher::MAX_SERIALIZED_SIZE + 1), tampered, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MERCHANT_VOUCHER_ENCODING");
+}
+
 BOOST_AUTO_TEST_CASE(provider_first_approval_and_reply_bind_exact_quote_and_roles)
 {
     constexpr int64_t now{100000};

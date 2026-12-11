@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-/** \file Restricted-sponsorship capabilities and single-use authorization. */
+/** \file Payment-specific sponsorship and single-use authorization. */
 
 #ifndef DIGIBYTE_PAYMASTER_SPONSORSHIP_H
 #define DIGIBYTE_PAYMASTER_SPONSORSHIP_H
@@ -13,6 +13,7 @@
 #include <pubkey.h>
 #include <script/script.h>
 #include <serialize.h>
+#include <span.h>
 #include <uint256.h>
 
 #include <cstdint>
@@ -81,6 +82,44 @@ struct SponsorshipCapability {
     }
 };
 
+enum class MerchantVoucherPurpose : uint8_t {
+    INVOICE = 1,
+};
+
+/** A provider-issued single-use authorization for one merchant invoice.
+ * The voucher is a secret sent only to the client and the named provider. */
+struct MerchantVoucher {
+    static constexpr uint16_t CURRENT_VERSION{1};
+    static constexpr size_t MAX_SERIALIZED_SIZE{512};
+
+    uint16_t version{CURRENT_VERSION};
+    MerchantVoucherPurpose purpose{MerchantVoucherPurpose::INVOICE};
+    uint256 genesis_hash;
+    PaymasterId provider_id;
+    uint256 nonce;
+    uint256 invoice_commitment;
+    CScript recipient_script;
+    DDCents amount;
+    FundingModel funding_model{FundingModel::SPONSORED};
+    DGBSatoshis maximum_network_fee;
+    DDCents maximum_service_fee;
+    uint256 tariff_id;
+    int64_t issued_at{0};
+    int64_t expires_at{0};
+    std::vector<unsigned char> issuer_signature;
+
+    SERIALIZE_METHODS(MerchantVoucher, obj)
+    {
+        READWRITE(obj.version,
+                  Using<EnumByteFormatter<static_cast<uint8_t>(MerchantVoucherPurpose::INVOICE)>>(obj.purpose),
+                  obj.genesis_hash, obj.provider_id, obj.nonce, obj.invoice_commitment,
+                  obj.recipient_script, obj.amount,
+                  Using<EnumByteFormatter<static_cast<uint8_t>(FundingModel::SPONSORED)>>(obj.funding_model),
+                  obj.maximum_network_fee, obj.maximum_service_fee, obj.tariff_id, obj.issued_at, obj.expires_at,
+                  Using<BoundedVectorFormatter<64>>(obj.issuer_signature));
+    }
+};
+
 enum class SponsorshipAuthorizationState : uint8_t {
     RESERVED,
     CONSUMED,
@@ -112,6 +151,15 @@ struct SponsorshipAuthorizationRecord {
 uint256 GetRestrictedDescriptorSignatureHash(const RestrictedServiceDescriptor& descriptor);
 uint256 GetSponsorshipCapabilitySignatureHash(const SponsorshipCapability& capability);
 uint256 GetSponsorshipCapabilityHash(const SponsorshipCapability& capability);
+uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher);
+/** Reissuing other terms with the same provider-scoped nonce cannot create a
+ * second redemption. Never use a signature or mutable offer as its identity. */
+uint256 GetMerchantVoucherRedemptionKey(const MerchantVoucher& voucher);
+bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& voucher, std::string& error);
+bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
+                             const uint256& expected_genesis, const uint256& invoice_commitment,
+                             const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                             DGBSatoshis network_fee, DDCents service_fee, int64_t now, std::string& error);
 
 bool ValidateRestrictedServiceDescriptor(const RestrictedServiceDescriptor& descriptor,
                                          const XOnlyPubKey& provider_identity_key,

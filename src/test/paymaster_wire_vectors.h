@@ -14,6 +14,62 @@ inline constexpr const char PAYMASTER_WIRE_VECTORS[] = R"json(
   "now": 100000,
   "client_output_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
   "provider_identity_key": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "merchant_voucher": {
+    "wire_hex": [
+      "010001266eaee617ec7c7b43088bd4dc914182db1e6fe4d5e67ee7f9aa23b8f2a098450bf47eed209cd74f55b00494",
+      "c59cab5124c5beaba5041a86683ea43b46af88b0090909090909090909090909090909090909090909090909090909",
+      "09090909095555555555555555555555555555555555555555555555555555555555555555225120f9308a019258c3",
+      "1049344f85f89d5229b531c845836f99b08601f113bce036f9f4010000000000000180969800000000000000000000",
+      "00000000000000000000000000000000000000000000000000000000000000000000003c8601000000000004870100",
+      "00000000408a2c74874be46675da669fd217490f4ea8dfda6c8d24e90721d97c7618f7635b5c795a32cb54398cd598",
+      "09d75b0882630b8b951c16922a5a093f266f9d450961"
+    ],
+    "invoice_commitment": "5555555555555555555555555555555555555555555555555555555555555555",
+    "recipient_script": "5120f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+    "signature_hash": "e3568db46fe51b4381cf9a5d926db51b9d6921f1b6311f6c96b93b2e9a7817c1",
+    "redemption_key": "b4008d0124b9596a13b3464d83c5a06d706ba73335d49ded551607453f6521c7",
+    "cases": [
+      {
+        "name": "zero-service-fee-at-network-cap",
+        "expected_error": ""
+      },
+      {
+        "name": "wrong-genesis",
+        "genesis": "9999999999999999999999999999999999999999999999999999999999999999",
+        "expected_error": "PAYMASTER_MERCHANT_VOUCHER_VERSION_OR_CHAIN"
+      },
+      {
+        "name": "different-invoice",
+        "invoice_commitment": "5656565656565656565656565656565656565656565656565656565656565656",
+        "expected_error": "PAYMASTER_MERCHANT_VOUCHER_INVOICE"
+      },
+      {
+        "name": "different-recipient",
+        "recipient_script": "5120c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        "expected_error": "PAYMASTER_MERCHANT_VOUCHER_INVOICE"
+      },
+      {
+        "name": "cent-over-invoice",
+        "recipient_cents": 501,
+        "expected_error": "PAYMASTER_MERCHANT_VOUCHER_INVOICE"
+      },
+      {
+        "name": "satoshi-over-subsidy",
+        "network_fee_satoshis": 10000001,
+        "expected_error": "PAYMASTER_MERCHANT_VOUCHER_FEE"
+      },
+      {
+        "name": "nonzero-service-fee",
+        "service_fee_cents": 1,
+        "expected_error": "PAYMASTER_MERCHANT_VOUCHER_FEE"
+      },
+      {
+        "name": "exact-expiry",
+        "now": 100100,
+        "expected_error": "PAYMASTER_MERCHANT_VOUCHER_EXPIRED"
+      }
+    ]
+  },
   "cases": [
     {
       "name": "v6-paid",

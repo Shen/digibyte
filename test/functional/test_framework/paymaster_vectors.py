@@ -128,6 +128,45 @@ def read_quote(reader):
 
 
 class TestPaymasterWireVectors(unittest.TestCase):
+    def test_merchant_voucher_vectors(self):
+        fixture = load_vectors()
+        vectors = fixture["merchant_voucher"]
+        wire = bytes.fromhex("".join(vectors["wire_hex"]))
+        reader = FixtureReader(wire)
+        version, purpose = reader.number("H"), reader.number("B")
+        genesis, provider, nonce, invoice = (reader.take(32) for _ in range(4))
+        recipient = reader.prefixed()
+        amount, funding = reader.number("q"), reader.number("B")
+        network_cap, service_cap = reader.number("q"), reader.number("q")
+        tariff = reader.take(32)
+        issued_at, expires_at = reader.number("q"), reader.number("q")
+        body = wire[:reader.tell()]
+        signature = reader.prefixed()
+        self.assertEqual(reader.read(), b"")
+        digest = TaggedHash("DigiByte Paymaster Merchant Invoice Voucher v1", body)
+        redemption_key = TaggedHash("DigiByte Paymaster Merchant Voucher Redemption v1", genesis + provider + nonce)
+        self.assertEqual(digest[::-1].hex(), vectors["signature_hash"])
+        self.assertEqual(redemption_key[::-1].hex(), vectors["redemption_key"])
+        provider_key = bytes.fromhex(fixture["provider_identity_key"])
+        self.assertEqual(provider, TaggedHash("DigiByte Paymaster Id v1", provider_key))
+        for case in vectors["cases"]:
+            with self.subTest(case=case["name"]):
+                now = case.get("now", fixture["now"])
+                if (version, purpose) != (1, 1) or genesis[::-1].hex() != case.get("genesis", fixture["genesis"]):
+                    error = "PAYMASTER_MERCHANT_VOUCHER_VERSION_OR_CHAIN"
+                elif (invoice[::-1].hex() != case.get("invoice_commitment", vectors["invoice_commitment"])
+                      or recipient.hex() != case.get("recipient_script", vectors["recipient_script"])
+                      or amount != case.get("recipient_cents", 500)):
+                    error = "PAYMASTER_MERCHANT_VOUCHER_INVOICE"
+                elif funding != 1 or any(tariff) or service_cap != 0 or case.get("service_fee_cents", 0) != 0 or not (
+                        0 < case.get("network_fee_satoshis", 10_000_000) <= network_cap):
+                    error = "PAYMASTER_MERCHANT_VOUCHER_FEE"
+                elif not 0 < issued_at <= now < expires_at:
+                    error = "PAYMASTER_MERCHANT_VOUCHER_EXPIRED"
+                else:
+                    error = "" if verify_schnorr(provider_key, signature, digest) else "PAYMASTER_MERCHANT_VOUCHER_SIGNATURE"
+                self.assertEqual(error, case["expected_error"])
+
     def test_interoperability_vectors(self):
         fixture = load_vectors()
         self.assertEqual(fixture["format_version"], 1)

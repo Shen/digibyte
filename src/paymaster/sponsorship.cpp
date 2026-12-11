@@ -10,8 +10,12 @@
 
 #include <paymaster/sponsorship.h>
 
+#include <consensus/amount.h>
 #include <hash.h>
+#include <streams.h>
+#include <version.h>
 
+#include <algorithm>
 #include <set>
 
 namespace DigiDollar::Paymaster {
@@ -57,6 +61,94 @@ uint256 GetSponsorshipCapabilityHash(const SponsorshipCapability& capability)
     HashWriter hasher = TaggedHash("DigiByte Paymaster Sponsorship Capability Id v1");
     hasher << GetSponsorshipCapabilitySignatureHash(capability) << capability.sponsor_signature;
     return hasher.GetSHA256();
+}
+
+uint256 GetMerchantVoucherSignatureHash(const MerchantVoucher& voucher)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Invoice Voucher v1");
+    hasher << voucher.version << static_cast<uint8_t>(voucher.purpose) << voucher.genesis_hash
+           << voucher.provider_id << voucher.nonce << voucher.invoice_commitment << voucher.recipient_script
+           << voucher.amount << static_cast<uint8_t>(voucher.funding_model) << voucher.maximum_network_fee
+           << voucher.maximum_service_fee << voucher.tariff_id << voucher.issued_at << voucher.expires_at;
+    return hasher.GetSHA256();
+}
+
+uint256 GetMerchantVoucherRedemptionKey(const MerchantVoucher& voucher)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Voucher Redemption v1");
+    hasher << voucher.genesis_hash << voucher.provider_id << voucher.nonce;
+    return hasher.GetSHA256();
+}
+
+bool DecodeMerchantVoucher(Span<const unsigned char> bytes, MerchantVoucher& voucher, std::string& error)
+{
+    voucher = {};
+    if (bytes.empty() || bytes.size() > MerchantVoucher::MAX_SERIALIZED_SIZE) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_ENCODING";
+        return false;
+    }
+    try {
+        MerchantVoucher decoded;
+        SpanReader stream{::PROTOCOL_VERSION, bytes};
+        stream >> decoded;
+        CDataStream canonical{SER_NETWORK, ::PROTOCOL_VERSION};
+        canonical << decoded;
+        const auto input{MakeByteSpan(bytes)};
+        if (stream.empty() && std::equal(canonical.begin(), canonical.end(), input.begin(), input.end())) {
+            voucher = std::move(decoded);
+            error.clear();
+            return true;
+        }
+    } catch (const std::ios_base::failure&) {
+    }
+    error = "PAYMASTER_MERCHANT_VOUCHER_ENCODING";
+    return false;
+}
+
+bool ValidateMerchantVoucher(const MerchantVoucher& voucher, const XOnlyPubKey& provider_identity_key,
+                             const uint256& expected_genesis, const uint256& invoice_commitment,
+                             const CScript& recipient_script, DDCents amount, FundingModel funding_model,
+                             DGBSatoshis network_fee, DDCents service_fee, int64_t now, std::string& error)
+{
+    if (voucher.version != MerchantVoucher::CURRENT_VERSION || voucher.purpose != MerchantVoucherPurpose::INVOICE ||
+        expected_genesis.IsNull() || voucher.genesis_hash != expected_genesis) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_VERSION_OR_CHAIN";
+        return false;
+    }
+    if (voucher.nonce.IsNull() || !provider_identity_key.IsFullyValid() ||
+        voucher.provider_id != GetPaymasterId(provider_identity_key)) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_ISSUER";
+        return false;
+    }
+    int witness_version{-1};
+    std::vector<unsigned char> witness_program;
+    if (voucher.invoice_commitment.IsNull() || voucher.invoice_commitment != invoice_commitment ||
+        voucher.recipient_script != recipient_script || voucher.amount != amount ||
+        amount.value < 100 || amount.value > MAX_DD_OUTPUT_CENTS ||
+        !recipient_script.IsWitnessProgram(witness_version, witness_program) ||
+        witness_version != 1 || witness_program.size() != 32 || !XOnlyPubKey{witness_program}.IsFullyValid()) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_INVOICE";
+        return false;
+    }
+    if (funding_model != FundingModel::SPONSORED || voucher.funding_model != funding_model ||
+        !voucher.tariff_id.IsNull() || voucher.maximum_service_fee.value != 0 || service_fee.value != 0 ||
+        voucher.maximum_network_fee.value <= 0 || !MoneyRange(voucher.maximum_network_fee.value) ||
+        network_fee.value <= 0 || network_fee.value > voucher.maximum_network_fee.value) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
+        return false;
+    }
+    if (voucher.issued_at <= 0 || voucher.issued_at > now ||
+        !IsPaymasterAuthorizationCurrent(voucher.expires_at, now)) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_EXPIRED";
+        return false;
+    }
+    if (voucher.issuer_signature.size() != 64 ||
+        !provider_identity_key.VerifySchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature)) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_SIGNATURE";
+        return false;
+    }
+    error.clear();
+    return true;
 }
 
 bool ValidateRestrictedServiceDescriptor(const RestrictedServiceDescriptor& descriptor,
