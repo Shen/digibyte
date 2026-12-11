@@ -116,6 +116,7 @@ private:
     QString friendlyPaymasterSessionStatus() const;
     void updatePaymasterFocusMode();
     void onPaymasterPrimaryAction();
+    void publishPaymasterSession();
     Q_SLOT void showPaymasterExplanation();
     Q_SLOT void configureClientSafetyPolicy();
     Q_SLOT void refreshClientSafetyStatus();
@@ -198,7 +199,7 @@ private:
     void requestPaymasterPreparationCancellation();
     void finishPaymasterPreparationCancellation();
     void cancelUnsignedPaymasterSession(bool confirm);
-    void clearUnsignedPaymasterSession();
+    void clearUnsignedPaymasterSession(const QString& previous_attempt_reason = {});
     /** Clear presentation only after Core confirms absence or unsigned closure. */
     void clearClosedPaymasterSession();
     void closeUnusablePaymasterOffer(const QString& reason, bool allow_cancel = true);
@@ -325,6 +326,7 @@ private:
     bool sendsAllSpendableDD() const { return m_composeInputIntent == ComposeInputIntent::ALL_SPENDABLE; }
     ComposeInputIntent m_composeInputIntent{ComposeInputIntent::AMOUNT};
     enum class PaymasterPrimaryAction {
+        PUBLISH,
         REFRESH,
         RESUME,
         REVIEW_OFFER,

@@ -63,6 +63,11 @@ wallet broadcasting and a ready node. High privacy remains unavailable for
 publication because the current Dandelion relay can fall back to ordinary
 relay. Use the session status to check for confirmation.
 
+In Qt, select the existing provider-first session and use **Publish payment**
+once Core offers the action. The confirmation shows the recipient and DD
+costs. **Cancel payment** remains available while Core can prove the client
+has not released a payment signature.
+
 ## Preparation, explicit authorization, execution and resumption
 
 `paymaster` and `auto` never fall through to an ordinary direct payment. For a

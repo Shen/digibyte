@@ -25,6 +25,7 @@ struct PaymasterSessionSnapshot {
     QString policy_hash;
     QString artifact;
     QString attempt_state;
+    QString publication_commitment;
     QString recipient;
     QString privacy_profile;
     UniValue restored_options{UniValue::VOBJ};
@@ -170,6 +171,7 @@ public:
         QStringList allowedActions;
         QString address;
         QString authorizationCommitment;
+        QString publicationCommitment;
         QString sessionPrivacy;
         QString recoveryAuthorizationCommitment;
         double amount{0.0};

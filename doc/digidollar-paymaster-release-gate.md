@@ -3,6 +3,14 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Qt publication of a retained provider-first session (2026-12-11)
+
+A focused Windows x64 Release Qt build and relink passed 22 test rows.
+The publication test verified explicit confirmation of the exact commitment,
+cancellation of the dialog, and withdrawal of the action by a fresh Core
+snapshot. The existing session action matrix, wallet cancellation round trips
+and offline provider switch regression also passed.
+
 ## Client publication of provider-first payments (2026-12-11)
 
 A focused Windows x64 Release rebuild passed 16 native cases with 1,044

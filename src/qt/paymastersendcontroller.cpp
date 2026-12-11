@@ -528,6 +528,7 @@ void SendController::setSnapshotForTesting(const PaymasterSessionSnapshot& snaps
     m_state.pendingPhase = snapshot.pending_phase;
     m_state.allowedActions = snapshot.allowed_actions;
     m_state.allowedActionsKnown = snapshot.allowed_actions_known;
+    m_state.publicationCommitment = snapshot.publication_commitment;
     m_state.recoveryExpiresAt = snapshot.recovery_expires_at;
     m_state.recoverySigned = snapshot.recovery_signed;
     m_state.recoverySuggestedAt = snapshot.recovery_suggested_at;
@@ -684,6 +685,7 @@ bool IsKnownPaymasterAction(const QString& action)
         action == QStringLiteral("retry_same") ||
         action == QStringLiteral("fallback") ||
         action == QStringLiteral("abandon_unsigned") ||
+        action == QStringLiteral("publish") ||
         action == QStringLiteral("recover") ||
         action == QStringLiteral("cancel_to_self");
 }
@@ -1136,6 +1138,16 @@ bool SendController::decodeSnapshot(const UniValue& result,
                                       (snapshot.attempt_state == QStringLiteral("QUOTED") ||
                                        (result.find_value("authorization_required").isTrue() &&
                                         IsCanonicalNonNullPaymasterHash(read_string(result, "authorization_commitment"))));
+    if (snapshot.allowed_actions.contains(QStringLiteral("publish"))) {
+        snapshot.publication_commitment = read_string(session, "authorization_commitment");
+        if (!wrapped || !attempt.isObject() || !snapshot.has_costs ||
+            !session.find_value("authorization_accepted").isTrue() ||
+            !IsCanonicalNonNullPaymasterHash(snapshot.publication_commitment) ||
+            (snapshot.artifact != QStringLiteral("none") && snapshot.artifact != QStringLiteral("final_transaction"))) {
+            error = QStringLiteral("publication requires an accepted payment commitment and exact terms");
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1251,6 +1263,7 @@ bool SendController::applySnapshot(const PaymasterSessionSnapshot& snapshot, QSt
     m_state.attemptState = snapshot.attempt_state;
     m_state.allowedActions = snapshot.allowed_actions;
     m_state.allowedActionsKnown = snapshot.allowed_actions_known;
+    m_state.publicationCommitment = snapshot.publication_commitment;
     m_state.restoredSendParams = snapshot.resume_params;
     if (!m_state.sendTemplate.isArray() && !m_state.restoredSendParams.isArray()) {
         // Legacy or unreadable replay metadata does not invalidate payment or
@@ -1293,6 +1306,7 @@ void SendController::observationFailed()
     m_state.observationAvailable = false;
     m_state.allowedActions.clear();
     m_state.allowedActionsKnown = false;
+    m_state.publicationCommitment.clear();
     m_state.offerReadyForReview = false;
     clearReview();
     clearRecoveryReview();

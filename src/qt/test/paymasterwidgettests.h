@@ -130,6 +130,7 @@ private Q_SLOTS:
     void paymasterClientSessionActionMatrix_data();
     void paymasterClientSessionActionMatrix();
     void paymasterClientSessionRpcActionsAreBound();
+    void paymasterClientProviderFirstPublication();
     void paymasterClientRestoresOriginalOrderFromNativeStatus();
     void paymasterClientComposeInputSelection_data();
     void paymasterClientComposeInputSelection();

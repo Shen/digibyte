@@ -4716,6 +4716,76 @@ void PaymasterWidgetTests::paymasterClientComposeInputSelection()
     QVERIFY(client->buildPaymasterSendParams(recipient, 900)[6].find_value("send_all_spendable_dd").isFalse());
 }
 
+void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
+{
+    TestChain100Setup test;
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+    const auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-client-publication");
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+
+    DigiDollarSendWidget send_widget(mini_gui.platformStyle.get());
+    auto* paymaster = send_widget.findChild<PaymasterSendWidget*>();
+    auto* primary = send_widget.findChild<QPushButton*>(QStringLiteral("paymasterSessionPrimaryAction"));
+    QVERIFY(paymaster && primary);
+    std::vector<UniValue> publications;
+    const std::string commitment(64, 'e');
+    bool accept{false};
+    bool core_allows_publish{true};
+    int confirmation_dialogs{0};
+    send_widget.setDialogHandlerForTesting(
+        [&](QMessageBox::Icon icon, const QString&, const QString&, QMessageBox::StandardButtons,
+            QMessageBox::StandardButton) {
+            if (icon != QMessageBox::Question) return QMessageBox::Ok;
+            ++confirmation_dialogs;
+            return accept ? QMessageBox::Yes : QMessageBox::Cancel;
+        });
+    paymaster->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command != "resolvepaymastersession") throw std::runtime_error("unexpected Paymaster RPC");
+        if (params[1].get_str() == "publish") {
+            publications.push_back(params);
+            return PaymasterSessionView("MEMPOOL", "final_transaction", "MEMPOOL");
+        }
+        auto result = PaymasterSessionView("AWAITING_USER_SIGNATURE", "none", "QUOTED");
+        UniValue actions{UniValue::VARR};
+        actions.push_back("refresh");
+        actions.push_back("abandon_unsigned");
+        if (core_allows_publish) actions.push_back("publish");
+        result.pushKV("allowed_actions", std::move(actions));
+        auto session = result.find_value("session");
+        session.pushKV("authorization_commitment", commitment);
+        session.pushKV("authorization_accepted", true);
+        result.pushKV("session", std::move(session));
+        return result;
+    });
+    send_widget.setWalletModel(mini_gui.walletModel.get());
+    paymaster->setPaymasterSessionForTesting(QStringLiteral("AWAITING_USER_SIGNATURE"), QStringLiteral("none"),
+        true, QStringLiteral("RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx"), 3.25,
+        QStringLiteral("QUOTED"));
+    const auto refresh = [&] {
+        return QMetaObject::invokeMethod(paymaster, "refreshPaymasterSessionState", Qt::DirectConnection);
+    };
+    QVERIFY(refresh());
+    QCOMPARE(primary->text(), QStringLiteral("Publish payment…"));
+    primary->click();
+    QCOMPARE(confirmation_dialogs, 1);
+    QVERIFY(publications.empty());
+    core_allows_publish = false;
+    primary->click();
+    QCOMPARE(confirmation_dialogs, 1);
+    QVERIFY(publications.empty());
+    core_allows_publish = accept = true;
+    QVERIFY(refresh());
+    primary->click();
+    QCOMPARE(confirmation_dialogs, 2);
+    QCOMPARE(publications.size(), size_t{1});
+    QCOMPARE(publications.front()[0].find_value("request_id").get_str(), std::string{"00000000-0000-4000-8000-000000000001"});
+    QCOMPARE(publications.front()[2].find_value("authorization_commitment").get_str(), commitment);
+}
+
 void PaymasterWidgetTests::paymasterClientSessionRpcActionsAreBound()
 {
     TestChain100Setup test;
