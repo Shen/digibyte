@@ -551,24 +551,6 @@ bool CheckFinalTxAtTip(const CBlockIndex& active_chain_tip, const CTransaction& 
     return IsFinalTx(tx, nBlockHeight, nBlockTime);
 }
 
-/** Local compatibility experiment. The trial fixes the activation height so
- * the candidate and the unchanged reference can be compared on the same
- * blocks without adding an operator deployment option. */
-static const char* CheckRegtestDigiDollarExpiry(const CChainParams& params, int height, const CTransaction& tx)
-{
-    constexpr int trial_activation_height{113};
-    constexpr uint8_t expiry_flag{0x80};
-    if (params.GetChainType() != ChainType::REGTEST || height < trial_activation_height ||
-        ::GetDigiDollarTxType(tx) != ::DD_TX_TRANSFER || GetDigiDollarFlags(tx) != expiry_flag) return nullptr;
-    if (tx.nLockTime != 0 || tx.vin.empty()) return "bad-dd-expiry-encoding";
-    const uint32_t sequence = tx.vin.front().nSequence;
-    const uint32_t expiry = sequence & ~CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG;
-    if ((sequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG) == 0 || expiry == 0 || expiry >= LOCKTIME_THRESHOLD) {
-        return "bad-dd-expiry-encoding";
-    }
-    return static_cast<uint32_t>(height) > expiry ? "bad-dd-expired" : nullptr;
-}
-
 namespace {
 /**
  * A helper which calculates heights of inputs of a given transaction.
@@ -775,7 +757,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
             !DigiDollar::IsDigiDollarEnabled(m_chain.Tip(), m_chainman)) {
             return true;
         }
-        if (CheckRegtestDigiDollarExpiry(m_chainman.GetParams(), m_chain.Height() + 1, tx)) return true;
+        if (DigiDollar::CheckTransferExpiry(m_chainman.GetConsensus(), m_chain.Height() + 1, tx)) return true;
 
         // The transaction must be final.
         if (!CheckFinalTxAtTip(*Assert(m_chain.Tip()), tx)) return true;
@@ -1258,7 +1240,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "digidollar-not-active",
                                "DigiDollar features not yet activated");
         }
-        if (const char* rejection = CheckRegtestDigiDollarExpiry(m_active_chainstate.m_chainman.GetParams(),
+        if (const char* rejection = DigiDollar::CheckTransferExpiry(m_active_chainstate.m_chainman.GetConsensus(),
                 m_active_chainstate.m_chain.Height() + 1, tx)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, rejection);
         }
@@ -3471,7 +3453,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
         nInputs += tx.vin.size();
         if (dd_bip9_active) {
-            if (const char* rejection = CheckRegtestDigiDollarExpiry(m_chainman.GetParams(), pindex->nHeight, tx)) {
+            if (const char* rejection = DigiDollar::CheckTransferExpiry(m_chainman.GetConsensus(), pindex->nHeight, tx)) {
                 return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, rejection);
             }
         }
@@ -4318,6 +4300,24 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
+    const int next_height = pindexNew->nHeight + 1;
+    if (DigiDollar::IsTransferExpiryActive(m_chainman.GetConsensus(), next_height) &&
+        DigiDollar::IsDigiDollarEnabled(pindexNew, m_chainman)) {
+        std::vector<CTransactionRef> expired;
+        const auto find_expired = [&](CTxMemPool& pool) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+            for (const auto& entry : pool.mapTx) {
+                if (DigiDollar::CheckTransferExpiry(m_chainman.GetConsensus(), next_height, entry.GetTx())) {
+                    expired.push_back(entry.GetSharedTx());
+                }
+            }
+        };
+        if (m_mempool) find_expired(*m_mempool);
+        if (m_stempool) find_expired(*m_stempool);
+        for (const auto& tx : expired) {
+            if (m_mempool) m_mempool->removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
+            if (m_stempool) m_stempool->removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
+        }
+    }
     UpdateTip(pindexNew);
 
     const auto time_6{SteadyClock::now()};

@@ -14,6 +14,36 @@
 
 namespace DigiDollar {
 
+bool HasTransferExpiryFlag(const CTransaction& tx)
+{
+    return ::GetDigiDollarTxType(tx) == ::DD_TX_TRANSFER && GetDigiDollarFlags(tx) == TRANSFER_EXPIRY_FLAG;
+}
+
+std::optional<int> GetTransferExpiryHeight(const CTransaction& tx)
+{
+    if (!HasTransferExpiryFlag(tx) || tx.nLockTime != 0 || tx.vin.empty()) return std::nullopt;
+    const uint32_t sequence = tx.vin.front().nSequence;
+    const uint32_t height = sequence & ~CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG;
+    if ((sequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG) == 0 || height == 0 || height >= LOCKTIME_THRESHOLD) {
+        return std::nullopt;
+    }
+    return static_cast<int>(height);
+}
+
+bool IsTransferExpiryActive(const Consensus::Params& params, int candidate_height)
+{
+    return params.dd_transfer_expiry_height != std::numeric_limits<int>::max() &&
+           candidate_height >= params.dd_transfer_expiry_height;
+}
+
+const char* CheckTransferExpiry(const Consensus::Params& params, int candidate_height, const CTransaction& tx)
+{
+    if (!IsTransferExpiryActive(params, candidate_height) || !HasTransferExpiryFlag(tx)) return nullptr;
+    const auto height = GetTransferExpiryHeight(tx);
+    if (!height) return "bad-dd-expiry-encoding";
+    return candidate_height > *height ? "bad-dd-expired" : nullptr;
+}
+
 int EarliestActivationFloor(const Consensus::Params& params)
 {
     // DigiDollar is a buried deployment (BIP90). The floor is the lower of the

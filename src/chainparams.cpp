@@ -124,6 +124,13 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
         options.dd_thaw_day_height = int{height};
         LogPrintf("Setting DigiDollar Thaw Day height for regtest to %d\n", height);
     }
+    if (const auto expiry_height = args.GetArg("-ddtransferexpiryheight")) {
+        int32_t height;
+        if (!ParseInt32(*expiry_height, &height) || height < 0 || height == std::numeric_limits<int>::max()) {
+            throw std::runtime_error(strprintf("Invalid height value (%s) for -ddtransferexpiryheight.", *expiry_height));
+        }
+        options.dd_transfer_expiry_height = height;
+    }
 }
 
 static std::unique_ptr<const CChainParams> globalChainParams;
@@ -142,6 +149,9 @@ std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, c
     // in force.
     if (chain != ChainType::REGTEST && args.IsArgSet("-ddthawdayheight")) {
         throw std::runtime_error(strprintf("-ddthawdayheight is only accepted on regtest; the Thaw Day height of the %s network is fixed in the release.", ChainTypeToString(chain)));
+    }
+    if (chain != ChainType::REGTEST && args.IsArgSet("-ddtransferexpiryheight")) {
+        throw std::runtime_error("-ddtransferexpiryheight is only accepted on regtest.");
     }
 
     switch (chain) {

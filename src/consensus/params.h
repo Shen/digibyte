@@ -138,6 +138,8 @@ struct Params {
      * Read it through DigiDollar::IsThawDayActive(), and never add to it:
      * the "not scheduled" value is the largest int and would overflow. */
     int nDDThawDayHeight{std::numeric_limits<int>::max()};
+    /** Inclusive transfer expiry is disabled unless this deployment is scheduled. */
+    int dd_transfer_expiry_height{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV and segwit activations. */
     int MinBIP9WarningHeight;

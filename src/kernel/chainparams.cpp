@@ -1280,6 +1280,9 @@ public:
         if (opts.dd_thaw_day_height) {
             consensus.nDDThawDayHeight = *opts.dd_thaw_day_height;
         }
+        if (opts.dd_transfer_expiry_height) {
+            consensus.dd_transfer_expiry_height = *opts.dd_transfer_expiry_height;
+        }
         consensus.nOracleEpochLength = 40;         // 10 minutes (40 blocks * 15 seconds)
         consensus.nOracleRequiredMessages = 4;     // 4-of-7 off-chain price quorum (matches testnet)
         consensus.nOracleTotalOracles = 7;         // 7 active oracles (matches testnet)

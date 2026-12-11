@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,14 @@ namespace Consensus {
 }
 
 namespace DigiDollar {
+
+/** Marks a transfer with an inclusive absolute expiry in its first sequence. */
+inline constexpr uint8_t TRANSFER_EXPIRY_FLAG{0x80};
+bool HasTransferExpiryFlag(const CTransaction& tx);
+std::optional<int> GetTransferExpiryHeight(const CTransaction& tx);
+bool IsTransferExpiryActive(const Consensus::Params& params, int candidate_height);
+/** Called for DigiDollar transactions after their existing activation gate. */
+const char* CheckTransferExpiry(const Consensus::Params& params, int candidate_height, const CTransaction& tx);
 
 // DigiByte specific constants
 static const int BLOCKS_PER_DAY = 24 * 60 * 4;  // 5760 blocks (15s blocks)

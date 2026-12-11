@@ -30,6 +30,7 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         if not self.options.expiry_candidate:
             super().setup_nodes()
             return
+        self.extra_args[1].append("-ddtransferexpiryheight=113")
         self.add_nodes(self.num_nodes, self.extra_args, binary=[self.options.digibyted, self.options.expiry_candidate])
         self.start_nodes()
         self.import_deterministic_coinbase_privkeys()
@@ -118,6 +119,7 @@ class PaymasterRBFCompatibilityTest(DigiByteTestFramework):
         for chain_node in self.nodes:
             assert_equal(chain_node.submitblock(empty["hex"]), None)
         assert_equal(candidate.getblockcount(), 113)
+        assert_equal(candidate.getrawmempool(), [])
         assert_equal(candidate.testmempoolaccept([bumped], 0)[0]["reject-reason"], "bad-dd-expired")
 
         late = node.generateblock(mining_address, [bumped], False, invalid_call=False)

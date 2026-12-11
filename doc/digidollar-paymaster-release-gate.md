@@ -3,6 +3,21 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Regtest expiry activation plumbing (2026-12-11)
+
+The Regtest candidate accepts `-ddtransferexpiryheight` and defaults to an
+unscheduled deployment. Block validation, public and stem pools, and mining
+share the same next-candidate or block height rule. A focused Windows x64
+Release compile checked the changed chain-parameter, initialization,
+consensus, validation and mining units. The isolated expiry unit passed
+with the disabled case, inclusive H and malformed encoding.
+
+The activation commit changes the `Consensus::Params` layout. Its daemon
+requires a clean rebuild before running configured activation and relay
+tests. The binary comparison below covers the preceding fixed-height
+experiment. Wallet production of marked quotes and release of signed reserves
+after the security depth remain pending.
+
 ## Regtest expiry compatibility experiment (2026-12-11)
 
 This trial uses the single `0x80` transfer flag, zero locktime and the first

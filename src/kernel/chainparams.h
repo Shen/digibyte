@@ -184,6 +184,7 @@ public:
         std::unordered_map<Consensus::BuriedDeployment, int> activation_heights{};
         std::optional<int> digidollar_activation_height{};
         std::optional<int> dd_thaw_day_height{};
+        std::optional<int> dd_transfer_expiry_height{};
         bool fastprune{false};
     };
 

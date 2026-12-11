@@ -8,6 +8,8 @@
 
 #include <chainparams.h>
 #include <coins.h>
+#include <consensus/digidollar.h>
+#include <consensus/params.h>
 #include <digidollar/validation.h>
 #include <key.h>
 #include <paymaster/protocol.h>
@@ -592,3 +594,31 @@ BOOST_AUTO_TEST_CASE(provider_quote_builder_reconstructs_signed_client_template)
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_CASE(marked_dd_transfer_expiry_is_inclusive_and_explicitly_activated)
+{
+    Consensus::Params params;
+    CMutableTransaction tx;
+    tx.SetDigiDollarType(::DD_TX_TRANSFER, DigiDollar::TRANSFER_EXPIRY_FLAG);
+    tx.vin.resize(1);
+    tx.vin.front().nSequence = CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG | 1080;
+    BOOST_CHECK_EQUAL(tx.vin.front().nSequence, 0x80000438U);
+    const auto height = DigiDollar::GetTransferExpiryHeight(CTransaction{tx});
+    BOOST_REQUIRE(height.has_value());
+    BOOST_CHECK_EQUAL(*height, 1080);
+    BOOST_CHECK(DigiDollar::CheckTransferExpiry(params, 1081, CTransaction{tx}) == nullptr);
+    params.dd_transfer_expiry_height = 1070;
+    BOOST_CHECK(DigiDollar::CheckTransferExpiry(params, 1069, CTransaction{tx}) == nullptr);
+    BOOST_CHECK(DigiDollar::CheckTransferExpiry(params, 1080, CTransaction{tx}) == nullptr);
+    BOOST_CHECK_EQUAL(DigiDollar::CheckTransferExpiry(params, 1081, CTransaction{tx}), "bad-dd-expired");
+
+    for (const uint32_t sequence : {0x80000000U, 0x80000000U | 500'000'000U, 1080U}) {
+        tx.vin.front().nSequence = sequence;
+        BOOST_CHECK_EQUAL(DigiDollar::CheckTransferExpiry(params, 1080, CTransaction{tx}), "bad-dd-expiry-encoding");
+    }
+    tx.vin.front().nSequence = 0x80000438U;
+    tx.nLockTime = 1;
+    BOOST_CHECK_EQUAL(DigiDollar::CheckTransferExpiry(params, 1080, CTransaction{tx}), "bad-dd-expiry-encoding");
+    tx.SetDigiDollarType(::DD_TX_TRANSFER);
+    BOOST_CHECK(DigiDollar::CheckTransferExpiry(params, 1081, CTransaction{tx}) == nullptr);
+}

@@ -672,8 +672,12 @@ bool BlockAssembler::TestPackage(uint64_t packageSize, int64_t packageSigOpsCost
 // - transaction finality (locktime)
 bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& package) const
 {
+    const auto& consensus = chainparams.GetConsensus();
+    const bool check_expiry = DigiDollar::IsTransferExpiryActive(consensus, nHeight) &&
+        DigiDollar::IsDigiDollarEnabled(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman);
     for (CTxMemPool::txiter it : package) {
-        if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff)) {
+        if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff) ||
+            (check_expiry && DigiDollar::CheckTransferExpiry(consensus, nHeight, it->GetTx()))) {
             return false;
         }
     }

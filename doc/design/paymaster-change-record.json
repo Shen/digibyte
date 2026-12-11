@@ -2,8 +2,50 @@
   "task_baseline": "33c680cba1",
   "official_baseline": "d7265fb05e26e1e799876bcd526225e4826c3ba8",
   "shared_changes": {
+    "src/chainparams.cpp": {
+      "purpose": "Parse an explicit Regtest-only transfer-expiry activation height and reject this option on public networks.",
+      "reused_api": "Regtest options, ParseInt32 and the existing CreateChainParams chain-type dispatch.",
+      "ordinary_callers": "Mainnet, testnet and Signet retain the default inactive consensus field. Configuration with the Regtest-only option fails on those networks.",
+      "regressions": "Check valid, disabled, malformed and out-of-range values and startup rejection on each public network."
+    },
+    "src/consensus/digidollar.cpp": {
+      "purpose": "Implement the single height check for explicitly marked DigiDollar transfers.",
+      "reused_api": "Transaction type and flag decoders, CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG and LOCKTIME_THRESHOLD.",
+      "ordinary_callers": "Ordinary DGB transactions, DigiDollar mints and redeems, and unmarked transfers do not meet the expiry marker predicate.",
+      "regressions": "Unit vectors and identical accepted H and rejected H+1 blocks."
+    },
+    "src/consensus/digidollar.h": {
+      "purpose": "Expose the marker, canonical expiry decoder and candidate-height check to validation, mining and wallet consumers.",
+      "reused_api": "Existing DigiDollar consensus interface and forward declarations.",
+      "ordinary_callers": "Existing transaction-type and DigiDollar activation interfaces retain their semantics.",
+      "regressions": "Compile the node and test targets against the shared declaration."
+    },
+    "src/consensus/params.h": {
+      "purpose": "Represent the transfer-expiry activation separately from the transaction height and existing DigiDollar deployments.",
+      "reused_api": "Existing Consensus::Params value and disabled-height convention.",
+      "ordinary_callers": "The default is inactive, including all public chain parameters.",
+      "regressions": "Clean rebuild of all consumers and default-deactivation regression."
+    },
+    "src/kernel/chainparams.cpp": {
+      "purpose": "Set the activation field from explicit Regtest options.",
+      "reused_api": "Existing CRegTestParams construction and immutable Consensus::Params.",
+      "ordinary_callers": "Public network constructors keep the default disabled value.",
+      "regressions": "Compare Regtest unset and configured heights, including A-1, A and A+1."
+    },
+    "src/kernel/chainparams.h": {
+      "purpose": "Carry the Regtest-only activation option through CChainParams construction.",
+      "reused_api": "Existing RegTestOptions arguments.",
+      "ordinary_callers": "Existing test and public network option types retain their behavior.",
+      "regressions": "Build previously compiled chain-parameter callers from source."
+    },
+    "src/node/miner.cpp": {
+      "purpose": "Apply expiry to each transaction in a package before selecting it for the next block.",
+      "reused_api": "BlockAssembler package finality check and the shared candidate-height check.",
+      "ordinary_callers": "Ordinary packages and package ordering retain their existing checks. Descendants of expired marked transfers cannot be selected through a package.",
+      "regressions": "Try to assemble a block when the active tip is H, with a previously valid marked transfer and a descendant."
+    },
     "src/validation.cpp": {
-      "purpose": "On the isolated experiment/paymaster-regtest-expiry branch, compare inclusive DigiDollar transfer expiry with the unchanged reference node using an explicit Regtest-only trial activation at height 113.",
+      "purpose": "On the isolated experiment/paymaster-regtest-expiry branch, compare inclusive DigiDollar transfer expiry with the unchanged reference node using the Regtest-only transfer-expiry activation. Recheck expired entries and descendants in both relay pools when the active tip moves.",
       "reused_api": "DigiDollar deployment detection, transaction type and flag decoders, CTxIn sequence constants, ConnectBlock, mempool prechecks and the reorg filter.",
       "ordinary_callers": "Ordinary DGB transactions, legacy DigiDollar transfers, mints and redeems, and all public networks retain their established validity rules.",
       "regressions": "Submit identical blocks at H and H+1 to a reference node and the trial. Cover the pre-activation and unmarked controls, malformed sequence and locktime, marked opt-in replacement and altered signatures. The Paymaster integration allowlist continues to exclude this experimental consensus file."
@@ -453,7 +495,7 @@
       "regressions": "Real pool and manual-lock balance changes without ownership changes, known zero versus unknown, exact raw corruption repair, no signing or descriptor expansion while unavailable, confirmation-time loss of availability, wallet switching/destruction, ordinary encrypted-wallet unlock, Mint limits/privacy and Paymaster AUTO/ordinary DGB regressions. Fresh targeted Mint/WalletModel/test/layout-consumer compilation plus C++17 syntax and boundary fixtures; full product/platform builds remain operator checks."
     },
     "src/init.cpp": {
-      "purpose": "Review 6ad57a4 B-11: -addpaymaster was registered but never read; keep it accepted as a hidden argument so existing command lines still start, without advertising an effect.",
+      "purpose": "Review 6ad57a4 B-11: -addpaymaster was registered but never read; keep it accepted as a hidden argument so existing command lines still start, without advertising an effect. Register the isolated branch's Regtest-only transfer-expiry height option.",
       "reused_api": "Existing hidden_args mechanism.",
       "ordinary_callers": "No ordinary option changes; -addpaymaster disappears from -help and remains ignored.",
       "regressions": "Option parsing is unchanged; no behavior depended on the argument."
