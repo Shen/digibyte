@@ -74,6 +74,7 @@ static constexpr uint16_t LEGACY_DIRECT_PROTOCOL_VERSION{5};
 static constexpr uint16_t PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION{7};
 static constexpr uint16_t MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION{8};
 static constexpr uint16_t SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION{9};
+static constexpr uint16_t MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION{10};
 
 enum class CollaborativeSigningOrder : uint8_t {
     USER_FIRST,
@@ -88,10 +89,14 @@ constexpr bool IsSupportedDirectProtocolVersion(uint16_t version)
     return version == LEGACY_DIRECT_PROTOCOL_VERSION || version == PROTOCOL_VERSION;
 }
 
+constexpr bool IsMerchantVoucherDirectProtocolVersion(uint16_t version)
+{
+    return version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION || version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
+}
+
 constexpr bool IsRegtestOnlyDirectProtocolVersion(uint16_t version)
 {
-    return version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION ||
-           version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
+    return IsMerchantVoucherDirectProtocolVersion(version) || version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
 }
 
 /** SENDPMASTERS capability used by the outbound half of a short-lived

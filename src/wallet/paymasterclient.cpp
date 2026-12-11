@@ -88,13 +88,15 @@ uint256 CanonicalClientRequestHash(
     }
     const CScript recipient_script = input.batch_recipients.empty()
         ? GetScriptForDestination(CDigiDollarAddress{input.address}.GetDigiDollarDestination()) : CScript{};
-    const auto hash{CanonicalClientRequestHash(
+    const auto public_hash{CanonicalClientRequestHash(
         input.request_id, recipient_script,
         order_amount, DDCents{input.fee_cap}, inputs, input.mode,
         input.privacy, input.selection, input.maximum_attempts,
         input.subtract_fee, input.send_all, identity_key, descriptor, capability)};
-    if (input.merchant_voucher) return MerchantVoucherClientRequestHash(hash, GetMerchantVoucherSignatureHash(*input.merchant_voucher));
+    const auto hash = input.merchant_voucher
+        ? MerchantVoucherClientRequestHash(public_hash, GetMerchantVoucherSignatureHash(*input.merchant_voucher)) : public_hash;
     if (!input.batch_recipients.empty()) return SponsoredBatchClientRequestHash(hash, input.batch_recipients);
+    if (input.merchant_voucher) return hash;
     return input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
         ? ProviderFirstClientRequestHash(hash, input.previous_session_id) : hash;
 }
@@ -105,12 +107,13 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
 {
     if (input.identity_key || input.descriptor || input.capability) return std::nullopt;
     ClientPaymentOrder order;
+    order.batch_recipients = input.batch_recipients;
     if (input.merchant_voucher) {
-        order.version = ClientPaymentOrder::MERCHANT_VOUCHER_VERSION;
+        order.version = input.batch_recipients.empty() ? ClientPaymentOrder::MERCHANT_VOUCHER_VERSION
+                                                      : ClientPaymentOrder::MERCHANT_BATCH_VERSION;
         order.merchant_voucher_commitment = GetMerchantVoucherSignatureHash(*input.merchant_voucher);
     } else if (!input.batch_recipients.empty()) {
         order.version = ClientPaymentOrder::SPONSORED_BATCH_VERSION;
-        order.batch_recipients = input.batch_recipients;
     } else if (!input.previous_session_id.IsNull()) {
         order.version = ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION;
         order.previous_session_id = input.previous_session_id;
@@ -154,7 +157,7 @@ std::optional<ClientPaymentReplay> LoadClientPaymentReplay(
     // caller still has the original arguments. Any new selection below requires
     // a fully validated current order; unreadable metadata never grants it.
     if (selection_status == DatabaseReadStatus::FOUND && selection_order.version >= 2) {
-        const bool merchant{selection_order.version == ClientPaymentOrder::MERCHANT_VOUCHER_VERSION};
+        const bool merchant{selection_order.UsesMerchantVoucher()};
         const auto provider{input.merchant_voucher ? input.merchant_voucher->provider_id
                                                   : input.preferred_provider.value_or(uint256{})};
         const auto offer{merchant && !input.preferred_offer ? selection_order.preferred_offer
@@ -303,16 +306,19 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
     if (input.send_all && !input.subtract_fee)
         throw ApplicationError(ErrorKind::INVALID_INPUT, "send_all_spendable_dd requires subtract_paymaster_fee_from_amount");
     const bool restricted = input.identity_key || input.descriptor || input.capability;
-    if (!input.batch_recipients.empty() &&
-        (!input.address.empty() || restricted || input.merchant_voucher || !input.previous_session_id.IsNull() ||
+    const bool batch = !input.batch_recipients.empty();
+    if (batch &&
+        (!input.address.empty() || restricted || !input.previous_session_id.IsNull() ||
          input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST || input.mode != FeeMode::PAYMASTER ||
-         input.maximum_attempts != 1 || input.subtract_fee || input.send_all || !input.preferred_provider ||
+         input.maximum_attempts != 1 || input.subtract_fee || input.send_all ||
+         (!input.preferred_provider && !input.merchant_voucher) ||
          Params().GetChainType() != ChainType::REGTEST)) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_BATCH_OPTIONS");
     }
     if (input.merchant_voucher.has_value() != !input.invoice_commitment.IsNull() ||
         (input.merchant_voucher && (restricted || input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST ||
             input.mode != FeeMode::PAYMASTER || input.maximum_attempts != 1 || input.subtract_fee || input.send_all ||
+            batch != (input.merchant_voucher->version == MerchantVoucher::SPONSORED_BATCH_VERSION) ||
             !input.previous_session_id.IsNull() || input.merchant_voucher->invoice_commitment != input.invoice_commitment ||
             Params().GetChainType() != ChainType::REGTEST))) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_OPTIONS");
@@ -770,7 +776,8 @@ void ValidateClientQuotePreparation(ClientQuoteOperation& operation)
     if (!input.batch_recipients.empty()) {
         std::string error;
         const auto total = ValidatePaymentBatch(input.batch_recipients, Params(), error);
-        if (!total || total->value != input.payment || input.preferred_provider != input.provider_id ||
+        if (!total || total->value != input.payment ||
+            (input.preferred_provider && input.preferred_provider != input.provider_id) ||
             input.preferred_offer != input.offer_id) {
             throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_BATCH_OPTIONS" : error);
         }
@@ -938,8 +945,9 @@ OfferCandidate SelectMerchantInvoiceOffer(Manager& manager, const ClientPaymentO
     }
     std::string error;
     const bool allow_local = Params().GetChainType() == ChainType::REGTEST;
+    const auto batch_commitment = input.batch_recipients.empty() ? uint256{} : GetMerchantBatchCommitment(input.batch_recipients);
     const auto offer = BuildMerchantVoucherOffer(*announcement, voucher, Params().GenesisBlock().GetHash(),
-        input.invoice_commitment, recipient_script, payment, now, error, allow_local);
+        input.invoice_commitment, recipient_script, payment, now, error, allow_local, batch_commitment);
     if (!offer || !IsEndpointAllowedForPrivacyProfile(offer->endpoint, input.privacy, allow_local)) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE" : error);
     }
@@ -991,9 +999,11 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
     if (operation.input.merchant_voucher) {
         canonical_request_hash = MerchantVoucherClientRequestHash(canonical_request_hash,
             GetMerchantVoucherSignatureHash(*operation.input.merchant_voucher));
-    } else if (!operation.input.batch_recipients.empty()) {
+    }
+    if (!operation.input.batch_recipients.empty()) {
         canonical_request_hash = SponsoredBatchClientRequestHash(canonical_request_hash, operation.input.batch_recipients);
-    } else if (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+    } else if (!operation.input.merchant_voucher &&
+               operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash, operation.input.previous_session_id);
     }
     if (have_durable_session && IsTerminal(durable_session.state)) {

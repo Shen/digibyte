@@ -173,7 +173,7 @@ std::optional<OfferCandidate> BuildMerchantVoucherOffer(
     const Announcement& announcement, const MerchantVoucher& voucher,
     const uint256& genesis, const uint256& invoice_commitment,
     const CScript& recipient_script, DDCents amount, int64_t now,
-    std::string& error, bool allow_local_endpoint = false);
+    std::string& error, bool allow_local_endpoint = false, const uint256& batch_commitment = {});
 
 /** Rank public user-paid recovery tariffs against aggregate reserved inputs.
  * The fee is deducted; payment is the total wallet return across one or more

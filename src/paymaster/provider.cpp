@@ -192,7 +192,6 @@ bool ProviderBudgetReservation::HasValidRecipientBuckets() const
     if (recipient_bucket.IsNull()) return false;
     if (version == CURRENT_VERSION) return additional_recipient_buckets.empty();
     return version == SPONSORED_BATCH_VERSION && funding_model == FundingModel::SPONSORED &&
-           sponsorship_scope == SponsorshipScope::PUBLIC &&
            additional_recipient_buckets.size() < MAX_PAYMENT_BATCH_RECIPIENTS &&
            ValidRecipientBuckets(additional_recipient_buckets) &&
            std::find(additional_recipient_buckets.begin(), additional_recipient_buckets.end(), recipient_bucket) ==
@@ -742,7 +741,7 @@ static ProviderSafetyStatus EvaluateProviderSafetyForRecipients(const ProviderBu
         return status;
     }
     if (now <= 0 || proposed_network_fee.value <= 0 || !ValidRecipientBuckets(recipient_buckets) ||
-        (recipient_buckets.size() > 1 && (model != FundingModel::SPONSORED || scope != SponsorshipScope::PUBLIC))) {
+        (recipient_buckets.size() > 1 && model != FundingModel::SPONSORED)) {
         status.errors.push_back("PAYMASTER_INVALID_BUDGET_RESERVATION");
         return status;
     }

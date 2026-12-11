@@ -67,7 +67,7 @@ bool ValidIntentShape(const PaymentIntent& intent, const uint256& expected_genes
     if (!ValidateIntentRecipients(intent, binding_error)) return false;
     if (!ValidateSponsorshipBinding(intent.funding_model, intent.sponsorship_scope,
                                     0, DDCents{0}, intent.sponsorship_authorization_hash,
-                                    binding_error, intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) return false;
+                                    binding_error, intent.UsesMerchantVoucher())) return false;
     std::set<COutPoint> inputs;
     for (size_t i = 0; i < intent.user_dd_inputs.size(); ++i) {
         if (intent.user_dd_inputs[i].IsNull() || !inputs.insert(intent.user_dd_inputs[i]).second ||
@@ -101,7 +101,7 @@ bool ValidQuoteRequestShape(const PaymasterQuoteRequest& request, const uint256&
 {
     if (!ValidIntentShape(request.intent, expected_genesis, now, order) ||
         !QuoteVersionMatchesSigningOrder(request.version, request.intent, order)) return false;
-    if (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+    if (IsMerchantVoucherDirectProtocolVersion(request.version)) {
         return order == CollaborativeSigningOrder::PROVIDER_FIRST && !request.invoice_commitment.IsNull() &&
                !request.restricted_descriptor && !request.restricted_capability;
     }
@@ -128,7 +128,9 @@ uint256 GetCapacityControlHash(const PaymasterCapacityProof& proof,
 
 bool IsSponsoredBatchQuoteRequest(Span<const unsigned char> request)
 {
-    return request.size() >= sizeof(uint16_t) && ReadLE16(request.data()) == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
+    if (request.size() < sizeof(uint16_t)) return false;
+    const uint16_t version = ReadLE16(request.data());
+    return version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION || version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
 }
 
 uint256 GetChannelAuthHash(const ChannelChallenge& challenge)
@@ -225,7 +227,7 @@ static bool MatchesProviderFirstQuote(const ProviderFirstSignatureRequest& reque
            quote.version == PaymasterQuote::CURRENT_VERSION &&
            quote.sponsorship_scope == intent.sponsorship_scope &&
            quote.sponsorship_authorization_hash == intent.sponsorship_authorization_hash &&
-           (intent.sponsorship_authorization_hash.IsNull() == (request.version != MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION)) &&
+           (intent.sponsorship_authorization_hash.IsNull() == (!IsMerchantVoucherDirectProtocolVersion(request.version))) &&
            request.genesis_hash == quote.genesis_hash &&
            request.provider_id == intent.provider_id && request.provider_id == quote.provider_id &&
            request.request_id == intent.request_id && request.session_id == intent.session_id &&
@@ -615,12 +617,17 @@ bool ValidateQuoteRequestEnvelope(const PaymasterQuoteRequest& request,
         error = "PAYMASTER_INVALID_QUOTE_REQUEST";
         return false;
     }
-    if (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+    if (IsMerchantVoucherDirectProtocolVersion(request.version)) {
         const auto& intent{request.intent};
         if (!request.merchant_voucher || request.merchant_voucher->expires_at < intent.expires_at ||
             GetMerchantVoucherSignatureHash(*request.merchant_voucher) != intent.sponsorship_authorization_hash) {
             error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
             return false;
+        }
+        if (intent.IsSponsoredBatch()) {
+            return ValidateMerchantBatchVoucherTerms(*request.merchant_voucher, expected_genesis, intent.provider_id,
+                request.invoice_commitment, GetMerchantBatchCommitment(intent.batch_recipients),
+                intent.recipient_amount, now, error);
         }
         return ValidateMerchantVoucherTerms(*request.merchant_voucher, expected_genesis, intent.provider_id,
                                              request.invoice_commitment, intent.recipient_script,
@@ -715,8 +722,10 @@ bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
                                    CollaborativeSigningOrder order,
                                    std::string& error)
 {
-    if (response.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+    if (IsMerchantVoucherDirectProtocolVersion(response.version)) {
         if (order != CollaborativeSigningOrder::PROVIDER_FIRST ||
+            (response.version == MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION &&
+             (response.quote.funding_model != FundingModel::SPONSORED || response.quote.sponsorship_scope != SponsorshipScope::RESTRICTED)) ||
             !ValidateSponsorshipBinding(response.quote.funding_model, response.quote.sponsorship_scope,
                                         response.quote.fee_rate_bps, response.quote.service_fee,
                                         response.quote.sponsorship_authorization_hash, error, /*merchant_voucher=*/true)) {
@@ -747,6 +756,29 @@ bool ValidateQuoteResponseEnvelope(const PaymasterQuoteResponse& response,
     return true;
 }
 
+bool ValidateMerchantVoucherAuthorization(const PaymasterQuoteRequest& request,
+                                          const XOnlyPubKey& provider_identity_key, DGBSatoshis network_fee,
+                                          DDCents service_fee, int64_t now, std::string& error)
+{
+    const auto& intent = request.intent;
+    if (!request.merchant_voucher) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+        return false;
+    }
+    if (intent.IsSponsoredBatch()) {
+        if (service_fee.value != 0) {
+            error = "PAYMASTER_MERCHANT_VOUCHER_FEE";
+            return false;
+        }
+        return ValidateMerchantBatchVoucher(*request.merchant_voucher, provider_identity_key, intent.genesis_hash,
+            request.invoice_commitment, GetMerchantBatchCommitment(intent.batch_recipients),
+            intent.recipient_amount, network_fee, now, error);
+    }
+    return ValidateMerchantVoucher(*request.merchant_voucher, provider_identity_key, intent.genesis_hash,
+        request.invoice_commitment, intent.recipient_script, intent.recipient_amount,
+        intent.funding_model, network_fee, service_fee, now, error);
+}
+
 bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
                                     const PaymasterQuote& quote,
                                     const XOnlyPubKey& provider_identity_key,
@@ -754,7 +786,7 @@ bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
 {
     const auto& intent{request.intent};
     const auto& voucher{request.merchant_voucher};
-    if (request.version != MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION || !voucher) {
+    if (!IsMerchantVoucherDirectProtocolVersion(request.version) || !voucher) {
         error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
         return false;
     }
@@ -773,9 +805,7 @@ bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
         error = "PAYMASTER_MERCHANT_VOUCHER_TARIFF";
         return false;
     }
-    return ValidateMerchantVoucher(*voucher, provider_identity_key, intent.genesis_hash,
-                                   request.invoice_commitment, intent.recipient_script, intent.recipient_amount,
-                                   quote.funding_model, quote.network_fee, quote.service_fee, now, error);
+    return ValidateMerchantVoucherAuthorization(request, provider_identity_key, quote.network_fee, quote.service_fee, now, error);
 }
 
 bool ValidateSubmitEnvelope(const PaymasterSubmit& submit,

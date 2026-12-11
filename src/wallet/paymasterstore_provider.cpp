@@ -409,7 +409,7 @@ bool PaymasterStore::CommitProviderQuoteInternal(
         if (error.empty()) error = "PAYMASTER_INVALID_PROVIDER_QUOTE";
         return false;
     }
-    const bool merchant{request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION};
+    const bool merchant{IsMerchantVoucherDirectProtocolVersion(request.version)};
     if (merchant != (voucher != nullptr)) {
         error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
         return false;
@@ -1332,7 +1332,7 @@ bool PaymasterStore::AcceptClientAuthorization(
     }
 
     if (!already_accepted) {
-        if (quote_request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+        if (IsMerchantVoucherDirectProtocolVersion(quote_request.version)) {
             ClientPaymentOrder order;
             if (Params().GetChainType() != ChainType::REGTEST || !approval ||
                 batch.ReadPaymasterClientOrderWithStatus(session.request_id, order) != DatabaseReadStatus::FOUND ||
@@ -1734,7 +1734,7 @@ bool PaymasterStore::CommitProviderFirstSignature(
     if (!ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED,
             /*allow_historical_policy=*/retained || cancel, error)) return false;
 
-    const bool merchant{request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION};
+    const bool merchant{IsMerchantVoucherDirectProtocolVersion(request.version)};
     SponsorshipAuthorizationRecord redemption;
     if (merchant && (batch.ReadPaymasterSponsorshipAuthorizationWithStatus(
                          attempt.sponsorship_capability_hash, redemption) != DatabaseReadStatus::FOUND ||

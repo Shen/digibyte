@@ -135,6 +135,8 @@ bool FindSession(const UniValue& lookup,
                  DigiDollar::Paymaster::PaymentSession& session);
 
 std::vector<COutPoint> ParsePaymasterInputs(const UniValue& value);
+RPCArg PaymasterBatchRecipientsArg(std::string description);
+std::vector<DigiDollar::Paymaster::PaymentBatchRecipient> ParsePaymasterBatchRecipients(const UniValue& value);
 DigiDollar::Paymaster::ProviderPolicy ParseProviderPolicy(
     const UniValue& value);
 

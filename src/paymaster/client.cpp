@@ -90,8 +90,8 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const auto signing_order{order.SigningOrder()};
     const bool provider_first{signing_order == CollaborativeSigningOrder::PROVIDER_FIRST};
     const bool replacement{order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION};
-    const bool merchant{order.version == ClientPaymentOrder::MERCHANT_VOUCHER_VERSION};
-    const bool batch{order.version == ClientPaymentOrder::SPONSORED_BATCH_VERSION};
+    const bool merchant{order.UsesMerchantVoucher()};
+    const bool batch{order.IsSponsoredBatch()};
     const bool fixed_order{merchant || batch};
     if (batch) {
         const auto total = ValidatePaymentBatch(order.batch_recipients, /*minimum_dd=*/100, error);
@@ -137,12 +137,13 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
             order.requested_amount, order.maximum_service_fee, order.user_inputs,
             order.fee_mode, order.privacy, order.selection, order.maximum_attempts,
             order.subtract_fee, order.send_all, std::nullopt, std::nullopt, std::nullopt)};
-    const auto request_hash{batch ? SponsoredBatchClientRequestHash(public_request_hash, order.batch_recipients)
-        : merchant ? MerchantVoucherClientRequestHash(public_request_hash, order.merchant_voucher_commitment)
-        : provider_first ? ProviderFirstClientRequestHash(public_request_hash, order.previous_session_id) : public_request_hash};
+    const auto authorized_request{merchant ? MerchantVoucherClientRequestHash(public_request_hash, order.merchant_voucher_commitment)
+        : public_request_hash};
+    const auto request_hash{batch ? SponsoredBatchClientRequestHash(authorized_request, order.batch_recipients)
+        : merchant || !provider_first ? authorized_request : ProviderFirstClientRequestHash(authorized_request, order.previous_session_id)};
     if (request_hash != session.canonical_request_hash ||
         (intent && (!PaymentIntentMatchesSigningOrder(*intent, signing_order) || intent->genesis_hash != expected_genesis ||
-            merchant != (intent->version == PaymentIntent::MERCHANT_VOUCHER_VERSION) ||
+            merchant != (intent->UsesMerchantVoucher()) ||
             batch != intent->IsSponsoredBatch() ||
             (batch && (intent->batch_recipients != order.batch_recipients || intent->recipient_amount != order.requested_amount)) ||
             (merchant && (intent->sponsorship_authorization_hash != order.merchant_voucher_commitment ||
@@ -241,7 +242,7 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
         parameters.user_dd_inputs.empty() ||
         parameters.user_dd_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
         (!batch && !IsP2TR(parameters.recipient_script)) ||
-        (batch && (parameters.merchant_voucher || order != CollaborativeSigningOrder::PROVIDER_FIRST)) ||
+        (batch && order != CollaborativeSigningOrder::PROVIDER_FIRST) ||
         (!parameters.user_dd_change_script.empty() && !IsP2TR(parameters.user_dd_change_script)) ||
         offer.payment.value < 100 || offer.payment.value > MAX_DD_OUTPUT_CENTS ||
         offer.payment.value < terms.min_payment.value || offer.payment.value > terms.max_payment.value ||
@@ -267,9 +268,11 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
 
     PaymentIntent intent;
     if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
-        intent.version = batch ? PaymentIntent::SPONSORED_BATCH_VERSION
-            : parameters.merchant_voucher ? PaymentIntent::MERCHANT_VOUCHER_VERSION
-                                          : PaymentIntent::PROVIDER_FIRST_VERSION;
+        if (parameters.merchant_voucher) {
+            intent.version = batch ? PaymentIntent::MERCHANT_BATCH_VERSION : PaymentIntent::MERCHANT_VOUCHER_VERSION;
+        } else {
+            intent.version = batch ? PaymentIntent::SPONSORED_BATCH_VERSION : PaymentIntent::PROVIDER_FIRST_VERSION;
+        }
     }
     intent.genesis_hash = parameters.genesis_hash;
     intent.provider_id = offer.provider_id;
@@ -380,7 +383,7 @@ bool ValidateQuoteResponseForRequest(
         error = "PAYMASTER_QUOTE_RESPONSE_SESSION_MISMATCH";
         return false;
     }
-    if (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+    if (IsMerchantVoucherDirectProtocolVersion(request.version) &&
         !ValidateMerchantVoucherForQuote(request, response.quote, provider_identity_key, now, error)) return false;
     return ValidatePaymasterQuoteForClient(response.quote, request.intent, offer,
                                            provider_identity_key, maximum_service_fee,
@@ -472,7 +475,7 @@ std::optional<OfferCandidate> BuildMerchantVoucherOffer(
     const Announcement& announcement, const MerchantVoucher& voucher,
     const uint256& genesis, const uint256& invoice_commitment,
     const CScript& recipient_script, DDCents amount, int64_t now,
-    std::string& error, bool allow_local_endpoint)
+    std::string& error, bool allow_local_endpoint, const uint256& batch_commitment)
 {
     if (!announcement.SupportsMerchantVouchers()) {
         error = "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE";
@@ -501,8 +504,12 @@ std::optional<OfferCandidate> BuildMerchantVoucherOffer(
         service_fee = price->service_fee;
         total = price->total;
     }
-    if (!ValidateMerchantVoucher(voucher, announcement.identity_key, genesis, invoice_commitment, recipient_script,
-                                 amount, terms->funding_model, voucher.maximum_network_fee, service_fee, now, error)) return std::nullopt;
+    const bool valid = batch_commitment.IsNull()
+        ? ValidateMerchantVoucher(voucher, announcement.identity_key, genesis, invoice_commitment, recipient_script,
+            amount, terms->funding_model, voucher.maximum_network_fee, service_fee, now, error)
+        : ValidateMerchantBatchVoucher(voucher, announcement.identity_key, genesis, invoice_commitment, batch_commitment,
+            amount, voucher.maximum_network_fee, now, error);
+    if (!valid) return std::nullopt;
     return OfferCandidate{voucher.provider_id, announcement.identity_key, announcement.display_name,
         announcement.endpoint, announcement.sequence, std::min(announcement.expires_at, voucher.expires_at),
         negotiated, amount, service_fee, total, {}, 0};

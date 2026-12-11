@@ -98,14 +98,15 @@ voucher and prepares the offer. Review the provider, recipient amount, service
 fee and total before approving. **Clear** discards the payment draft so a
 separate payment can be composed.
 
-On Regtest, a public sponsored `requestpaymasterquote` can carry an ordered
-`recipients` array of `{address, amount_cents}` entries. Supply one exact
-`offer_id`, `signing_order: provider_first` and the selected DD inputs. The
-recipients share a public sponsored offer with zero DD service fee and a
-maximum total of 100,000 DD. The wallet commits their order and amounts before
-signing. The session returns them under `resume_order.recipients` with the
-expected output index for each recipient. Use `payment_confirmed` and the
-session `txid` to reconcile the whole payment.
+On Regtest, a sponsored `requestpaymasterquote` can carry an ordered
+`recipients` array of `{address, amount_cents}` entries. Supply
+`signing_order: provider_first` and the selected DD inputs. Public batches use
+an exact `offer_id`. Merchant batches use an `invoice_commitment` and the
+private voucher from `issuemerchantpaymastervoucher`, issued for the same
+ordered recipients. Both use zero DD service fee and a maximum total of
+100,000 DD. The session returns the bound amounts under
+`resume_order.recipients` with each expected output index. Use
+`payment_confirmed` and the session `txid` to reconcile the whole payment.
 
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the

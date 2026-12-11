@@ -67,6 +67,7 @@ struct PaymentIntent {
     static constexpr uint16_t PROVIDER_FIRST_VERSION{3};
     static constexpr uint16_t MERCHANT_VOUCHER_VERSION{4};
     static constexpr uint16_t SPONSORED_BATCH_VERSION{5};
+    static constexpr uint16_t MERCHANT_BATCH_VERSION{6};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -94,7 +95,8 @@ struct PaymentIntent {
     SelectionMode selection_mode{SelectionMode::LOWEST_TOTAL_COST};
     std::vector<PaymentBatchRecipient> batch_recipients;
 
-    bool IsSponsoredBatch() const { return version == SPONSORED_BATCH_VERSION; }
+    constexpr bool IsSponsoredBatch() const { return version == SPONSORED_BATCH_VERSION || version == MERCHANT_BATCH_VERSION; }
+    constexpr bool UsesMerchantVoucher() const { return version == MERCHANT_VOUCHER_VERSION || version == MERCHANT_BATCH_VERSION; }
 
     SERIALIZE_METHODS(PaymentIntent, obj)
     {
@@ -127,6 +129,8 @@ constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, Col
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
                (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::SPONSORED) ||
+               (intent.version == PaymentIntent::MERCHANT_BATCH_VERSION &&
+                intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
                (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
                 ((intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
                  (intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::USER_PAID)));

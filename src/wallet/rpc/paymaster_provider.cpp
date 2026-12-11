@@ -365,8 +365,9 @@ RPCHelpMan issuemerchantpaymastervoucher()
             HELP_REQUIRING_PASSPHRASE,
         {{"invoice", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Exact invoice terms", {
             {"commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "32-byte invoice commitment"},
-            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "DigiDollar recipient address"},
-            {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Exact recipient amount in DD cents"},
+            {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Single DigiDollar recipient address"},
+            {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Exact single recipient amount in DD cents"},
+            PaymasterBatchRecipientsArg("Ordered invoice recipients for a free merchant batch voucher. Replaces address and amount_cents"),
             {"maximum_network_fee_satoshis", RPCArg::Type::NUM, RPCArg::Optional::NO, "Maximum DGB subsidy in satoshis"},
             {"maximum_service_fee_cents", RPCArg::Type::NUM, RPCArg::Default{0}, "Maximum DD service fee in cents for the discounted tariff"},
             {"expires_in", RPCArg::Type::NUM, RPCArg::Optional::NO, "Voucher lifetime in seconds, up to 86400"},
@@ -375,7 +376,8 @@ RPCHelpMan issuemerchantpaymastervoucher()
         }}},
         RPCResult{RPCResult::Type::OBJ, "", "Signed invoice voucher", {
             {RPCResult::Type::STR_HEX, "voucher", "Canonical voucher bytes"},
-            {RPCResult::Type::STR, "invoice_uri", "DigiDollar invoice link with a commitment to the privately delivered voucher"},
+            {RPCResult::Type::STR, "invoice_uri", /*optional=*/true, "Single-recipient DigiDollar invoice link"},
+            {RPCResult::Type::STR_HEX, "batch_commitment", /*optional=*/true, "Commitment to the exact ordered batch recipients and their amounts"},
             {RPCResult::Type::STR_HEX, "provider_id", "Voucher issuer and sponsor"},
             {RPCResult::Type::NUM_TIME, "expires_at", "Exclusive expiry time"},
         }},
@@ -389,40 +391,61 @@ RPCHelpMan issuemerchantpaymastervoucher()
             if (!wallet) return UniValue::VNULL;
             const auto& invoice{request.params[0].get_obj()};
             RPCTypeCheckObj(invoice, {{"commitment", UniValue::VSTR}, {"address", UniValue::VSTR},
-                {"amount_cents", UniValue::VNUM}, {"maximum_network_fee_satoshis", UniValue::VNUM},
+                {"amount_cents", UniValue::VNUM}, {"recipients", UniValue::VARR}, {"maximum_network_fee_satoshis", UniValue::VNUM},
                 {"maximum_service_fee_cents", UniValue::VNUM},
                 {"expires_in", UniValue::VNUM}, {"label", UniValue::VSTR}, {"message", UniValue::VSTR}},
                 /*fAllowNull=*/true, /*fStrict=*/true);
-            const CDigiDollarAddress address{invoice.find_value("address").get_str()};
-            if (!address.IsValidForCurrentNetwork()) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid DigiDollar address");
+            std::optional<CDigiDollarAddress> address;
+            CScript recipient_script;
+            DDCents amount;
+            uint256 batch_commitment;
+            std::string error;
+            if (!invoice.find_value("recipients").isNull()) {
+                if (!invoice.find_value("address").isNull() || !invoice.find_value("amount_cents").isNull() ||
+                    !invoice.find_value("label").isNull() || !invoice.find_value("message").isNull()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_BATCH_OPTIONS");
+                }
+                const auto recipients = ParsePaymasterBatchRecipients(invoice.find_value("recipients"));
+                const auto total = ValidatePaymentBatch(recipients, Params(), error);
+                if (!total) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+                amount = *total;
+                batch_commitment = GetMerchantBatchCommitment(recipients);
+            } else {
+                address.emplace(invoice.find_value("address").get_str());
+                if (!address->IsValidForCurrentNetwork()) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid DigiDollar address");
+                recipient_script = GetScriptForDestination(address->GetDigiDollarDestination());
+                amount = DDCents{invoice.find_value("amount_cents").getInt<int64_t>()};
+            }
             const auto commitment{ParseHashV(invoice.find_value("commitment"), "commitment")};
             EnsureWalletIsUnlocked(*wallet);
-            std::string error;
             const auto& fee_cap{invoice.find_value("maximum_service_fee_cents")};
             const auto voucher{IssuePaymasterMerchantVoucher(*wallet, commitment,
-                GetScriptForDestination(address.GetDigiDollarDestination()),
-                DDCents{invoice.find_value("amount_cents").getInt<int64_t>()},
+                recipient_script, amount,
                 DGBSatoshis{invoice.find_value("maximum_network_fee_satoshis").getInt<int64_t>()},
                 DDCents{fee_cap.isNull() ? 0 : fee_cap.getInt<int64_t>()},
-                invoice.find_value("expires_in").getInt<int64_t>(), GetTime(), error)};
+                invoice.find_value("expires_in").getInt<int64_t>(), GetTime(), error, batch_commitment)};
             if (!voucher) throw JSONRPCError(RPC_WALLET_ERROR, error);
-            DigiDollarInvoiceURI payment_request;
-            payment_request.address = address.ToString();
-            payment_request.amount = voucher->amount;
-            if (!invoice.find_value("label").isNull()) payment_request.label = invoice.find_value("label").get_str();
-            if (!invoice.find_value("message").isNull()) payment_request.message = invoice.find_value("message").get_str();
-            payment_request.sponsor = voucher->provider_id;
-            payment_request.invoice_commitment = voucher->invoice_commitment;
-            payment_request.voucher_commitment = GetMerchantVoucherSignatureHash(*voucher);
-            payment_request.requires_sponsorship = voucher->funding_model == FundingModel::SPONSORED;
-            const auto link{FormatDigiDollarInvoiceURI(payment_request,
-                [](const std::string& value) { return CDigiDollarAddress{value}.IsValidForCurrentNetwork(); }, error)};
-            if (!link) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
             CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
             stream << *voucher;
             UniValue result{UniValue::VOBJ};
             result.pushKV("voucher", HexStr(MakeUCharSpan(stream)));
-            result.pushKV("invoice_uri", *link);
+            if (address) {
+                DigiDollarInvoiceURI payment_request;
+                payment_request.address = address->ToString();
+                payment_request.amount = voucher->amount;
+                if (!invoice.find_value("label").isNull()) payment_request.label = invoice.find_value("label").get_str();
+                if (!invoice.find_value("message").isNull()) payment_request.message = invoice.find_value("message").get_str();
+                payment_request.sponsor = voucher->provider_id;
+                payment_request.invoice_commitment = voucher->invoice_commitment;
+                payment_request.voucher_commitment = GetMerchantVoucherSignatureHash(*voucher);
+                payment_request.requires_sponsorship = voucher->funding_model == FundingModel::SPONSORED;
+                const auto link = FormatDigiDollarInvoiceURI(payment_request,
+                    [](const std::string& value) { return CDigiDollarAddress{value}.IsValidForCurrentNetwork(); }, error);
+                if (!link) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+                result.pushKV("invoice_uri", *link);
+            } else {
+                result.pushKV("batch_commitment", batch_commitment.GetHex());
+            }
             result.pushKV("provider_id", voucher->provider_id.GetHex());
             result.pushKV("expires_at", voucher->expires_at);
             return result;

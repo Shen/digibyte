@@ -40,13 +40,13 @@ constexpr bool DirectVersionMatchesSigningOrder(uint16_t version, CollaborativeS
  * signed response against this mode before they reuse that request. */
 constexpr CollaborativeSigningOrder SigningOrderForDirectVersion(uint16_t version)
 {
-    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION || version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION ||
-        version == SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION
+    return version == PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION || IsRegtestOnlyDirectProtocolVersion(version)
         ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
 }
 
 constexpr uint16_t ProviderFirstQuoteVersion(const PaymentIntent& intent)
 {
+    if (intent.version == PaymentIntent::MERCHANT_BATCH_VERSION) return MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
     if (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION) return SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
     return intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION
         ? MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION : PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
@@ -232,7 +232,7 @@ struct PaymasterQuoteRequest {
         READWRITE(obj.version, obj.intent,
                   Using<OptionalFieldFormatter<RestrictedServiceDescriptor>>(obj.restricted_descriptor),
                   Using<OptionalFieldFormatter<SponsorshipCapability>>(obj.restricted_capability));
-        if (obj.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+        if (IsMerchantVoucherDirectProtocolVersion(obj.version)) {
             READWRITE(obj.invoice_commitment, Using<OptionalFieldFormatter<MerchantVoucher>>(obj.merchant_voucher));
         } else {
             SER_READ(obj, obj.invoice_commitment.SetNull());
@@ -450,6 +450,9 @@ bool ValidateMerchantVoucherForQuote(const PaymasterQuoteRequest& request,
                                     const PaymasterQuote& quote,
                                     const XOnlyPubKey& provider_identity_key,
                                     int64_t now, std::string& error);
+bool ValidateMerchantVoucherAuthorization(const PaymasterQuoteRequest& request,
+                                          const XOnlyPubKey& provider_identity_key, DGBSatoshis network_fee,
+                                          DDCents service_fee, int64_t now, std::string& error);
 bool ValidateSubmitEnvelope(const PaymasterSubmit& submit,
                             const uint256& expected_genesis,
                             std::string& error);

@@ -278,7 +278,8 @@ bool CheckPaymasterProviderPolicyActivation(const ProviderPolicy& policy, std::s
 
 std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     CWallet& wallet, const uint256& invoice, const CScript& recipient, DDCents amount,
-    DGBSatoshis maximum_network_fee, DDCents maximum_service_fee, int64_t lifetime, int64_t now, std::string& error)
+    DGBSatoshis maximum_network_fee, DDCents maximum_service_fee, int64_t lifetime, int64_t now, std::string& error,
+    const uint256& batch_commitment)
 {
     LOCK(wallet.cs_wallet);
     if (!CheckPaymasterProviderRestoreGuard(wallet, error)) return std::nullopt;
@@ -291,6 +292,10 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
         return std::nullopt;
     }
     if (!CheckPaymasterProviderPolicyActivation(policy, error) || !ValidateProviderSafetyPolicy(safety, policy, error)) {
+        return std::nullopt;
+    }
+    if (!batch_commitment.IsNull() && (policy.UsesMerchantTariff() || maximum_service_fee.value != 0)) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_POLICY";
         return std::nullopt;
     }
     const auto fee = GetProviderNetworkFee(policy, error);
@@ -327,7 +332,10 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     voucher.funding_model = model;
     voucher.maximum_network_fee = maximum_network_fee;
     voucher.maximum_service_fee = maximum_service_fee;
-    if (policy.UsesMerchantTariff()) {
+    if (!batch_commitment.IsNull()) {
+        voucher.version = MerchantVoucher::SPONSORED_BATCH_VERSION;
+        voucher.terms_commitment = batch_commitment;
+    } else if (policy.UsesMerchantTariff()) {
         voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
         const auto policy_hash{GetProviderPolicyHash(policy)};
         voucher.terms_commitment = GetMerchantTariffId(policy_hash, GetOfferId(identity, policy_hash, model),
@@ -336,8 +344,10 @@ std::optional<MerchantVoucher> IssuePaymasterMerchantVoucher(
     voucher.issued_at = now;
     voucher.expires_at = SaturatingAddSeconds(now, lifetime);
     voucher.issuer_signature.resize(64);
-    if (!ValidateMerchantVoucherTerms(voucher, voucher.genesis_hash, identity.provider_id, invoice,
-                                      recipient, amount, model, now, error)) return std::nullopt;
+    const bool valid_terms = batch_commitment.IsNull()
+        ? ValidateMerchantVoucherTerms(voucher, voucher.genesis_hash, identity.provider_id, invoice, recipient, amount, model, now, error)
+        : ValidateMerchantBatchVoucherTerms(voucher, voucher.genesis_hash, identity.provider_id, invoice, batch_commitment, amount, now, error);
+    if (!valid_terms) return std::nullopt;
     if (!issuer.SignSchnorr(GetMerchantVoucherSignatureHash(voucher), voucher.issuer_signature, nullptr, GetRandHash())) {
         error = "PAYMASTER_MERCHANT_VOUCHER_SIGNING";
         return std::nullopt;

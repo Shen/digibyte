@@ -139,33 +139,21 @@ void ReadPaymentVoucher(const UniValue& encoded, const std::optional<DigiDollarI
 
 void ReadSponsoredBatch(const UniValue& options, QuoteParameters& input)
 {
-    const auto& recipients = options.find_value("recipients");
-    if (!input.offer_id || !options.find_value("address").isNull() || !options.find_value("amount_cents").isNull() ||
-        !options.find_value("invoice_uri").isNull() || !options.find_value("invoice_commitment").isNull() ||
-        !options.find_value("merchant_voucher").isNull()) {
+    if ((!input.offer_id && options.find_value("merchant_voucher").isNull()) ||
+        !options.find_value("address").isNull() || !options.find_value("amount_cents").isNull() ||
+        !options.find_value("invoice_uri").isNull()) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_BATCH_OPTIONS");
     }
-    if (recipients.size() < 2 || recipients.size() > MAX_PAYMENT_BATCH_RECIPIENTS) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_BATCH_RECIPIENT_COUNT");
-    }
-    input.batch_recipients.reserve(recipients.size());
-    for (const auto& entry : recipients.getValues()) {
-        RPCTypeCheckObj(entry,
-            {{"address", UniValueType(UniValue::VSTR)}, {"amount_cents", UniValueType(UniValue::VNUM)}},
-            /*fAllowNull=*/false, /*fStrict=*/true);
-        const CDigiDollarAddress address{entry.find_value("address").get_str()};
-        if (!address.IsValidForCurrentNetwork()) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid DigiDollar batch recipient address for this network");
-        }
-        input.batch_recipients.push_back({GetScriptForDestination(address.GetDigiDollarDestination()),
-            DDCents{entry.find_value("amount_cents").getInt<int64_t>()}});
-    }
+    input.batch_recipients = ParsePaymasterBatchRecipients(options.find_value("recipients"));
     std::string error;
     const auto total = ValidatePaymentBatch(input.batch_recipients, Params(), error);
     if (!total) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
     input.payment = total->value;
-    input.preferred_provider = input.provider_id;
-    input.preferred_offer = input.offer_id;
+    if (input.offer_id) {
+        input.preferred_provider = input.provider_id;
+        input.preferred_offer = input.offer_id;
+    }
+    if (!options.find_value("invoice_commitment").isNull()) input.invoice_commitment = ParseHashO(options, "invoice_commitment");
     if (options.find_value("maximum_provider_attempts").isNull()) input.maximum_attempts = 1;
 }
 } // namespace
@@ -350,13 +338,8 @@ RPCHelpMan getpaymasteroffers()
 
 RPCHelpMan requestpaymasterquote()
 {
-    const RPCArg batch_recipients{"recipients", RPCArg::Type::ARR, RPCArg::Optional::OMITTED,
-        "Ordered recipients for one public sponsored Regtest payment. Requires provider_first and an exact offer_id. Replaces address and amount_cents", {
-            {"recipient", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "One batch recipient", {
-                {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "DigiDollar recipient address"},
-                {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Exact recipient amount in DD cents"},
-            }},
-        }};
+    const auto batch_recipients = PaymasterBatchRecipientsArg(
+        "Ordered recipients for one sponsored Regtest payment. Requires provider_first and either a public offer_id or a merchant batch voucher. Replaces address and amount_cents");
     return RPCHelpMan{
         "requestpaymasterquote",
         "Prepare or resume one idempotent Paymaster quote request. The call never waits for the network.\n",

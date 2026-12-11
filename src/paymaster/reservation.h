@@ -82,6 +82,7 @@ struct ClientPaymentOrder {
     static constexpr uint16_t PROVIDER_FIRST_REPLACEMENT_VERSION{4};
     static constexpr uint16_t MERCHANT_VOUCHER_VERSION{5};
     static constexpr uint16_t SPONSORED_BATCH_VERSION{6};
+    static constexpr uint16_t MERCHANT_BATCH_VERSION{7};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -104,10 +105,13 @@ struct ClientPaymentOrder {
     uint256 merchant_voucher_commitment;
     std::vector<PaymentBatchRecipient> batch_recipients;
 
+    bool IsSponsoredBatch() const { return version == SPONSORED_BATCH_VERSION || version == MERCHANT_BATCH_VERSION; }
+    bool UsesMerchantVoucher() const { return version == MERCHANT_VOUCHER_VERSION || version == MERCHANT_BATCH_VERSION; }
+
     CollaborativeSigningOrder SigningOrder() const
     {
         return version == PROVIDER_FIRST_VERSION || version == PROVIDER_FIRST_REPLACEMENT_VERSION ||
-            version == MERCHANT_VOUCHER_VERSION || version == SPONSORED_BATCH_VERSION
+            UsesMerchantVoucher() || IsSponsoredBatch()
             ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
     }
 
@@ -122,8 +126,8 @@ struct ClientPaymentOrder {
                   obj.maximum_attempts, obj.subtract_fee, obj.send_all);
         if (obj.version >= 2) READWRITE(obj.preferred_provider, obj.preferred_offer);
         if (obj.version >= PROVIDER_FIRST_REPLACEMENT_VERSION) READWRITE(obj.previous_session_id);
-        if (obj.version == MERCHANT_VOUCHER_VERSION) READWRITE(obj.merchant_voucher_commitment);
-        if (obj.version == SPONSORED_BATCH_VERSION) {
+        if (obj.UsesMerchantVoucher()) READWRITE(obj.merchant_voucher_commitment);
+        if (obj.IsSponsoredBatch()) {
             READWRITE(Using<BoundedVectorFormatter<MAX_PAYMENT_BATCH_RECIPIENTS>>(obj.batch_recipients));
         } else {
             SER_READ(obj, obj.batch_recipients.clear());

@@ -19,6 +19,14 @@ receipt became unconfirmed on block invalidation and returned with the same
 TXID and outputs when the block was reconsidered. The provider recorded one
 miner-fee event matching the confirmed transaction.
 
+The merchant batch variant passed 168 focused native tests and
+`wallet_paymaster_failover.py --descriptors --merchant-batch`. The voucher's
+signature binds the ordered recipients. Reordering the invoice failed before
+quote preparation. A second wallet with separate funded inputs attempted to
+redeem the first wallet's active voucher and received no quote. Its unsigned
+request closed safely. The first wallet paid both recipients in one confirmed
+transaction and retained the same receipt through the reorg test.
+
 ## Merchant invoice voucher vectors (2026-12-11)
 
 A focused Windows x64 Release rebuild passed three native wire cases with

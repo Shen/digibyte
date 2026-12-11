@@ -501,6 +501,39 @@ std::vector<COutPoint> ParsePaymasterInputs(const UniValue& value)
     return inputs;
 }
 
+RPCArg PaymasterBatchRecipientsArg(std::string description)
+{
+    return {"recipients", RPCArg::Type::ARR, RPCArg::Optional::OMITTED, std::move(description), {
+        {"recipient", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "One batch recipient", {
+            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "DigiDollar recipient address"},
+            {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Exact recipient amount in DD cents"},
+        }},
+    }};
+}
+
+std::vector<DigiDollar::Paymaster::PaymentBatchRecipient> ParsePaymasterBatchRecipients(const UniValue& value)
+{
+    using namespace DigiDollar::Paymaster;
+    const auto& recipients = value.get_array();
+    if (recipients.size() < 2 || recipients.size() > MAX_PAYMENT_BATCH_RECIPIENTS) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_BATCH_RECIPIENT_COUNT");
+    }
+    std::vector<PaymentBatchRecipient> parsed;
+    parsed.reserve(recipients.size());
+    for (const auto& entry : recipients.getValues()) {
+        RPCTypeCheckObj(entry,
+            {{"address", UniValueType(UniValue::VSTR)}, {"amount_cents", UniValueType(UniValue::VNUM)}},
+            /*fAllowNull=*/false, /*fStrict=*/true);
+        const CDigiDollarAddress address{entry.find_value("address").get_str()};
+        if (!address.IsValidForCurrentNetwork()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid DigiDollar batch recipient address for this network");
+        }
+        parsed.push_back({GetScriptForDestination(address.GetDigiDollarDestination()),
+            DDCents{entry.find_value("amount_cents").getInt<int64_t>()}});
+    }
+    return parsed;
+}
+
 
 DigiDollar::Paymaster::ProviderPolicy ParseProviderPolicy(const UniValue& value)
 {

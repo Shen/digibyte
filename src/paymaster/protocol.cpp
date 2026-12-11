@@ -250,7 +250,7 @@ bool ValidateSponsoredBatchQuoteOutputs(const PaymentIntent& intent,
     const auto& outputs = quote.unsigned_transaction.vout;
     const size_t dd_output_count = intent.batch_recipients.size() + dd_change;
     if (!intent.IsSponsoredBatch() || quote.funding_model != FundingModel::SPONSORED ||
-        quote.sponsorship_scope != SponsorshipScope::PUBLIC || quote.service_fee.value != 0 ||
+        quote.sponsorship_scope != intent.sponsorship_scope || quote.service_fee.value != 0 ||
         quote.reserved_carrier || quote.carrier_return_script || quote.provider_fee_script ||
         outputs.size() != dd_output_count + quote.dgb_change_script.has_value() + 1 ||
         outputs.back().nValue != 0 || outputs.back().scriptPubKey.empty() ||
@@ -343,7 +343,7 @@ bool ValidatePaymentIntent(const PaymentIntent& intent,
     }
     if (!ValidateSponsorshipBinding(intent.funding_model, intent.sponsorship_scope,
                                     0, DDCents{0}, intent.sponsorship_authorization_hash, error,
-                                    intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
+                                    intent.UsesMerchantVoucher())) {
         return false;
     }
     std::set<COutPoint> unique_inputs;
@@ -378,7 +378,7 @@ bool ValidatePaymasterQuote(const PaymasterQuote& quote,
 {
     if (!ValidateQuoteBinding(quote, intent, provider_identity_key, error)) return false;
     if (quote.policy_hash != GetProviderPolicyHash(policy) ||
-        policy.UsesMerchantVouchers() != (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
+        policy.UsesMerchantVouchers() != (intent.UsesMerchantVoucher())) {
         error = "PAYMASTER_QUOTE_BINDING_MISMATCH";
         return false;
     }
@@ -431,7 +431,7 @@ bool ValidatePaymasterQuoteForClient(const PaymasterQuote& quote,
         !ValidateSponsorshipBinding(quote.funding_model, quote.sponsorship_scope,
                                     quote.fee_rate_bps, quote.service_fee,
                                     quote.sponsorship_authorization_hash, binding_error,
-                                    intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION)) {
+                                    intent.UsesMerchantVoucher())) {
         error = binding_error.empty() ? "PAYMASTER_QUOTE_FEE_MISMATCH" : binding_error;
         return false;
     }
@@ -461,7 +461,7 @@ bool PreflightProviderQuoteRequest(
     if (now <= 0 || intent.policy_hash != GetProviderPolicyHash(policy) ||
         !PolicyAllowsFundingModel(policy, intent.funding_model) ||
         policy.sponsorship_scope != intent.sponsorship_scope ||
-        policy.UsesMerchantVouchers() != (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) ||
+        policy.UsesMerchantVouchers() != (IsMerchantVoucherDirectProtocolVersion(request.version)) ||
         user_inputs.size() != intent.user_dd_inputs.size()) {
         error = "PAYMASTER_INVALID_QUOTE_BUILD_PARAMETERS";
         return false;

@@ -271,7 +271,7 @@ bool DecodePaymasterAuthorizationArtifacts(
     if (!QuoteVersionMatchesSigningOrder(request.version, intent, order) ||
         !QuoteVersionMatchesSigningOrder(response.version, intent, order) ||
         !PaymentIntentMatchesSigningOrder(intent, order) ||
-        (request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION &&
+        (IsMerchantVoucherDirectProtocolVersion(request.version) &&
          !ValidateRedactedQuoteRequestEnvelope(request, intent.genesis_hash, quote.created_at, order, error)) ||
         quote.version != PaymasterQuote::CURRENT_VERSION ||
         response.request_id != intent.request_id ||

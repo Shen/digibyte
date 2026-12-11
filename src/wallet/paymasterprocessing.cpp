@@ -2344,7 +2344,7 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     }
 
     const auto order{SigningOrderForDirectVersion(quote_request->version)};
-    const bool merchant{quote_request->version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION};
+    const bool merchant{IsMerchantVoucherDirectProtocolVersion(quote_request->version)};
     if (merchant != readiness.policy.UsesMerchantVouchers()) {
         return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_MERCHANT_VOUCHER_POLICY", "quote");
     }
@@ -2362,9 +2362,8 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     }
     std::optional<SponsorshipAuthorizationRecord> sponsorship;
     const auto& voucher{quote_request->merchant_voucher};
-    if (merchant && !ValidateMerchantVoucher(*voucher, readiness.identity.identity_key, Params().GenesisBlock().GetHash(),
-            quote_request->invoice_commitment, quote_request->intent.recipient_script, quote_request->intent.recipient_amount,
-            quote_request->intent.funding_model, voucher->maximum_network_fee, voucher->maximum_service_fee, now, error)) {
+    if (merchant && !ValidateMerchantVoucherAuthorization(*quote_request, readiness.identity.identity_key,
+            voucher->maximum_network_fee, voucher->maximum_service_fee, now, error)) {
         return RejectProviderMessage(*context.paymaster, direct, error, "quote");
     }
     const bool restricted = !merchant && quote_request->intent.funding_model == FundingModel::SPONSORED &&
