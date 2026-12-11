@@ -18,9 +18,13 @@
 #include <paymaster/psbt.h>
 #include <paymaster/validation.h>
 #include <paymaster/wire.h>
+#include <policy/policy.h>
+#include <policy/rbf.h>
 #include <random.h>
 #include <streams.h>
 #include <tinyformat.h>
+#include <txmempool.h>
+#include <util/overflow.h>
 #include <util/time.h>
 #include <version.h>
 #include <wallet/paymasteridentity.h>
@@ -1825,6 +1829,157 @@ bool PaymasterStore::CommitProviderFirstSignature(
     }
     if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, /*authorization_may_exist=*/true, error)) return false;
     durable_response = std::move(attempt.provider_signed_result);
+    return true;
+}
+
+bool paymaster_store::internal::CheckFeeReplacementRelay(CTxMemPool& pool, const PaymasterFeeReplacementTerms& terms,
+    const CollaborativePSBTTemplate& trusted, std::string& error)
+{
+    LOCK(pool.cs);
+    const auto predecessor = pool.GetIter(terms.predecessor_txid);
+    if (!predecessor) {
+        error = "PAYMASTER_REPLACEMENT_PREDECESSOR_NOT_IN_MEMPOOL";
+        return false;
+    }
+    if ((*predecessor)->GetFee() != terms.predecessor_fee.value) {
+        error = "PAYMASTER_REPLACEMENT_PREDECESSOR_FEE";
+        return false;
+    }
+    if (IsRBFOptIn((*predecessor)->GetTx(), pool) != RBFTransactionState::REPLACEABLE_BIP125) {
+        error = "PAYMASTER_REPLACEMENT_PREDECESSOR_RBF";
+        return false;
+    }
+    CMutableTransaction signed_shape{*trusted.psbt.tx};
+    for (auto& input : signed_shape.vin) input.scriptWitness.stack.emplace_back(64);
+    const CTransaction candidate{std::move(signed_shape)};
+    if (GetTransactionWeight(candidate) > MAX_STANDARD_TX_WEIGHT) {
+        error = "PAYMASTER_REPLACEMENT_RELAY_POLICY";
+        return false;
+    }
+    const auto vsize = static_cast<uint32_t>(GetVirtualTransactionSize(candidate));
+    const CFeeRate fee_rate{terms.network_fee.value, vsize};
+    CTxMemPool::setEntries direct_conflicts{*predecessor};
+    CTxMemPool::setEntries conflicts;
+    if (fee_rate < pool.GetMinFee() || GetEntriesForConflicts(candidate, pool, direct_conflicts, conflicts) ||
+        PaysMoreThanConflicts(direct_conflicts, fee_rate, candidate.GetHash())) {
+        error = "PAYMASTER_REPLACEMENT_RELAY_POLICY";
+        return false;
+    }
+    CAmount conflicting_fees{0};
+    for (const auto& conflict : conflicts) {
+        if (AdditionOverflow(conflicting_fees, conflict->GetModifiedFee())) {
+            error = "PAYMASTER_REPLACEMENT_RELAY_POLICY";
+            return false;
+        }
+        conflicting_fees += conflict->GetModifiedFee();
+    }
+    if (!MoneyRange(conflicting_fees) ||
+        PaysForRBF(conflicting_fees, terms.network_fee.value, vsize, pool.m_incremental_relay_feerate, candidate.GetHash())) {
+        error = "PAYMASTER_REPLACEMENT_RELAY_POLICY";
+        return false;
+    }
+    return true;
+}
+
+bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApproval& approval,
+    int64_t now, PaymasterFeeReplacementResponse& durable_response, std::string& error)
+{
+    error.clear();
+    durable_response = {};
+    if (Params().GetChainType() != ChainType::REGTEST || now <= 0) {
+        error = "PAYMASTER_REPLACEMENT_NOT_ACTIVE";
+        return false;
+    }
+    LOCK(m_wallet.cs_wallet);
+    LOCK(cs_main);
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    WalletBatch batch{m_wallet.GetDatabase()};
+    PaymentSession session;
+    ProviderAttempt attempt;
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    CollaborativePSBTTemplate original;
+    if (!GetSessionBySessionId(approval.session_id, session) || !session.provider_side || session.attempt_ids.size() != 1 ||
+        !session.final_txid.IsNull() || !session.recovery_txid.IsNull() ||
+        batch.ReadPaymasterAttemptWithStatus(session.attempt_ids.front(), attempt) != DatabaseReadStatus::FOUND ||
+        attempt.provider_signed_at <= 0 || !LoadAttemptAuthorizationArtifacts(attempt, request, quote, original, error)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
+        return false;
+    }
+    PaymasterFeeReplacementHistory history;
+    std::vector<uint256> variants;
+    const auto history_status = batch.ReadPaymasterFeeReplacementHistory(attempt.commit_key, history);
+    if (history_status == DatabaseReadStatus::NOT_FOUND) {
+        history.commit_key = attempt.commit_key;
+    } else if (history_status != DatabaseReadStatus::FOUND ||
+        !ValidatePaymasterFeeReplacementHistory(history, request.intent, quote.quote, original,
+            attempt.provider_identity_key, now, variants, error)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+    const uint256 approval_id = GetPaymasterFeeReplacementApprovalId(approval);
+    for (const auto& variant : history.variants) {
+        if (variant.response && variant.response->approval_id == approval_id) {
+            durable_response = *variant.response;
+            return true;
+        }
+    }
+
+    if (history.variants.size() >= PaymasterFeeReplacementHistory::MAX_VARIANTS ||
+        approval.terms.predecessor_txid != (variants.empty() ? attempt.unsigned_txid : variants.back()) ||
+        approval.terms.predecessor_fee != (variants.empty() ? quote.quote.network_fee : history.variants.back().approval.terms.network_fee)) {
+        error = "PAYMASTER_REPLACEMENT_PREDECESSOR";
+        return false;
+    }
+    node::NodeContext* node = m_wallet.chain().context();
+    ProviderPolicy policy;
+    ProviderSettings settings;
+    ProviderSafetyPolicy safety;
+    ProviderBudgetLedger ledger;
+    CollaborativePSBTTemplate replacement;
+    if (!node || !node->mempool || !batch.ReadPaymasterSettings(settings) || !settings.enabled ||
+        !batch.ReadPaymasterPolicy(policy) || settings.policy_hash != GetProviderPolicyHash(policy) ||
+        request.intent.policy_hash != settings.policy_hash || !batch.ReadPaymasterProviderSafetyPolicy(safety) ||
+        !batch.ReadPaymasterProviderBudgetLedger(ledger) ||
+        !ValidateProviderSafetyPolicy(safety, policy, error) ||
+        !ValidateProviderBudgetState(attempt, safety, ledger, BudgetReservationState::RESERVED, true, error) ||
+        !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error) ||
+        !ValidatePaymasterFeeReplacementApproval(approval, request.intent, quote.quote, original, now, replacement, error) ||
+        !CheckFeeReplacementRelay(*node->mempool, approval.terms, replacement, error) ||
+        !ReserveProviderReplacementBudget(ledger, safety, attempt.commit_key, approval.terms.network_fee,
+            request.intent.maximum_replacement_fee, now, error)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_PROVIDER_NOT_READY";
+        return false;
+    }
+    auto psbt = replacement.psbt;
+    CKey key;
+    ProviderIdentityRecord identity;
+    if (!GetPaymasterIdentityKey(m_wallet, key, identity, error) ||
+        !SignCollaborativePSBTForParty(m_wallet, psbt, replacement, SigningParty::PROVIDER,
+            CollaborativeSigningOrder::PROVIDER_FIRST, approval.expires_at - 1, error)) return false;
+
+    PaymasterFeeReplacementResponse candidate;
+    candidate.genesis_hash = approval.genesis_hash;
+    candidate.provider_id = identity.provider_id;
+    candidate.session_id = approval.session_id;
+    candidate.approval_id = approval_id;
+    candidate.signed_at = GetTime();
+    candidate.provider_psbt = CanonicalBytes(psbt);
+    PartiallySignedTransaction verified;
+    if (!key.SignSchnorr(GetPaymasterFeeReplacementResponseHash(candidate), candidate.identity_signature, nullptr, GetRandHash()) ||
+        !ValidatePaymasterFeeReplacementResponse(candidate, approval, request.intent, quote.quote, original,
+            attempt.provider_identity_key, candidate.signed_at, verified, error)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_SIGNATURE";
+        return false;
+    }
+
+    history.variants.push_back({approval, candidate, {}});
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterFeeReplacementHistory(history) || !batch.WritePaymasterProviderBudgetLedger(ledger)) {
+        return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    }
+    if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, /*authorization_may_exist=*/true, error)) return false;
+    durable_response = std::move(candidate);
     return true;
 }
 

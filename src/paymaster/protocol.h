@@ -94,9 +94,12 @@ struct PaymentIntent {
     PrivacyProfile privacy_profile{PrivacyProfile::STANDARD};
     SelectionMode selection_mode{SelectionMode::LOWEST_TOTAL_COST};
     std::vector<PaymentBatchRecipient> batch_recipients;
+    DGBSatoshis maximum_replacement_fee;
 
-    constexpr bool IsSponsoredBatch() const { return version == SPONSORED_BATCH_VERSION || version == MERCHANT_BATCH_VERSION; }
-    constexpr bool UsesMerchantVoucher() const { return version == MERCHANT_VOUCHER_VERSION || version == MERCHANT_BATCH_VERSION; }
+    constexpr bool AllowsFeeReplacement() const { return (version & FEE_REPLACEMENT_VERSION_FLAG) != 0; }
+    constexpr uint16_t BaseVersion() const { return version & ~FEE_REPLACEMENT_VERSION_FLAG; }
+    constexpr bool IsSponsoredBatch() const { return BaseVersion() == SPONSORED_BATCH_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
+    constexpr bool UsesMerchantVoucher() const { return BaseVersion() == MERCHANT_VOUCHER_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
 
     SERIALIZE_METHODS(PaymentIntent, obj)
     {
@@ -117,21 +120,27 @@ struct PaymentIntent {
         } else {
             SER_READ(obj, obj.batch_recipients.clear());
         }
+        if (obj.AllowsFeeReplacement()) {
+            READWRITE(obj.maximum_replacement_fee);
+        } else {
+            SER_READ(obj, obj.maximum_replacement_fee = DGBSatoshis{});
+        }
     }
 };
 
 constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, CollaborativeSigningOrder order)
 {
+    const uint16_t base_version = intent.BaseVersion();
     switch (order) {
     case CollaborativeSigningOrder::USER_FIRST: return intent.version == PaymentIntent::CURRENT_VERSION;
     case CollaborativeSigningOrder::PROVIDER_FIRST:
-        return (intent.version == PaymentIntent::PROVIDER_FIRST_VERSION &&
+        return (base_version == PaymentIntent::PROVIDER_FIRST_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
-               (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION &&
+               (base_version == PaymentIntent::SPONSORED_BATCH_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::SPONSORED) ||
-               (intent.version == PaymentIntent::MERCHANT_BATCH_VERSION &&
+               (base_version == PaymentIntent::MERCHANT_BATCH_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
-               (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
+               (base_version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
                 ((intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
                  (intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::USER_PAID)));
     }
@@ -218,6 +227,36 @@ struct ProviderQuoteBuildParameters {
     int64_t retry_until{0};
 };
 
+/** Approval of one exact replacement. The input proofs authenticate the
+ * approval and disclose no transaction signatures or voucher authority. */
+struct PaymasterFeeReplacementApproval {
+    static constexpr uint16_t CURRENT_VERSION{1};
+
+    uint16_t version{CURRENT_VERSION};
+    uint256 genesis_hash;
+    PaymasterId provider_id;
+    uint256 session_id;
+    uint256 original_template_commitment;
+    PaymasterFeeReplacementTerms terms;
+    uint256 replacement_commitment;
+    int64_t expires_at{0};
+    std::vector<UserInputControlProof> input_approvals;
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementApproval, obj)
+    {
+        READWRITE(obj.version, obj.genesis_hash, obj.provider_id, obj.session_id,
+                  obj.original_template_commitment, obj.terms, obj.replacement_commitment,
+                  obj.expires_at, Using<BoundedVectorFormatter<MAX_PAYMENT_INTENT_INPUTS>>(obj.input_approvals));
+    }
+};
+
+uint256 GetPaymasterFeeReplacementApprovalHash(const PaymasterFeeReplacementApproval& approval,
+                                              const COutPoint& input);
+uint256 GetPaymasterFeeReplacementApprovalId(const PaymasterFeeReplacementApproval& approval);
+bool ValidatePaymasterFeeReplacementApproval(const PaymasterFeeReplacementApproval& approval,
+    const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
+    int64_t now, CollaborativePSBTTemplate& replacement, std::string& error);
+
 struct ProviderQuoteBuildResult {
     PaymasterQuote quote;
     CollaborativePSBTTemplate trusted_template;
@@ -256,6 +295,10 @@ bool BuildQuoteTransferParameters(
     CAmount provider_dgb_total,
     CollaborativeTransferParams& transfer,
     std::string& error);
+
+/** Apply the signed first-input opt-in before constructing the PSBT. */
+bool ApplyQuoteFeeReplacement(const PaymentIntent& intent, const PaymasterQuote& quote,
+                              CMutableTransaction& transaction, std::string& error);
 
 /** Price the quote layout with conservative witness size and fixed-size
  * placeholders for the provider outputs that will be allocated on admission. */

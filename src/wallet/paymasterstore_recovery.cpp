@@ -195,6 +195,13 @@ bool PaymasterStore::PrepareAlternativeRecovery(
         error = "PAYMASTER_RECOVERY_ORIGINAL_AUTHORIZATION_MISSING";
         return false;
     }
+    PaymasterFeeReplacementHistory replacement_history;
+    const auto replacement_status = batch.ReadPaymasterFeeReplacementHistory(attempt.commit_key, replacement_history);
+    if (replacement_status != DatabaseReadStatus::NOT_FOUND) {
+        error = replacement_status == DatabaseReadStatus::FOUND
+            ? "PAYMASTER_REPLACEMENT_ALREADY_AUTHORIZED" : "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
     for (const COutPoint& outpoint : session.user_inputs) {
         InputReservation reservation;
         if (!batch.ReadPaymasterReservation(outpoint, reservation) ||

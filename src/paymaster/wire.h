@@ -46,9 +46,9 @@ constexpr CollaborativeSigningOrder SigningOrderForDirectVersion(uint16_t versio
 
 constexpr uint16_t ProviderFirstQuoteVersion(const PaymentIntent& intent)
 {
-    if (intent.version == PaymentIntent::MERCHANT_BATCH_VERSION) return MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
-    if (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION) return SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
-    return intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION
+    if (intent.BaseVersion() == PaymentIntent::MERCHANT_BATCH_VERSION) return MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
+    if (intent.BaseVersion() == PaymentIntent::SPONSORED_BATCH_VERSION) return SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
+    return intent.BaseVersion() == PaymentIntent::MERCHANT_VOUCHER_VERSION
         ? MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION : PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
 }
 
@@ -335,6 +335,70 @@ struct ProviderFirstSignatureResponse {
                   obj.identity_signature);
     }
 };
+
+/** Provider witnesses for the replacement authorized by the client. A wallet
+ * must retain the exact approved variant and reserve the highest live fee
+ * before any such response can leave the provider. */
+struct PaymasterFeeReplacementResponse {
+    static constexpr uint16_t CURRENT_VERSION{1};
+
+    uint16_t version{CURRENT_VERSION};
+    uint256 genesis_hash;
+    PaymasterId provider_id;
+    uint256 session_id;
+    uint256 approval_id;
+    int64_t signed_at{0};
+    std::vector<unsigned char> provider_psbt;
+    std::array<unsigned char, 64> identity_signature{};
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementResponse, obj)
+    {
+        READWRITE(obj.version, obj.genesis_hash, obj.provider_id, obj.session_id,
+                  obj.approval_id, obj.signed_at,
+                  Using<BoundedVectorFormatter<MAX_DIRECT_PSBT_BYTES>>(obj.provider_psbt), obj.identity_signature);
+    }
+};
+
+uint256 GetPaymasterFeeReplacementResponseHash(const PaymasterFeeReplacementResponse& response);
+bool ValidatePaymasterFeeReplacementResponse(const PaymasterFeeReplacementResponse& response,
+    const PaymasterFeeReplacementApproval& approval, const PaymentIntent& intent, const PaymasterQuote& quote,
+    const CollaborativePSBTTemplate& original, const XOnlyPubKey& provider_identity,
+    int64_t now, PartiallySignedTransaction& signed_psbt, std::string& error,
+    CollaborativePSBTTemplate* replacement = nullptr);
+
+/** Durable original-order variant. A client can retain the approval before
+ * receiving the provider witnesses, then retain a final before publication. */
+struct PaymasterFeeReplacementVariant {
+    PaymasterFeeReplacementApproval approval;
+    std::optional<PaymasterFeeReplacementResponse> response;
+    std::vector<unsigned char> final_transaction;
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementVariant, obj)
+    {
+        READWRITE(obj.approval, Using<OptionalFieldFormatter<PaymasterFeeReplacementResponse>>(obj.response),
+                  Using<BoundedVectorFormatter<MAX_DIRECT_MESSAGE_BYTES>>(obj.final_transaction));
+    }
+};
+
+struct PaymasterFeeReplacementHistory {
+    static constexpr uint16_t CURRENT_VERSION{1};
+    static constexpr size_t MAX_VARIANTS{16};
+
+    uint16_t version{CURRENT_VERSION};
+    uint256 commit_key;
+    std::vector<PaymasterFeeReplacementVariant> variants;
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementHistory, obj)
+    {
+        READWRITE(obj.version, obj.commit_key, Using<BoundedVectorFormatter<MAX_VARIANTS>>(obj.variants));
+    }
+};
+
+/** Rebuild the ordered variants from the original authenticated quote and
+ * compare all retained evidence, including any exact final transaction. */
+bool ValidatePaymasterFeeReplacementHistory(const PaymasterFeeReplacementHistory& history,
+    const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
+    const XOnlyPubKey& provider_identity, int64_t now, std::vector<uint256>& txids, std::string& error);
 
 uint256 GetProviderFirstInputApprovalHash(const ProviderFirstSignatureRequest& request,
                                          const COutPoint& outpoint);

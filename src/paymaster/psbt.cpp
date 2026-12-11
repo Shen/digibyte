@@ -385,17 +385,18 @@ bool BuildPaymasterFeeReplacement(
             CollaborativeSignatureStage::UNSIGNED, error)) return false;
 
     const CTransaction original{*original_template.psbt.tx};
-    if (original.GetHash() != original_quote.unsigned_txid ||
+    if (!intent.AllowsFeeReplacement() || original.GetHash() != original_quote.unsigned_txid ||
         original.GetHash() != CTransaction{original_quote.unsigned_transaction}.GetHash() ||
         original_quote.template_commitment != GetCollaborativeTemplateCommitment(intent, original_quote, original_template) ||
         GetDigiDollarTxType(original) != DD_TX_TRANSFER ||
-        GetDigiDollarFlags(original) != 0 || original.nLockTime != 0 ||
-        !SignalsOptInRBF(original)) {
+        GetDigiDollarFlags(original) != 0 || original.nLockTime != 0 || original.vin.empty() ||
+        original.vin.front().nSequence != MAX_BIP125_RBF_SEQUENCE) {
         error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
         return false;
     }
     if (!MoneyRange(original_quote.network_fee.value) || original_quote.network_fee.value < MIN_PAYMASTER_TX_FEE ||
-        !MoneyRange(terms.maximum_network_fee.value) || terms.network_fee.value > terms.maximum_network_fee.value ||
+        !MoneyRange(terms.maximum_network_fee.value) || terms.maximum_network_fee != intent.maximum_replacement_fee ||
+        terms.network_fee.value > terms.maximum_network_fee.value ||
         terms.network_fee.value <= terms.predecessor_fee.value || terms.predecessor_fee.value < original_quote.network_fee.value) {
         error = "PAYMASTER_REPLACEMENT_FEE_LIMIT";
         return false;
@@ -843,7 +844,8 @@ bool ValidateProviderCommitArtifacts(
         error = "PAYMASTER_PROVIDER_AUTHORIZATION_VERSION";
         return false;
     }
-    if (commit.version != ProviderCommitRecord::CURRENT_VERSION ||
+    if (!ProviderCommitRecord::SupportsVersion(commit.version) ||
+        !commit.HasValidReplacementAuthorization() ||
         commit.commit_key.IsNull() || commit.provider_id.IsNull() ||
         commit.quote_id.IsNull() || commit.template_commitment.IsNull() ||
         commit.final_txid.IsNull() || commit.raw_transaction_hash.IsNull() ||
@@ -866,7 +868,7 @@ bool ValidateProviderCommitArtifacts(
         attempt.provider_id != commit.provider_id ||
         attempt.quote_id != commit.quote_id ||
         attempt.template_commitment != commit.template_commitment ||
-        attempt.unsigned_txid != commit.final_txid ||
+        (!commit.HasReplacementAuthorization() && attempt.unsigned_txid != commit.final_txid) ||
         attempt.final_txid != commit.final_txid ||
         attempt.final_transaction != commit.final_transaction ||
         attempt.retry_until != commit.retry_until ||
@@ -893,6 +895,52 @@ bool ValidateProviderCommitArtifacts(
         return false;
     }
 
+    DGBSatoshis network_fee{response.quote.network_fee};
+    PartiallySignedTransaction provider_psbt;
+    const bool provider_first = attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST;
+    if (provider_first) {
+        ProviderFirstSignatureResponse saved;
+        if (commit.committed_at < attempt.provider_signed_at ||
+            !DecodeProviderFirstSignedAttemptResponse(attempt, saved, error) ||
+            !ValidateProviderFirstSignatureArtifact(saved, request.intent, response.quote,
+                                                    attempt.provider_identity_key, trusted, commit.committed_at, error) ||
+            !DecodeRawPSBT(provider_psbt, MakeByteSpan(saved.provider_psbt), error)) {
+            if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH";
+            return false;
+        }
+    }
+    if (commit.HasReplacementAuthorization()) {
+        if (!provider_first || !request.intent.AllowsFeeReplacement() || commit.final_txid == attempt.unsigned_txid) {
+            error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
+            return false;
+        }
+        PaymasterFeeReplacementApproval approval;
+        PaymasterFeeReplacementResponse authorization;
+        try {
+            SpanReader stream{::PROTOCOL_VERSION, commit.replacement_authorization};
+            stream >> approval >> authorization;
+            if (!stream.empty()) throw std::ios_base::failure("trailing replacement authorization bytes");
+            auto canonical = SerializeExact(approval);
+            const auto response_bytes = SerializeExact(authorization);
+            canonical.insert(canonical.end(), response_bytes.begin(), response_bytes.end());
+            if (canonical != commit.replacement_authorization) {
+                throw std::ios_base::failure("noncanonical replacement authorization");
+            }
+        } catch (const std::ios_base::failure&) {
+            error = "PAYMASTER_REPLACEMENT_COMMIT_ENCODING";
+            return false;
+        }
+        CollaborativePSBTTemplate replacement;
+        if (authorization.signed_at < attempt.provider_signed_at ||
+            !ValidatePaymasterFeeReplacementResponse(authorization, approval, request.intent, response.quote, trusted,
+                attempt.provider_identity_key, commit.committed_at, provider_psbt, error, &replacement)) {
+            if (error.empty()) error = "PAYMASTER_REPLACEMENT_RESPONSE_BINDING";
+            return false;
+        }
+        trusted = std::move(replacement);
+        network_fee = approval.terms.network_fee;
+    }
+
     std::vector<COutPoint> expected_provider_inputs;
     if (decoded.vin.size() != trusted.input_roles.size()) {
         error = "PAYMASTER_PROVIDER_COMMIT_INPUT_MISMATCH";
@@ -917,21 +965,11 @@ bool ValidateProviderCommitArtifacts(
             trusted, error)) {
         return false;
     }
-    if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
-        ProviderFirstSignatureResponse saved;
-        PartiallySignedTransaction provider_psbt;
-        if (commit.committed_at < attempt.provider_signed_at ||
-            !DecodeProviderFirstSignedAttemptResponse(attempt, saved, error) ||
-            !ValidateProviderFirstSignatureArtifact(saved, request.intent, response.quote,
-                                                    attempt.provider_identity_key, trusted, commit.committed_at, error) ||
-            !DecodeRawPSBT(provider_psbt, MakeByteSpan(saved.provider_psbt), error)) {
-            if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH";
-            return false;
-        }
-        if (!ValidateProviderFirstFinalWitnesses(decoded, trusted, provider_psbt, error)) return false;
-    }
+    if (provider_first &&
+        !ValidateProviderFirstFinalWitnesses(decoded, trusted, provider_psbt, error)) return false;
     artifacts.final_transaction = std::move(decoded);
     artifacts.genesis_hash = request.intent.genesis_hash;
+    artifacts.network_fee = network_fee;
     return true;
 }
 
@@ -946,6 +984,10 @@ bool ValidateProviderCommitForExecution(
     final_transaction = CMutableTransaction{};
     if (!ProviderAttempt::SupportsVersion(attempt.version)) {
         error = "PAYMASTER_PROVIDER_AUTHORIZATION_VERSION";
+        return false;
+    }
+    if (commit.version != ProviderCommitRecord::CURRENT_VERSION) {
+        error = "PAYMASTER_PROVIDER_COMMIT_NOT_EXECUTABLE";
         return false;
     }
     PaymasterResult signed_result;

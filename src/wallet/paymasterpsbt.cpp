@@ -518,13 +518,14 @@ bool BuildTrustedQuoteTemplate(
         return false;
     }
 
-    const auto built = intent.IsSponsoredBatch()
+    auto built = intent.IsSponsoredBatch()
         ? BuildUnsignedCollaborativeTransfer(params, chain_params, chainman, intent.batch_recipients)
         : BuildUnsignedCollaborativeTransfer(params, chain_params, chainman);
     if (!built.success) {
         error = built.error;
         return false;
     }
+    if (!ApplyQuoteFeeReplacement(intent, quote, built.tx, error)) return false;
     if (built.miner_fee != quote.network_fee.value ||
         CTransaction{built.tx} != CTransaction{quote.unsigned_transaction}) {
         error = "PAYMASTER_QUOTE_TRANSACTION_MISMATCH";

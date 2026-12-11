@@ -191,6 +191,9 @@ enum class FeeMode : uint8_t { DGB, PAYMASTER, AUTO };
 enum class PrivacyProfile : uint8_t { STANDARD, HIGH };
 enum class SelectionMode : uint8_t { LOWEST_TOTAL_COST, PRIVACY_WEIGHTED };
 
+/** Additional signed and persisted terms for a provider-first fee replacement. */
+inline constexpr uint16_t FEE_REPLACEMENT_VERSION_FLAG{0x0100};
+
 /** Stable one-byte enum encoding with fail-closed range validation. */
 template <uint8_t MaxValue>
 struct EnumByteFormatter {

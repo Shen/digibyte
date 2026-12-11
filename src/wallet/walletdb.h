@@ -41,6 +41,7 @@ struct ProviderFinanceQuery;
 struct ProviderFinanceReport;
 struct ProviderFirstSignatureRequest;
 struct ProviderFirstSignatureResponse;
+struct PaymasterFeeReplacementHistory;
 } // namespace DigiDollar::Paymaster
 
 namespace wallet {
@@ -532,6 +533,9 @@ public:
         const uint256& commit_key, const DigiDollar::Paymaster::ProviderFirstSignatureResponse& response);
     DatabaseReadStatus ReadPaymasterProviderFirstResponse(
         const uint256& commit_key, DigiDollar::Paymaster::ProviderFirstSignatureResponse& response);
+    bool WritePaymasterFeeReplacementHistory(const DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history);
+    DatabaseReadStatus ReadPaymasterFeeReplacementHistory(
+        const uint256& commit_key, DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history);
     bool WritePaymasterRecovery(const DigiDollar::Paymaster::SelfRecoveryRecord& recovery, bool overwrite = false);
     DatabaseReadStatus ReadPaymasterRecoveryWithStatus(
         const std::string& request_id,
@@ -807,6 +811,12 @@ public:
         const DigiDollar::Paymaster::ProviderFinanceMetadata& initial,
         const std::vector<DigiDollar::Paymaster::ProviderFinanceEvent>& events,
         std::string& error, bool queue_reconciliation = true);
+    /** The caller must prove both variants belong to the same payment and
+     * that the replacement is now confirmed in the active chain. */
+    bool ReplacePaymasterFinanceTransfer(
+        const DigiDollar::Paymaster::ProviderFinanceMetadata& initial,
+        const DigiDollar::Paymaster::ProviderFinanceEvent& previous,
+        const DigiDollar::Paymaster::ProviderFinanceEvent& confirmed, std::string& error);
     bool ReadPaymasterFinanceReport(const DigiDollar::Paymaster::ProviderFinanceQuery& query,
         DigiDollar::Paymaster::ProviderFinanceReport& report, std::string& error);
     bool ReadPaymasterFinanceReport(const DigiDollar::Paymaster::ProviderFinanceQuery& query,
@@ -927,6 +937,12 @@ public:
     std::unique_ptr<DatabaseCursor> GetNewCursor() { return m_batch->GetNewCursor(); }
 
 private:
+    bool WritePaymasterFinanceEventsInternal(
+        const DigiDollar::Paymaster::ProviderFinanceMetadata& initial,
+        const std::vector<DigiDollar::Paymaster::ProviderFinanceEvent>& events,
+        const DigiDollar::Paymaster::ProviderFinanceEvent* previous_transfer,
+        std::string& error, bool queue_reconciliation);
+
     template <typename K, typename T>
     DatabaseReadStatus ReadPaymasterVersionedRecord(const K& key, T& value);
 

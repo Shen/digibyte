@@ -96,6 +96,7 @@ void PruneProviderLedger(ProviderBudgetLedger& ledger, int64_t now)
         std::remove_if(ledger.reservations.begin(), ledger.reservations.end(),
                        [now](const ProviderBudgetReservation& reservation) {
                            return reservation.state != BudgetReservationState::RESERVED &&
+                                  !reservation.HasReplacementLiability() &&
                                   TimeDeltaExceeds(now, reservation.updated_at, SAFETY_DAY_SECONDS);
                        }),
         ledger.reservations.end());
@@ -190,8 +191,8 @@ bool CheckClientServiceFee(const ClientSafetyPolicy& policy, DDCents recipient_a
 bool ProviderBudgetReservation::HasValidRecipientBuckets() const
 {
     if (recipient_bucket.IsNull()) return false;
-    if (version == CURRENT_VERSION) return additional_recipient_buckets.empty();
-    return version == SPONSORED_BATCH_VERSION && funding_model == FundingModel::SPONSORED &&
+    if (BaseVersion() == CURRENT_VERSION) return additional_recipient_buckets.empty();
+    return BaseVersion() == SPONSORED_BATCH_VERSION && funding_model == FundingModel::SPONSORED &&
            additional_recipient_buckets.size() < MAX_PAYMENT_BATCH_RECIPIENTS &&
            ValidRecipientBuckets(additional_recipient_buckets) &&
            std::find(additional_recipient_buckets.begin(), additional_recipient_buckets.end(), recipient_bucket) ==
@@ -228,6 +229,15 @@ bool ValidateProviderBudgetLedger(const ProviderBudgetLedger& ledger, std::strin
         if (!reservation.HasValidRecipientBuckets() ||
             reservation.commit_key.IsNull() || !commit_keys.insert(reservation.commit_key).second ||
             reservation.network_fee.value <= 0 ||
+            (reservation.HasReplacementLiability()
+                ? (!MoneyRange(reservation.replacement_network_fee.value) ||
+                   reservation.replacement_network_fee.value <= reservation.network_fee.value)
+                : reservation.replacement_network_fee.value != 0) ||
+            (reservation.HasSettledReplacement()
+                ? (!reservation.HasReplacementLiability() || reservation.state != BudgetReservationState::SPENT ||
+                   reservation.settled_replacement_network_fee.value <= reservation.network_fee.value ||
+                   reservation.settled_replacement_network_fee.value > reservation.replacement_network_fee.value)
+                : reservation.settled_replacement_network_fee.value != 0) ||
             reservation.netgroup_bucket.IsNull() ||
             reservation.reserved_at <= 0 || reservation.updated_at < reservation.reserved_at ||
             reservation.updated_at > ledger.accounting_time_high_water ||
@@ -780,25 +790,25 @@ static ProviderSafetyStatus EvaluateProviderSafetyForRecipients(const ProviderBu
         }
         if (!SameBudgetClass(reservation, model, scope)) continue;
         if (reservation.state == BudgetReservationState::RESERVED) {
-            arithmetic_ok &= AddAmount(reserved_for_class, reservation.network_fee.value);
-            arithmetic_ok &= AddAmount(projected_hour, reservation.network_fee.value);
-            arithmetic_ok &= AddAmount(projected_day, reservation.network_fee.value);
+            const CAmount liability = reservation.OutstandingNetworkFee();
+            arithmetic_ok &= AddAmount(reserved_for_class, liability);
+            arithmetic_ok &= AddAmount(projected_hour, liability);
+            arithmetic_ok &= AddAmount(projected_day, liability);
             if (projected_count_hour != std::numeric_limits<uint32_t>::max()) ++projected_count_hour;
             if (projected_count_day != std::numeric_limits<uint32_t>::max()) ++projected_count_day;
         } else if (reservation.state == BudgetReservationState::SPENT) {
+            const CAmount settlement = reservation.SettledNetworkFee();
             if (!TimeDeltaExceeds(effective_now, reservation.updated_at, SAFETY_DAY_SECONDS)) {
-                arithmetic_ok &= AddAmount(status.spent_network_fee_last_day.value,
-                                           reservation.network_fee.value);
-                arithmetic_ok &= AddAmount(projected_day, reservation.network_fee.value);
+                arithmetic_ok &= AddAmount(status.spent_network_fee_last_day.value, settlement);
+                arithmetic_ok &= AddAmount(projected_day, settlement);
                 if (status.completed_last_day != std::numeric_limits<uint32_t>::max()) {
                     ++status.completed_last_day;
                 }
                 if (projected_count_day != std::numeric_limits<uint32_t>::max()) ++projected_count_day;
             }
             if (!TimeDeltaExceeds(effective_now, reservation.updated_at, SAFETY_HOUR_SECONDS)) {
-                arithmetic_ok &= AddAmount(status.spent_network_fee_last_hour.value,
-                                           reservation.network_fee.value);
-                arithmetic_ok &= AddAmount(projected_hour, reservation.network_fee.value);
+                arithmetic_ok &= AddAmount(status.spent_network_fee_last_hour.value, settlement);
+                arithmetic_ok &= AddAmount(projected_hour, settlement);
                 if (status.completed_last_hour != std::numeric_limits<uint32_t>::max()) {
                     ++status.completed_last_hour;
                 }
@@ -973,6 +983,38 @@ bool ReserveProviderBudget(ProviderBudgetLedger& ledger,
         network_fee, {&recipient_bucket, 1}, now, error, netgroup_bucket);
 }
 
+bool ReserveProviderReplacementBudget(ProviderBudgetLedger& ledger, const ProviderSafetyPolicy& policy,
+                                      const uint256& commit_key, DGBSatoshis fee,
+                                      DGBSatoshis authorized_cap, int64_t now, std::string& error)
+{
+    if (!ValidateProviderBudgetLedger(ledger, error)) return false;
+    const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+        [&](const ProviderBudgetReservation& reservation) { return reservation.commit_key == commit_key; });
+    if (entry == ledger.reservations.end() || entry->state != BudgetReservationState::RESERVED ||
+        !MoneyRange(authorized_cap.value) || fee.value > authorized_cap.value || fee.value <= entry->OutstandingNetworkFee()) {
+        error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
+        return false;
+    }
+
+    // The conflict family can settle only once. Project the highest new fee
+    // in the existing budget rules in place of its previous reservation.
+    auto other_commitments = ledger;
+    other_commitments.reservations.erase(other_commitments.reservations.begin() +
+        std::distance(ledger.reservations.begin(), entry));
+    std::vector<uint256> recipients{entry->recipient_bucket};
+    recipients.insert(recipients.end(), entry->additional_recipient_buckets.begin(), entry->additional_recipient_buckets.end());
+    const auto status = EvaluateProviderSafetyForRecipients(other_commitments, policy, entry->funding_model,
+        entry->sponsorship_scope, recipients, fee, now, entry->netgroup_bucket);
+    if (!status.can_accept_quote) {
+        error = status.errors.front();
+        return false;
+    }
+    entry->version |= FEE_REPLACEMENT_VERSION_FLAG;
+    entry->replacement_network_fee = fee;
+    ledger.accounting_time_high_water = EffectiveAccountingTime(now, ledger.accounting_time_high_water);
+    return true;
+}
+
 bool ReserveProviderBudgetForRecipients(ProviderBudgetLedger& ledger,
                                         const ProviderSafetyPolicy& policy,
                                         FundingModel model, SponsorshipScope scope,
@@ -1077,6 +1119,38 @@ bool SpendProviderBudget(ProviderBudgetLedger& ledger,
     }
     error = "PAYMASTER_BUDGET_RESERVATION_MISSING";
     return false;
+}
+
+bool UpdateProviderReplacementBudget(ProviderBudgetLedger& ledger, const uint256& commit_key,
+    std::optional<DGBSatoshis> confirmed_fee, int64_t now, std::string& error)
+{
+    if (!ValidateProviderBudgetLedger(ledger, error)) return false;
+    if (commit_key.IsNull() || now <= 0) {
+        error = "PAYMASTER_INVALID_BUDGET_COMMIT";
+        return false;
+    }
+    const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+        [&](const ProviderBudgetReservation& reservation) { return reservation.commit_key == commit_key; });
+    if (entry == ledger.reservations.end() || !entry->HasReplacementLiability() ||
+        entry->state == BudgetReservationState::RELEASED ||
+        (confirmed_fee && (confirmed_fee->value < entry->network_fee.value ||
+                           confirmed_fee->value > entry->OutstandingNetworkFee()))) {
+        error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
+        return false;
+    }
+    const auto state = confirmed_fee ? BudgetReservationState::SPENT : BudgetReservationState::RESERVED;
+    const DGBSatoshis replacement_fee = confirmed_fee && *confirmed_fee != entry->network_fee
+        ? *confirmed_fee : DGBSatoshis{};
+    if (entry->state == state && entry->settled_replacement_network_fee == replacement_fee) return true;
+
+    entry->version &= ~ProviderBudgetReservation::SETTLED_REPLACEMENT_VERSION_FLAG;
+    if (replacement_fee.value > 0) entry->version |= ProviderBudgetReservation::SETTLED_REPLACEMENT_VERSION_FLAG;
+    entry->settled_replacement_network_fee = replacement_fee;
+    entry->state = state;
+    entry->updated_at = EffectiveAccountingTime(now, ledger.accounting_time_high_water);
+    ledger.accounting_time_high_water = entry->updated_at;
+    PruneProviderLedger(ledger, ledger.accounting_time_high_water);
+    return true;
 }
 
 bool ReleaseProviderBudget(ProviderBudgetLedger& ledger,

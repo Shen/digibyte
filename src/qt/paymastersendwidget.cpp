@@ -37,6 +37,7 @@
 #include <QLabel>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -364,6 +365,8 @@ void PaymasterSendWidget::connectSignals()
             this, &PaymasterSendWidget::loadSelectedPersistedPaymasterSession);
     connect(m_retrySessionButton, &QPushButton::clicked,
             this, &PaymasterSendWidget::retryPaymasterSession);
+    connect(m_increaseFeeSessionButton, &QPushButton::clicked,
+            this, &PaymasterSendWidget::reviewPaymasterFeeReplacement);
     connect(m_fallbackSessionButton, &QPushButton::clicked,
             this, &PaymasterSendWidget::fallbackPaymasterSession);
     connect(m_recoverSessionButton, &QPushButton::clicked,
@@ -950,6 +953,8 @@ void PaymasterSendWidget::setupFeeSection()
     m_retrySessionButton->setObjectName("retryPaymasterSession");
     m_retrySessionButton->setToolTip(DigiDollarSendWidget::tr(
         "Idempotently retry only the already persisted provider step; this never selects a different transaction"));
+    m_increaseFeeSessionButton = new QPushButton(DigiDollarSendWidget::tr("Increase miner fee…"), m_paymasterSecondaryActions);
+    m_increaseFeeSessionButton->setObjectName("increasePaymasterMinerFee");
     m_fallbackSessionButton = new QPushButton(DigiDollarSendWidget::tr("Try another Paymaster"), m_paymasterSecondaryActions);
     m_fallbackSessionButton->setObjectName("fallbackPaymasterSession");
     m_fallbackSessionButton->setToolTip(
@@ -971,6 +976,7 @@ void PaymasterSendWidget::setupFeeSection()
     secondary_layout->addWidget(m_retrySessionButton, 0, 0);
     secondary_layout->addWidget(m_fallbackSessionButton, 0, 1);
     secondary_layout->addWidget(m_cancelQuoteButton, 1, 0, 1, 2);
+    secondary_layout->addWidget(m_increaseFeeSessionButton, 2, 0, 1, 2);
     session_layout->addWidget(m_paymasterSecondaryActions, 7, 0, 1, 2);
 
     m_paymasterTechnicalDetails = new QFrame(m_paymasterSessionFrame);
@@ -1379,6 +1385,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     const bool can_retry = have_persisted && signed_artifact &&
         signed_state_consistent && !completed &&
         core_allows(QStringLiteral("retry_same"));
+    const bool can_increase_fee = have_persisted && !completed && core_allows(QStringLiteral("replacement_status"));
     const bool no_pending_provider_action =
         m_send.view().pendingPhase.isEmpty() || m_send.view().pendingPhase == QStringLiteral("NONE");
     const bool can_fallback = safe_fallback;
@@ -1389,13 +1396,14 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     const bool can_stop = m_paymasterPollTimer->isActive() &&
                           consistent_artifact_state && !completed;
     m_retrySessionButton->setVisible(can_retry);
+    m_increaseFeeSessionButton->setVisible(can_increase_fee);
     m_fallbackSessionButton->setVisible(
         can_fallback && m_paymasterPrimaryAction != PaymasterPrimaryAction::FALLBACK);
     m_abandonSessionButton->setVisible(can_abandon && !canCancelPaymasterPreparation());
     m_recoverSessionButton->setVisible(
         can_recover && m_paymasterPrimaryAction != PaymasterPrimaryAction::RECOVER);
     m_cancelQuoteButton->setVisible(can_stop);
-    const bool have_more = can_retry || can_fallback || can_stop;
+    const bool have_more = can_retry || can_increase_fee || can_fallback || can_stop;
     m_paymasterMoreButton->setVisible(have_more);
     if (!have_more) {
         m_paymasterMoreButton->setChecked(false);
@@ -1890,6 +1898,7 @@ void PaymasterSendWidget::setPaymasterBusy(bool busy)
         !m_send.view().requestId.isEmpty() && m_send.view().sessionPersisted;
     m_retrySessionButton->setEnabled(idle_with_wallet &&
                                      have_persisted_session);
+    m_increaseFeeSessionButton->setEnabled(idle_with_wallet && have_persisted_session);
     m_fallbackSessionButton->setEnabled(idle_with_wallet &&
                                         have_persisted_session);
     m_recoverSessionButton->setEnabled(idle_with_wallet &&
@@ -4172,6 +4181,140 @@ void PaymasterSendWidget::refreshPaymasterSessionForAction(
             }
             if (continuation) continuation();
         });
+}
+
+void PaymasterSendWidget::requestPaymasterFeeReplacement(const std::string& action, UniValue options,
+    std::function<void(UniValue)> completed)
+{
+    const auto& view = m_send.view();
+    if (!m_walletModel || view.busy || view.requestId.isEmpty() || m_privacy) return;
+    UniValue lookup{UniValue::VOBJ};
+    lookup.pushKV("request_id", view.requestId.toStdString());
+    UniValue params{UniValue::VARR};
+    params.push_back(std::move(lookup));
+    params.push_back(action);
+    params.push_back(std::move(options));
+    const auto token = m_send.replyToken();
+    setPaymasterBusy(true);
+    executePaymasterRpcAsync("resolvepaymastersession", std::move(params),
+        [guard = QPointer<PaymasterSendWidget>(this), token, completed = std::move(completed)](
+            UniValue result, QString error) {
+            if (!guard || !guard->m_send.accepts(token)) return;
+            guard->setPaymasterBusy(false);
+            if (!guard) return;
+            if (!error.isEmpty()) {
+                guard->showPaymasterWarning(DigiDollarSendWidget::tr("Miner fee replacement"), error);
+                return;
+            }
+            if (!guard->m_privacy) completed(std::move(result));
+        }, action == "replacement_approve" || action == "replacement_finalize");
+}
+
+void PaymasterSendWidget::reviewPaymasterFeeReplacement()
+{
+    if (!m_send.allows(QStringLiteral("replacement_status"))) return;
+    requestPaymasterFeeReplacement("replacement_status", UniValue{UniValue::VOBJ},
+        [guard = QPointer<PaymasterSendWidget>(this)](UniValue status) {
+            if (!guard) return;
+            const auto& txid = status.find_value("txid");
+            if (txid.isStr() && IsHex(txid.get_str()) && txid.get_str().size() == 64) {
+                guard->publishPaymasterFeeReplacement(txid.get_str());
+                return;
+            }
+            qint64 previous{0}, maximum{0}, approved{0};
+            if (!ReadInt64(status, "previous_network_fee_satoshis", previous) ||
+                !ReadInt64(status, "maximum_replacement_fee_satoshis", maximum) ||
+                previous <= 0 || maximum <= previous) return;
+            if (!ReadInt64(status, "approved_network_fee_satoshis", approved)) approved = 0;
+            const auto token = guard->m_send.replyToken();
+            bool accepted{false};
+            const QString fee = QInputDialog::getText(guard,
+                DigiDollarSendWidget::tr("Increase miner fee"),
+                DigiDollarSendWidget::tr("Enter the total miner fee in satoshis. The current fee is %1 and the approved maximum is %2.")
+                    .arg(previous).arg(maximum), QLineEdit::Normal,
+                approved > 0 ? QString::number(approved) : QString{}, &accepted);
+            if (!guard || !guard->m_send.accepts(token) || !accepted) return;
+            bool valid{false};
+            const auto requested = fee.toLongLong(&valid);
+            if (!valid || requested <= previous || requested > maximum || (approved > 0 && approved != requested)) {
+                guard->showPaymasterWarning(DigiDollarSendWidget::tr("Miner fee replacement"),
+                    DigiDollarSendWidget::tr("Enter a fee within the approved range. If a replacement is already authorized, use its saved fee."));
+                return;
+            }
+            UniValue options{UniValue::VOBJ};
+            options.pushKV("replacement_network_fee_satoshis", static_cast<int64_t>(requested));
+            guard->requestPaymasterFeeReplacement("replacement_preview", std::move(options),
+                [guard](UniValue preview) { if (guard) guard->approvePaymasterFeeReplacement(preview); });
+        });
+}
+
+void PaymasterSendWidget::approvePaymasterFeeReplacement(const UniValue& preview)
+{
+    qint64 fee{0}, additional{0};
+    const auto& commitment = preview.find_value("commitment");
+    if (!commitment.isStr() || !IsHex(commitment.get_str()) || commitment.get_str().size() != 64 ||
+        !ReadInt64(preview, "network_fee_satoshis", fee) || !ReadInt64(preview, "additional_network_fee_satoshis", additional) ||
+        additional <= 0 || fee <= additional || !MoneyRange(fee)) return;
+    const auto token = m_send.replyToken();
+    QPointer<PaymasterSendWidget> guard{this};
+    const auto answer = m_form.showDialog(QMessageBox::Question,
+        DigiDollarSendWidget::tr("Approve higher miner fee"),
+        DigiDollarSendWidget::tr("The payment keeps its recipients, DigiDollar amounts, and service fee.\n\n"
+                                "The new miner fee is %1. The provider pays an additional %2.\n\nApprove this replacement?")
+            .arg(DigiByteUnits::formatWithUnit(DigiByteUnits::Unit::DGB, fee),
+                 DigiByteUnits::formatWithUnit(DigiByteUnits::Unit::DGB, additional)),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (!guard || !m_send.accepts(token) || answer != QMessageBox::Yes) return;
+    UniValue options{UniValue::VOBJ};
+    options.pushKV("replacement_network_fee_satoshis", static_cast<int64_t>(fee));
+    options.pushKV("replacement_commitment", commitment.get_str());
+    requestPaymasterFeeReplacement("replacement_approve", std::move(options),
+        [guard](UniValue approval) { if (guard) guard->importPaymasterFeeReplacementResponse(approval); });
+}
+
+void PaymasterSendWidget::importPaymasterFeeReplacementResponse(const UniValue& approval)
+{
+    const auto& proof = approval.find_value("approval");
+    if (!proof.isStr() || proof.get_str().empty() || !IsHex(proof.get_str())) return;
+    QPointer<PaymasterSendWidget> guard{this};
+    const auto token = m_send.replyToken();
+    QPointer<QInputDialog> share{new QInputDialog(this)};
+    share->setOption(QInputDialog::UsePlainTextEditForTextInput);
+    share->setWindowTitle(DigiDollarSendWidget::tr("Share replacement approval"));
+    share->setLabelText(DigiDollarSendWidget::tr("Copy this private approval to the provider wallet. Continue when you have its signed reply."));
+    share->setTextValue(QString::fromStdString(proof.get_str()));
+    if (auto* text = share->findChild<QPlainTextEdit*>()) text->setReadOnly(true);
+    const bool shared = share->exec() == QDialog::Accepted;
+    if (share) share->deleteLater();
+    if (!guard || !m_send.accepts(token) || !shared || m_privacy) return;
+    bool accepted{false};
+    const QString response = QInputDialog::getMultiLineText(this,
+        DigiDollarSendWidget::tr("Import provider reply"),
+        DigiDollarSendWidget::tr("Paste the provider's signed response."), {}, &accepted);
+    if (!guard || !m_send.accepts(token) || !accepted || response.trimmed().isEmpty()) return;
+    UniValue options{UniValue::VOBJ};
+    options.pushKV("replacement_provider_response", response.trimmed().toStdString());
+    requestPaymasterFeeReplacement("replacement_finalize", std::move(options), [guard](UniValue final) {
+        const auto& txid = final.find_value("txid");
+        if (guard && txid.isStr()) guard->publishPaymasterFeeReplacement(txid.get_str());
+    });
+}
+
+void PaymasterSendWidget::publishPaymasterFeeReplacement(const std::string& txid)
+{
+    if (txid.size() != 64 || !IsHex(txid)) return;
+    QPointer<PaymasterSendWidget> guard{this};
+    const auto token = m_send.replyToken();
+    const auto answer = m_form.showDialog(QMessageBox::Question,
+        DigiDollarSendWidget::tr("Publish replacement payment"),
+        DigiDollarSendWidget::tr("Publish the saved payment with the higher miner fee?"),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (!guard || !m_send.accepts(token) || answer != QMessageBox::Yes) return;
+    UniValue options{UniValue::VOBJ};
+    options.pushKV("replacement_txid", txid);
+    requestPaymasterFeeReplacement("replacement_publish", std::move(options), [guard](UniValue) {
+        if (guard) guard->schedulePaymasterSessionObservation();
+    });
 }
 
 void PaymasterSendWidget::retryPaymasterSession()

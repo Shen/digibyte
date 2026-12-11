@@ -504,6 +504,13 @@ bool LoadClientSessionView(PaymasterStore& store,
         store.CanAbandonLocalClientSignature(session.request_id);
     view.allowed_actions.push_back("refresh");
     if (!summary_only && !IsTerminal(session.state) && !view.recovery) {
+        if (Params().GetChainType() == ChainType::REGTEST && !session.final_txid.IsNull() && !restore_uncertain) {
+            ClientFeeReplacementReview review;
+            std::string review_error;
+            if (store.GetClientFeeReplacementReview(session.session_id, now, review, review_error)) {
+                view.allowed_actions.push_back("replacement_status");
+            }
+        }
         if (view.artifact == "none" && early_session && !restore_uncertain) {
             // Resume is deliberately a capability token for the idempotent
             // send RPC, not a new resolvepaymastersession mutation.

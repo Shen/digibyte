@@ -694,6 +694,7 @@ bool IsKnownPaymasterAction(const QString& action)
         action == QStringLiteral("dismiss") ||
         action == QStringLiteral("resume") ||
         action == QStringLiteral("retry_same") ||
+        action == QStringLiteral("replacement_status") ||
         action == QStringLiteral("fallback") ||
         action == QStringLiteral("abandon_unsigned") ||
         action == QStringLiteral("publish") ||

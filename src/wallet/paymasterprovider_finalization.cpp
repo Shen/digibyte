@@ -932,8 +932,14 @@ static bool ReconcileUncommittedProviderAttempt(
         CMutableTransaction original;
         uint256 authority;
         if (!paymaster_store::internal::LoadProviderFirstSignedTemplate(attempt, now, original, authority, error)) return false;
-        const auto transaction = paymaster_app::FindLocalPaymasterFinal(wallet, attempt.unsigned_txid);
-        if (transaction) {
+        PaymasterFeeReplacementHistory history;
+        std::vector<uint256> variants;
+        WalletBatch batch{wallet.GetDatabase()};
+        if (!paymaster_store::internal::LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
+        variants.insert(variants.begin(), attempt.unsigned_txid);
+        for (const auto& txid : variants) {
+            const auto transaction = paymaster_app::FindLocalPaymasterFinal(wallet, txid);
+            if (!transaction) continue;
             ExactFinalTransactionPreflight observed;
             std::string observation_error;
             if (PreflightExactPaymasterFinalTransaction(wallet, transaction, ExactFinalTxIndexMode::NONBLOCKING,
@@ -947,6 +953,22 @@ static bool ReconcileUncommittedProviderAttempt(
         if (!proof) {
             if (error == "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED") error.clear();
             return error.empty();
+        }
+        if (variants.size() > 1) {
+            CMutableTransaction winner;
+            try {
+                SpanReader stream{::PROTOCOL_VERSION, proof->Record().winner_transaction};
+                stream >> winner;
+                if (!stream.empty()) throw std::ios_base::failure("trailing conflict winner bytes");
+            } catch (const std::ios_base::failure&) {
+                error = "PAYMASTER_REPLACEMENT_WINNER_ENCODING";
+                return false;
+            }
+            if (std::find(variants.begin(), variants.end(), CTransaction{winner}.GetHash()) != variants.end()) {
+                // A related winner can require a later wallet or index update.
+                // Keep the reservation until it can be booked as this payment.
+                return true;
+            }
         }
         settled = store.SettleProviderFirstConflict(attempt.attempt_id, *proof, now, error);
         return settled;
@@ -1337,6 +1359,75 @@ std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
     return std::nullopt;
 }
 
+static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& batch,
+    const ProviderCommitRecord& commit, const PaymasterFeeReplacementHistory& history, int64_t now, std::string& error)
+{
+    using namespace paymaster_store::internal;
+    AssertLockHeld(wallet.cs_wallet);
+    uint256 attempt_id;
+    ProviderAttempt attempt;
+    ProviderCommitArtifacts artifacts;
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    CollaborativePSBTTemplate original;
+    std::vector<uint256> variants;
+    if (batch.ReadPaymasterTemplateWithStatus(commit.template_commitment, attempt_id) != DatabaseReadStatus::FOUND ||
+        batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
+        !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
+        !LoadAttemptAuthorizationArtifacts(attempt, request, quote, original, error) ||
+        !ValidatePaymasterFeeReplacementHistory(history, request.intent, quote.quote, original,
+            attempt.provider_identity_key, now, variants, error) ||
+        (commit.HasReplacementAuthorization() && std::find(variants.begin(), variants.end(), commit.final_txid) == variants.end())) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+
+    LOCK(cs_main);
+    ExactFinalArtifact selected;
+    ExactFinalObservation observation;
+    if (!DecodeExactFinalArtifact(commit.final_transaction, commit.final_txid, selected, error) ||
+        !ObserveExactWalletArtifact(wallet, selected, observation, error)) return false;
+    std::optional<DGBSatoshis> confirmed_fee;
+    if (observation.confirmation_depth > 0) {
+        if (!IsActiveChainFinalCopy(wallet, wallet.GetWalletTx(commit.final_txid), CTransaction{artifacts.final_transaction})) {
+            error = "PAYMASTER_OBSERVED_FINAL_WITNESS_MISMATCH";
+            return false;
+        }
+        confirmed_fee = artifacts.network_fee;
+    } else {
+        variants.insert(variants.begin(), attempt.unsigned_txid);
+        for (const auto& txid : variants) {
+            if (txid == commit.final_txid) continue;
+            const auto candidate = paymaster_app::FindLocalPaymasterFinal(wallet, txid);
+            if (!candidate) continue;
+            ExactFinalTransactionPreflight current;
+            std::string observation_error;
+            if (PreflightExactPaymasterFinalTransaction(wallet, candidate, ExactFinalTxIndexMode::NONBLOCKING,
+                    current, observation_error) && current.presence == ExactFinalTransactionPresence::CONFIRMED) {
+                return PaymasterStore{wallet}.RecordConfirmedProviderFirstPayment(attempt_id, candidate, current, now, error);
+            }
+        }
+    }
+
+    ProviderBudgetLedger ledger;
+    if (!batch.ReadPaymasterProviderBudgetLedger(ledger) || !ValidateProviderBudgetLedger(ledger, error)) {
+        if (error.empty()) error = "PAYMASTER_INVALID_PROVIDER_BUDGET_STATE";
+        return false;
+    }
+    const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+        [&](const ProviderBudgetReservation& reservation) { return reservation.commit_key == commit.commit_key; });
+    if (entry == ledger.reservations.end() || !entry->HasReplacementLiability()) {
+        error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
+        return false;
+    }
+    if ((confirmed_fee && entry->state == BudgetReservationState::SPENT && entry->SettledNetworkFee() == confirmed_fee->value) ||
+        (!confirmed_fee && entry->state == BudgetReservationState::RESERVED)) return true;
+    if (!UpdateProviderReplacementBudget(ledger, commit.commit_key, confirmed_fee, now, error)) return false;
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterProviderBudgetLedger(ledger)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    return CommitWithPaymasterAuthorizationProtection(wallet, batch, true, error);
+}
+
 bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& closed, std::string& error)
 {
     closed = 0;
@@ -1364,6 +1455,17 @@ bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& c
             if (!ReadSettledPaymasterConflict(wallet, batch, commit.final_txid, commit.provider_id,
                     (HashWriter{} << commit).GetHash(), settled, error) || !settled) return false;
             continue;
+        }
+        PaymasterFeeReplacementHistory replacements;
+        const auto replacement_status = batch.ReadPaymasterFeeReplacementHistory(commit.commit_key, replacements);
+        if (replacement_status == DatabaseReadStatus::FOUND) {
+            if (!ReconcileCommittedReplacementBudget(wallet, batch, commit, replacements, now, error)) return false;
+            page.Complete(commit.commit_key);
+            return true;
+        }
+        if (replacement_status != DatabaseReadStatus::NOT_FOUND) {
+            error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+            return false;
         }
         const auto* known = wallet.GetWalletTx(commit.final_txid);
         if (known && (wallet.GetTxDepthInMainChain(*known) > 0 || known->InMempool() || wallet.chain().isInStempool(commit.final_txid))) continue;
@@ -1419,8 +1521,11 @@ DurablePaymasterCommitRecovery RecoverDurablePaymasterCommit(
                                              attempt)) {
         provider_first = attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST;
         if (provider_first) broadcast_mode = ExactFinalBroadcastMode::OBSERVE_ONLY;
-        if (!ValidateProviderCommitForExecution(
-                attempt, commit, recovery_now, decoded, result.error)) {
+        if (provider_first && commit.HasReplacementAuthorization()) {
+            ProviderCommitArtifacts artifacts;
+            if (!ValidateProviderCommitArtifacts(attempt, commit, artifacts, result.error)) return result;
+            decoded = std::move(artifacts.final_transaction);
+        } else if (!ValidateProviderCommitForExecution(attempt, commit, recovery_now, decoded, result.error)) {
             return result;
         }
         if (!store.ValidateProviderBudgetAuthorization(

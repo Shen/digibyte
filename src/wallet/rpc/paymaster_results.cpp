@@ -613,6 +613,7 @@ UniValue ToJSON(const ClientPaymentOrder& order)
     }
     result.pushKV("requested_amount_cents", order.requested_amount.value);
     result.pushKV("maximum_paymaster_fee_cents", order.maximum_service_fee.value);
+    if (order.AllowsFeeReplacement()) result.pushKV("maximum_replacement_fee_satoshis", order.maximum_replacement_fee.value);
     result.pushKV("maximum_provider_attempts", order.maximum_attempts);
     result.pushKV("fee_mode", FeeModeName(order.fee_mode));
     result.pushKV("privacy", order.privacy == PrivacyProfile::HIGH ? "high" : "standard");
@@ -671,7 +672,9 @@ UniValue ToJSON(const SessionSnapshot& snapshot)
     AddSessionPaymentStatus(result, snapshot);
     if (session.created_at > 0) result.pushKV("created_at", session.created_at);
     if (session.updated_at > 0) result.pushKV("updated_at", session.updated_at);
-    if (!session.final_txid.IsNull()) result.pushKV("txid", session.final_txid.GetHex());
+    const uint256& observed_txid = snapshot.observation.payment.txid.IsNull()
+        ? session.final_txid : snapshot.observation.payment.txid;
+    if (!observed_txid.IsNull()) result.pushKV("txid", observed_txid.GetHex());
     if (!session.recovery_txid.IsNull()) {
         result.pushKV("recovery_txid", session.recovery_txid.GetHex());
     }
@@ -953,6 +956,7 @@ UniValue ClientSessionSummaryToJSON(const PaymasterStore& store,
                                     const PaymentSession& session,
                                     const ClientSessionView& view)
 {
+    const auto snapshot = CaptureSessionSnapshot(session, &store);
     UniValue result{UniValue::VOBJ};
     result.pushKV("request_id", session.request_id);
     result.pushKV("session_id", session.session_id.GetHex());
@@ -969,13 +973,15 @@ UniValue ClientSessionSummaryToJSON(const PaymasterStore& store,
     result.pushKV("updated_at", session.updated_at);
     result.pushKV("provider_attempts",
                   static_cast<uint64_t>(session.attempt_ids.size()));
-    if (!session.final_txid.IsNull()) {
-        result.pushKV("txid", session.final_txid.GetHex());
+    const uint256& observed_txid = snapshot.observation.payment.txid.IsNull()
+        ? session.final_txid : snapshot.observation.payment.txid;
+    if (!observed_txid.IsNull()) {
+        result.pushKV("txid", observed_txid.GetHex());
     }
     if (!session.recovery_txid.IsNull()) {
         result.pushKV("recovery_txid", session.recovery_txid.GetHex());
     }
-    AddSessionPaymentStatus(result, session, &store);
+    AddSessionPaymentStatus(result, snapshot);
     result.pushKV("artifact", view.artifact);
     result.pushKV("requires_attention", view.requires_attention);
     result.pushKV("allowed_actions", AllowedActionsToJSON(view));

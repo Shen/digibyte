@@ -19,9 +19,13 @@
 #include <string_view>
 #include <vector>
 
+class CTxMemPool;
 namespace wallet { class PaymasterInputConflictProof; }
 namespace wallet::paymaster_store::internal {
 using namespace DigiDollar::Paymaster;
+
+bool CheckFeeReplacementRelay(CTxMemPool& pool, const PaymasterFeeReplacementTerms& terms,
+                              const CollaborativePSBTTemplate& trusted, std::string& error);
 
 inline constexpr size_t MAX_RECOVERY_ENDPOINT_BYTES{512};
 inline constexpr int64_t CAPACITY_REPLAY_RETENTION_SECONDS{24 * 60 * 60};
@@ -163,6 +167,9 @@ bool PrepareProviderTransferFinanceEvent(WalletBatch& batch,
                                          ProviderFinanceEvent& event,
                                          bool& changed,
                                          std::string& error);
+bool PrepareProviderReplacementFinanceEvent(CWallet& wallet, const ProviderIdentityRecord& identity,
+    const ProviderAttempt& attempt, const ProviderCommitRecord& commit, const ProviderFinanceEvent& previous,
+    int64_t now, ProviderFinanceEvent& confirmed, std::string& error);
 bool PrepareProviderRecoveryFinanceEvent(WalletBatch& batch,
                                          const ProviderIdentityRecord& identity,
                                          const AlternativeRecoveryRecord& recovery,
@@ -265,6 +272,8 @@ struct ExactFinalObservation {
 //! named by `record`, the wallet row for this txid (may be null).
 bool IsNodeValidatedFinalCopy(const CWallet& wallet, const CWalletTx* record,
                               const CTransaction& copy) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+bool IsActiveChainFinalCopy(const CWallet& wallet, const CWalletTx* record,
+                           const CTransaction& copy) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 //! Observe the wallet row for an exact final. A row holding another witness
 //! for the same template is accepted only as the node-validated copy.
 bool ObserveExactWalletArtifact(const CWallet& wallet,
@@ -482,6 +491,8 @@ bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
                           std::string& error);
 bool LoadProviderFirstSignedTemplate(const ProviderAttempt& attempt, int64_t now,
                                     CMutableTransaction& transaction, uint256& authority, std::string& error);
+bool LoadFeeReplacementHistory(WalletBatch& batch, const ProviderAttempt& attempt, int64_t now,
+    PaymasterFeeReplacementHistory& history, std::vector<uint256>& txids, std::string& error);
 
 } // namespace wallet::paymaster_store::internal
 

@@ -324,6 +324,67 @@ BOOST_AUTO_TEST_CASE(fee_output_boundaries_are_exact)
     BOOST_CHECK_EQUAL(fee->total_user_charge.value, 50100);
 }
 
+BOOST_AUTO_TEST_CASE(replacing_a_fee_reserves_the_highest_liability_once)
+{
+    auto ledger = ProviderLedger();
+    auto policy = SafetyPolicy(SafetyLimits(600, 700, 700, 1000));
+    policy.maximum_active_quotes_total = 2;
+    policy.maximum_active_quotes_per_netgroup = 2;
+    policy.maximum_active_quotes_per_recipient = 2;
+    const uint256 original = uint256S("0a");
+    const uint256 other = uint256S("0b");
+    const uint256 recipient = uint256S("11");
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ReserveTestProviderBudget(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, original, DGBSatoshis{100}, recipient, 1000, error), error);
+    BOOST_REQUIRE_MESSAGE(ReserveTestProviderBudget(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, other, DGBSatoshis{250}, uint256S("12"), 1000, error), error);
+    BOOST_REQUIRE_MESSAGE(ReserveProviderReplacementBudget(ledger, policy, original, DGBSatoshis{350},
+        DGBSatoshis{600}, 1001, error), error);
+    BOOST_REQUIRE_MESSAGE(ReserveProviderReplacementBudget(ledger, policy, original, DGBSatoshis{400},
+        DGBSatoshis{600}, 1002, error), error);
+    BOOST_CHECK(!ReserveProviderReplacementBudget(ledger, policy, original, DGBSatoshis{500},
+        DGBSatoshis{600}, 1003, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
+    BOOST_CHECK_EQUAL(ledger.reservations.size(), 2U);
+    BOOST_CHECK_EQUAL(ledger.reservations.front().network_fee.value, 100);
+    BOOST_CHECK_EQUAL(ledger.reservations.front().OutstandingNetworkFee(), 400);
+    const auto status = EvaluateProviderSafetyStatus(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1003);
+    BOOST_CHECK_EQUAL(status.reserved_network_fee.value, 650);
+    BOOST_CHECK_EQUAL(status.active_quotes, 2U);
+
+    BOOST_CHECK(!UpdateProviderReplacementBudget(ledger, original, DGBSatoshis{401}, 1003, error));
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(ledger, original, DGBSatoshis{350}, 1004, error), error);
+    CDataStream backup{SER_DISK, 0};
+    backup << ledger;
+    ProviderBudgetLedger restarted;
+    backup >> restarted;
+    BOOST_REQUIRE(backup.empty());
+    BOOST_REQUIRE_MESSAGE(ValidateProviderBudgetLedger(restarted, error), error);
+    BOOST_CHECK_EQUAL(restarted.reservations.front().network_fee.value, 100);
+    BOOST_CHECK_EQUAL(restarted.reservations.front().OutstandingNetworkFee(), 400);
+    const auto confirmed = EvaluateProviderSafetyStatus(restarted, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1004);
+    BOOST_CHECK_EQUAL(confirmed.reserved_network_fee.value, 250);
+    BOOST_CHECK_EQUAL(confirmed.spent_network_fee_last_day.value, 350);
+    BOOST_CHECK_EQUAL(confirmed.completed_last_day, 1U);
+
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(restarted, original, std::nullopt, 1005, error), error);
+    const auto disconnected = EvaluateProviderSafetyStatus(restarted, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1005);
+    BOOST_CHECK_EQUAL(disconnected.reserved_network_fee.value, 650);
+    BOOST_CHECK_EQUAL(disconnected.spent_network_fee_last_day.value, 0);
+    BOOST_CHECK_EQUAL(disconnected.completed_last_day, 0U);
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(restarted, original, DGBSatoshis{100}, 1006, error), error);
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(restarted, original, DGBSatoshis{100}, 1007, error), error);
+    BOOST_CHECK_EQUAL(restarted.reservations.front().updated_at, 1006);
+    const auto original_won = EvaluateProviderSafetyStatus(restarted, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, recipient, DGBSatoshis{10}, 1007);
+    BOOST_CHECK_EQUAL(original_won.spent_network_fee_last_day.value, 100);
+    BOOST_CHECK_EQUAL(original_won.completed_last_day, 1U);
+}
+
 BOOST_AUTO_TEST_CASE(sponsored_policy_always_charges_zero)
 {
     std::string error;

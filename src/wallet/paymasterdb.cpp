@@ -658,7 +658,7 @@ bool WalletBatch::WritePaymasterClientOrder(const DigiDollar::Paymaster::ClientP
          order.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST) ||
         !IsCanonicalRequestId(order.request_id) || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull()) return false;
-    if (order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
+    if (order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
         if (order.previous_session_id.IsNull() || order.previous_session_id == order.session_id ||
             overwrite || !PaymasterCheckpointInTransaction(this)) return false;
         // A canceled order authorizes at most one explicit successor. An
@@ -685,7 +685,7 @@ DatabaseReadStatus WalletBatch::ReadPaymasterClientOrderWithStatus(
     if (order.request_id != request_id || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull() ||
         order.preferred_provider.IsNull() != order.preferred_offer.IsNull()) return DatabaseReadStatus::READ_ERROR;
-    if (order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
+    if (order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
         uint256 successor_id;
         if (order.previous_session_id.IsNull() || order.previous_session_id == order.session_id ||
             m_batch->ReadWithStatus(std::make_pair(std::string{"pmclientnext"}, order.previous_session_id),
@@ -762,6 +762,30 @@ DatabaseReadStatus WalletBatch::ReadPaymasterProviderFirstResponse(
     }
     return ValidateProviderFirstSignatureResponseEnvelope(response, Params().GenesisBlock().GetHash(), response.signed_at)
         ? DatabaseReadStatus::FOUND : DatabaseReadStatus::READ_ERROR;
+}
+
+bool WalletBatch::WritePaymasterFeeReplacementHistory(const DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history)
+{
+    using namespace DigiDollar::Paymaster;
+    return PaymasterCheckpointInTransaction(this) && history.version == PaymasterFeeReplacementHistory::CURRENT_VERSION &&
+        !history.commit_key.IsNull() && !history.variants.empty() &&
+        history.variants.size() <= PaymasterFeeReplacementHistory::MAX_VARIANTS &&
+        WritePaymasterIC(std::make_pair(std::string{"pmfeereplacements"}, history.commit_key), history, true);
+}
+
+DatabaseReadStatus WalletBatch::ReadPaymasterFeeReplacementHistory(
+    const uint256& commit_key, DigiDollar::Paymaster::PaymasterFeeReplacementHistory& history)
+{
+    using namespace DigiDollar::Paymaster;
+    history = {};
+    if (commit_key.IsNull()) return DatabaseReadStatus::READ_ERROR;
+    StrictPaymasterDirectRecord<PaymasterFeeReplacementHistory> decoded;
+    const auto status = m_batch->ReadWithStatus(std::make_pair(std::string{"pmfeereplacements"}, commit_key), decoded);
+    if (status != DatabaseReadStatus::FOUND) return status;
+    if (decoded.version != PaymasterFeeReplacementHistory::CURRENT_VERSION) return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    if (decoded.commit_key != commit_key || decoded.variants.empty()) return DatabaseReadStatus::READ_ERROR;
+    history = std::move(decoded);
+    return DatabaseReadStatus::FOUND;
 }
 
 bool WalletBatch::WritePaymasterSession(const DigiDollar::Paymaster::PaymentSession& session, bool overwrite)
@@ -1411,7 +1435,8 @@ bool WalletBatch::WritePaymasterConflictClosure(const PaymasterConflictClosure& 
 
 bool WalletBatch::WritePaymasterProviderCommit(const DigiDollar::Paymaster::ProviderCommitRecord& commit, bool overwrite)
 {
-    if (commit.version != DigiDollar::Paymaster::ProviderCommitRecord::CURRENT_VERSION ||
+    if (!DigiDollar::Paymaster::ProviderCommitRecord::SupportsVersion(commit.version) ||
+        !commit.HasValidReplacementAuthorization() ||
         commit.commit_key.IsNull() || commit.provider_id.IsNull() || commit.quote_id.IsNull() ||
         commit.template_commitment.IsNull() || commit.final_txid.IsNull() ||
         commit.raw_transaction_hash.IsNull() || commit.final_transaction.empty() ||
@@ -1423,11 +1448,17 @@ DatabaseReadStatus WalletBatch::ReadPaymasterProviderCommitWithStatus(
     const uint256& commit_key,
     DigiDollar::Paymaster::ProviderCommitRecord& commit)
 {
+    commit = {};
     if (commit_key.IsNull()) return DatabaseReadStatus::READ_ERROR;
-    const DatabaseReadStatus status = ReadPaymasterVersionedRecord(
+    const DatabaseReadStatus status = m_batch->ReadWithStatus(
         std::make_pair(DBKeys::PAYMASTER_PROVIDER_COMMIT, commit_key), commit);
+    if ((status == DatabaseReadStatus::FOUND || status == DatabaseReadStatus::READ_ERROR) &&
+        !DigiDollar::Paymaster::ProviderCommitRecord::SupportsVersion(commit.version)) {
+        return DatabaseReadStatus::UNSUPPORTED_VERSION;
+    }
     if (status != DatabaseReadStatus::FOUND) return status;
     return commit.commit_key == commit_key && !commit.provider_id.IsNull() &&
+                   commit.HasValidReplacementAuthorization() &&
                    !commit.quote_id.IsNull() &&
                    !commit.template_commitment.IsNull() &&
                    !commit.final_txid.IsNull() &&
@@ -1481,7 +1512,8 @@ bool WalletBatch::ListPaymasterProviderCommits(
             key >> type >> commit_key;
             value >> commit;
             if (type != DBKeys::PAYMASTER_PROVIDER_COMMIT ||
-                commit.version != DigiDollar::Paymaster::ProviderCommitRecord::CURRENT_VERSION ||
+                !DigiDollar::Paymaster::ProviderCommitRecord::SupportsVersion(commit.version) ||
+                !commit.HasValidReplacementAuthorization() ||
                 commit.commit_key != commit_key || commit.provider_id.IsNull() ||
                 commit.quote_id.IsNull() || commit.template_commitment.IsNull() ||
                 commit.final_txid.IsNull() || commit.raw_transaction_hash.IsNull() ||

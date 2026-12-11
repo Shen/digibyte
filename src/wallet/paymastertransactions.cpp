@@ -109,7 +109,9 @@ static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, co
         result.subtract_paymaster_fee_from_amount = session.subtract_paymaster_fee_from_amount;
         result.send_all_spendable_dd = session.send_all_spendable_dd;
     }
-    if (!session.final_txid.IsNull()) result.txid = session.final_txid;
+    const auto& payment_observation = result.session->observation.payment;
+    const uint256& observed_payment = payment_observation.txid.IsNull() ? session.final_txid : payment_observation.txid;
+    if (!observed_payment.IsNull()) result.txid = observed_payment;
     // The session owns the provider-independent gross order while its latest
     // client authorization manifest owns the exact provider-dependent split.
     // An unreadable or invalid current attempt is unknown, never permission to
@@ -155,7 +157,7 @@ static PaymentResult CaptureSessionPaymentImpl(const PaymentSession& session, co
             if (!paymaster_store::internal::DecodeCanonicalQuoteResponse(attempt.signed_quote, signed_response)) {
                 throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_QUOTE_RESPONSE_ENCODING");
             }
-            result.network_fee = signed_response.quote.network_fee;
+            result.network_fee = payment_observation.replacement_network_fee.value_or(signed_response.quote.network_fee);
             result.user_total_cents = DDCents{manifest.recipient_amount.value +
                     manifest.service_fee.value};
             const bool accepted = attempt.accepted_client_manifest_id == manifest.manifest_id &&

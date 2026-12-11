@@ -27,6 +27,8 @@ namespace DigiDollar::Paymaster {
 class ExactFinalTransactionProof;
 struct ProviderFirstSignatureRequest;
 struct ProviderFirstSignatureResponse;
+struct PaymasterFeeReplacementApproval;
+struct PaymasterFeeReplacementResponse;
 }
 
 namespace wallet {
@@ -123,6 +125,7 @@ struct PaymasterTransactionObservation {
     CScript recipient_script;
     /** Verified amount for the single output, or total for a verified batch with no single vout. */
     DigiDollar::Paymaster::DDCents recipient_amount;
+    std::optional<DigiDollar::Paymaster::DGBSatoshis> replacement_network_fee;
 };
 
 /** The one outcome every frontend shows for a client session. */
@@ -147,6 +150,14 @@ struct PaymasterSessionObservation {
 };
 
 enum class ClientAuthorizationState { NONE, ACCEPTED_UNSIGNED, CLOSED_UNSIGNED, SIGNED, FINAL };
+
+struct ClientFeeReplacementReview {
+    uint256 predecessor_txid;
+    DigiDollar::Paymaster::DGBSatoshis predecessor_fee;
+    DigiDollar::Paymaster::DGBSatoshis maximum_fee;
+    std::optional<DigiDollar::Paymaster::DGBSatoshis> approved_fee;
+    std::optional<uint256> ready_to_publish;
+};
 
 class PaymasterStore
 {
@@ -494,6 +505,24 @@ public:
         const DigiDollar::Paymaster::ProviderFirstSignatureResponse* candidate,
         const uint256& expected_genesis, int64_t now,
         std::vector<unsigned char>& durable_response, std::string& error);
+
+    bool SignProviderFeeReplacement(const DigiDollar::Paymaster::PaymasterFeeReplacementApproval& approval,
+                                    int64_t now, DigiDollar::Paymaster::PaymasterFeeReplacementResponse& durable_response,
+                                    std::string& error);
+    bool GetClientFeeReplacementReview(const uint256& session_id, int64_t now,
+        ClientFeeReplacementReview& review, std::string& error) const;
+
+    /** Prepare exact terms first. Ownership proofs require explicit approval
+     * of the returned commitment and are retained before being exposed. */
+    bool PrepareClientFeeReplacement(const uint256& session_id, DigiDollar::Paymaster::DGBSatoshis fee,
+        const uint256& accepted_commitment, int64_t now,
+        DigiDollar::Paymaster::PaymasterFeeReplacementApproval& result, std::string& error);
+    bool FinalizeClientFeeReplacement(const uint256& session_id,
+        const DigiDollar::Paymaster::PaymasterFeeReplacementResponse& response, int64_t now,
+        uint256& txid, std::string& error);
+    /** Publish only the latest exact, already checkpointed replacement. */
+    bool PublishClientFeeReplacement(const uint256& session_id, const uint256& txid, int64_t now,
+        bool& already_confirmed, bool& relay_submitted, std::string& error);
 
     /** Atomically close a provider-side quote and release only its bound pool
      * and budget after proving no provider payment signature exists. Received

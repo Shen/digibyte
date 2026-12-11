@@ -4458,6 +4458,12 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix_data()
         << QStringList{QStringLiteral("refresh")}
         << QStringLiteral("Check current status")
         << false << false << false << false << false;
+    QTest::newRow("mempool-fee-replacement")
+        << QStringLiteral("MEMPOOL") << QStringLiteral("final_transaction")
+        << QStringLiteral("MEMPOOL") << QStringLiteral("NONE")
+        << QStringList{QStringLiteral("refresh"), QStringLiteral("replacement_status")}
+        << QStringLiteral("Check current status")
+        << false << false << false << false << true;
     QTest::newRow("confirmed-terminal")
         << QStringLiteral("CONFIRMED") << QStringLiteral("final_transaction")
         << QStringLiteral("SUBMITTED") << QStringLiteral("NONE")
@@ -4498,6 +4504,7 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix()
         QStringLiteral("paymasterSessionPrimaryAction"));
     QPushButton* retry = send_widget.findChild<QPushButton*>(
         QStringLiteral("retryPaymasterSession"));
+    QPushButton* increase_fee = send_widget.findChild<QPushButton*>(QStringLiteral("increasePaymasterMinerFee"));
     QPushButton* fallback = send_widget.findChild<QPushButton*>(
         QStringLiteral("fallbackPaymasterSession"));
     QPushButton* recover = send_widget.findChild<QPushButton*>(
@@ -4510,11 +4517,12 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix()
         QStringLiteral("addressEdit"));
     QLineEdit* amount = send_widget.findChild<QLineEdit*>(
         QStringLiteral("amountEdit"));
-    QVERIFY(primary && retry && fallback && recover && abandon && more);
+    QVERIFY(primary && retry && increase_fee && fallback && recover && abandon && more);
     QVERIFY(address && amount);
 
     QCOMPARE(primary->text(), primary_text);
     QCOMPARE(!retry->isHidden(), retry_visible);
+    QCOMPARE(!increase_fee->isHidden(), allowed_actions.contains(QStringLiteral("replacement_status")));
     QCOMPARE(!fallback->isHidden(), fallback_visible);
     QCOMPARE(!recover->isHidden(), recover_visible);
     QCOMPARE(!abandon->isHidden(), abandon_visible);

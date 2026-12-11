@@ -20,6 +20,7 @@
 #include <paymaster/sponsorship.h>
 #include <paymaster/txbuilder.h>
 #include <paymaster/wire.h>
+#include <util/rbf.h>
 
 #include <limits>
 #include <set>
@@ -73,6 +74,14 @@ bool ValidateQuoteBinding(const PaymasterQuote& quote,
         quote.sponsorship_authorization_hash != intent.sponsorship_authorization_hash) {
         error = "PAYMASTER_QUOTE_BINDING_MISMATCH";
         return false;
+    }
+    if (intent.AllowsFeeReplacement()) {
+        auto transaction = quote.unsigned_transaction;
+        if (!ApplyQuoteFeeReplacement(intent, quote, transaction, error) ||
+            CTransaction{transaction} != CTransaction{quote.unsigned_transaction}) {
+            if (error.empty()) error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
+            return false;
+        }
     }
     return !intent.IsSponsoredBatch() || ValidateSponsoredBatchQuoteOutputs(intent, quote, error);
 }
@@ -154,6 +163,7 @@ uint256 GetPaymentIntentCoreHash(const PaymentIntent& intent)
            << static_cast<uint8_t>(intent.privacy_profile)
            << static_cast<uint8_t>(intent.selection_mode);
     if (intent.IsSponsoredBatch()) hasher << intent.batch_recipients;
+    if (intent.AllowsFeeReplacement()) hasher << intent.maximum_replacement_fee;
     return hasher.GetSHA256();
 }
 
@@ -450,6 +460,14 @@ bool PreflightProviderQuoteRequest(
 {
     result = {};
     const PaymentIntent& intent = request.intent;
+    if (intent.AllowsFeeReplacement() &&
+        (chain_params.GetChainType() != ChainType::REGTEST ||
+         !MoneyRange(intent.maximum_replacement_fee.value) ||
+         intent.maximum_replacement_fee.value <= MIN_PAYMASTER_TX_FEE ||
+         intent.maximum_replacement_fee.value > policy.maximum_network_fee.value)) {
+        error = "PAYMASTER_REPLACEMENT_FEE_LIMIT";
+        return false;
+    }
     if (!ValidateProviderPolicy(policy, error)) return false;
     if (intent.IsSponsoredBatch()) {
         if (chain_params.GetChainType() != ChainType::REGTEST) {
@@ -601,6 +619,92 @@ bool BuildQuoteTransferParameters(
     return true;
 }
 
+bool ApplyQuoteFeeReplacement(const PaymentIntent& intent, const PaymasterQuote& quote,
+                              CMutableTransaction& transaction, std::string& error)
+{
+    if (!intent.AllowsFeeReplacement()) return true;
+    if (transaction.vin.empty() || transaction.vout.size() < 3 || !quote.dgb_change_script ||
+        transaction.nVersion != MakeDigiDollarVersion(::DD_TX_TRANSFER) || transaction.nLockTime != 0 ||
+        !MoneyRange(quote.network_fee.value) || quote.network_fee.value < MIN_PAYMASTER_TX_FEE ||
+        !MoneyRange(intent.maximum_replacement_fee.value) || intent.maximum_replacement_fee.value <= quote.network_fee.value) {
+        error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
+        return false;
+    }
+    const auto& change = transaction.vout[transaction.vout.size() - 2];
+    const CAmount extra_fee = intent.maximum_replacement_fee.value - quote.network_fee.value;
+    if (change.scriptPubKey != *quote.dgb_change_script || !IsStandardPaymasterDGBChange(change) ||
+        extra_fee > change.nValue || !IsStandardPaymasterDGBChange(CTxOut{change.nValue - extra_fee, change.scriptPubKey})) {
+        error = "PAYMASTER_REPLACEMENT_DGB_CHANGE";
+        return false;
+    }
+    transaction.vin.front().nSequence = MAX_BIP125_RBF_SEQUENCE;
+    error.clear();
+    return true;
+}
+
+uint256 GetPaymasterFeeReplacementApprovalHash(const PaymasterFeeReplacementApproval& approval,
+                                              const COutPoint& input)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Fee Replacement Approval v1");
+    hasher << approval.version << approval.genesis_hash << approval.provider_id << approval.session_id
+           << approval.original_template_commitment << approval.terms << approval.replacement_commitment
+           << approval.expires_at << input;
+    return hasher.GetSHA256();
+}
+
+uint256 GetPaymasterFeeReplacementApprovalId(const PaymasterFeeReplacementApproval& approval)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Fee Replacement Approval ID v1");
+    return (hasher << approval).GetSHA256();
+}
+
+bool ValidatePaymasterFeeReplacementApproval(const PaymasterFeeReplacementApproval& approval,
+    const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
+    int64_t now, CollaborativePSBTTemplate& replacement, std::string& error)
+{
+    replacement = {};
+    if (approval.version != PaymasterFeeReplacementApproval::CURRENT_VERSION ||
+        approval.genesis_hash.IsNull() || approval.genesis_hash != intent.genesis_hash || approval.genesis_hash != quote.genesis_hash ||
+        approval.provider_id.IsNull() || approval.provider_id != intent.provider_id || approval.provider_id != quote.provider_id ||
+        approval.session_id.IsNull() || approval.session_id != intent.session_id ||
+        approval.original_template_commitment.IsNull() || approval.original_template_commitment != quote.template_commitment ||
+        quote.intent_hash != GetPaymentIntentHash(intent) ||
+        !PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::PROVIDER_FIRST) ||
+        !IsPaymasterAuthorizationCurrent(approval.expires_at, now) ||
+        TimeDeltaExceeds(approval.expires_at, now, MAX_QUOTE_TTL_SECONDS) ||
+        intent.user_dd_inputs.empty() || intent.user_dd_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
+        approval.input_approvals.size() != intent.user_dd_inputs.size()) {
+        error = "PAYMASTER_REPLACEMENT_APPROVAL_BINDING";
+        return false;
+    }
+
+    CollaborativePSBTTemplate candidate;
+    uint256 commitment;
+    if (!BuildPaymasterFeeReplacement(intent, quote, original, approval.terms, candidate, commitment, error)) return false;
+    if (commitment != approval.replacement_commitment || original.input_roles.size() < intent.user_dd_inputs.size()) {
+        error = "PAYMASTER_REPLACEMENT_APPROVAL_BINDING";
+        return false;
+    }
+    for (size_t index{0}; index < intent.user_dd_inputs.size(); ++index) {
+        const auto& input = intent.user_dd_inputs[index];
+        const auto& proof = approval.input_approvals[index];
+        CTxOut prevout;
+        int witness_version;
+        std::vector<unsigned char> program;
+        if (proof.outpoint != input || proof.signature.size() != 64 ||
+            original.psbt.tx->vin[index].prevout != input || original.input_roles[index] != InputRole::USER_DD ||
+            !original.psbt.GetInputUTXO(prevout, static_cast<int>(index)) ||
+            !prevout.scriptPubKey.IsWitnessProgram(witness_version, program) || witness_version != 1 || program.size() != 32 ||
+            !XOnlyPubKey{program}.VerifySchnorr(GetPaymasterFeeReplacementApprovalHash(approval, input), proof.signature)) {
+            error = "PAYMASTER_REPLACEMENT_INVALID_INPUT_APPROVAL";
+            return false;
+        }
+    }
+    replacement = std::move(candidate);
+    error.clear();
+    return true;
+}
+
 std::optional<DGBSatoshis> EstimateProviderQuoteNetworkFee(
     const PaymentIntent& intent,
     const ProviderQuotePreflightResult& preflight,
@@ -728,13 +832,14 @@ bool BuildUnsignedProviderQuote(
             preflight.user_inputs.total_dd_amount, dgb_total, transfer, error)) {
         return false;
     }
-    const auto built = intent.IsSponsoredBatch()
+    auto built = intent.IsSponsoredBatch()
         ? BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins, intent.batch_recipients)
         : BuildUnsignedCollaborativeTransfer(transfer, chain_params, coins);
     if (!built.success) {
         error = built.error;
         return false;
     }
+    if (!ApplyQuoteFeeReplacement(intent, quote, built.tx, error)) return false;
     quote.unsigned_transaction = built.tx;
     quote.unsigned_txid = CTransaction{built.tx}.GetHash();
 

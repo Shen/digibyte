@@ -58,6 +58,84 @@ the second replacement confirmed, a reorg confirmed the original instead.
 Each chain paid exactly 100 and 401 DD cents. Durable Paymaster authorization
 and accounting for replacement variants are still pending.
 
+A focused rebuild with opt-in and its DGB ceiling covered by the signed
+intent passed 200 Paymaster tests. The client and provider derive the same
+first-input sequence before constructing the original PSBT. The fee ceiling
+survives serialization, changes the signed hash and must leave standard DGB
+change in the provider slot.
+
+The Regtest merchant batch passed with opt-in, a variable initial fee and a
+signed 20,000,000 satoshi ceiling. The receipt retained the ceiling replay
+binding, a changed ceiling for the same request was rejected, and the original
+payment confirmed with the first-input BIP125 signal. The focused tests also
+passed a domain-separated approval signed by the original wallet's DD input
+key. A changed or expired approval failed before it could authorize a variant.
+Another 91 focused builder and wire tests exercised the provider's signed
+reply. The reply authenticated the exact approval and its provider-only
+witnesses. Altering the PSBT invalidated the reply.
+
+A focused rebuild passed 148 builder, wire and provider-policy tests,
+including ordered history validation and the highest-fee reservation for
+sequential conflicting variants. The wallet store units compiled with the
+checkpointed provider and client signature paths. Transport and confirmation
+accounting still need end-to-end verification.
+
+A focused rebuild of the same 148 cases also passed the historical commit
+validation for a fully signed replacement. The versioned record retained
+the original order and authenticated the winning transaction and its exact
+DGB fee from the two replacement approvals. Trailing authorization bytes
+failed validation. The wallet database and finance units compiled with the
+new record.
+
+The provider's first-confirmation path now considers the original payment
+and all authenticated, checkpointed variants. The budget test passed a
+restart with one confirmed charge at the winning fee, restoration of the
+highest live reservation on disconnection, and one charge at the original
+fee after reconfirmation. The 148 focused cases and the existing provider-first
+wallet confirmation and replay test passed after rebuilding the affected
+wallet objects. A live replacement confirmation, automatic reconciliation
+after a reorg, and transport still require end-to-end coverage.
+
+The client status and tip reconciliation now consult retained variants of
+the original order. A confirmed variant takes precedence over a pool
+entry, and the reported transaction and DGB fee follow the observed
+variant. The original signed artifact remains available for an exact retry.
+The focused rebuild passed 177 builder, wire, provider and application
+cases and two wallet regressions for durable retry and provider-first
+confirmation. Live replacement reporting still requires the transport path.
+
+The provider's tip reconciliation restores the highest saved liability
+when the previously booked transaction leaves the active chain. The pool
+keeps the common inputs reserved while the variants remain live. Both
+client confirmation and provider budget settlement check inclusion of the
+exact witness hash in the active block. The focused set of 177 cases and
+the two wallet regressions passed again after rebuilding the touched units.
+
+The committed provider path can replace the booked transaction when an
+authenticated sibling confirms after a reorg. The finance-store test
+passed both directions through the same event, rejected modified DD
+income, and verified rollback of the event, totals and transaction index
+in an aborted wallet transaction. The 177 focused cases and the two
+wallet regressions passed again. This verifies the storage transition and
+ordinary replay. The live Paymaster reorg scenario remains part of the
+end-to-end gate.
+
+The Regtest replacement workflow passed
+`wallet_paymaster_failover.py --descriptors --merchant-batch
+--estimate-network-fee --fee-replacement` with a rebuilt Windows daemon.
+Two privately authorized fee increases propagated using default opt-in RBF.
+Client finalization left the preceding transaction in the pool until explicit
+publication. The last replacement confirmed with both exact DD outputs and
+one miner-fee event. A longer fork confirmed the original and the provider
+kept one event at the original fee. The test exposed a stale transaction
+entry in the warm finance cache. The fix and the warm-cache regression
+passed both the native finance test and the live scenario.
+
+Qt's client action matrix passed all 19 checks, including the independent
+miner-fee action on a Core-authorized session. The live exchange used RPC.
+The current interface passes the approval and reply over an operator-chosen
+private channel.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

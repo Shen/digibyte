@@ -333,6 +333,24 @@ bool WalletBatch::WritePaymasterFinanceEvents(const ProviderFinanceMetadata& ini
                                              const std::vector<ProviderFinanceEvent>& events,
                                              std::string& error, bool queue_reconciliation)
 {
+    return WritePaymasterFinanceEventsInternal(initial, events, nullptr, error, queue_reconciliation);
+}
+
+bool WalletBatch::ReplacePaymasterFinanceTransfer(const ProviderFinanceMetadata& initial,
+    const ProviderFinanceEvent& previous, const ProviderFinanceEvent& confirmed, std::string& error)
+{
+    if (!PaymasterCheckpointInTransaction(this) || previous.kind != ProviderFinanceEventKind::TRANSFER ||
+        previous.transaction_id == confirmed.transaction_id || confirmed.state != ProviderFinanceEventState::CONFIRMED) {
+        error = "PAYMASTER_FINANCE_REPLACEMENT_BINDING";
+        return false;
+    }
+    return WritePaymasterFinanceEventsInternal(initial, {confirmed}, &previous, error, true);
+}
+
+bool WalletBatch::WritePaymasterFinanceEventsInternal(const ProviderFinanceMetadata& initial,
+    const std::vector<ProviderFinanceEvent>& events, const ProviderFinanceEvent* previous_transfer,
+    std::string& error, bool queue_reconciliation)
+{
     if (!MigratePaymasterFinanceLedger(error)) return false;
     ProviderFinanceMetadata metadata;
     const auto status = ReadPaymasterFinanceMetadata(metadata);
@@ -375,7 +393,17 @@ bool WalletBatch::WritePaymasterFinanceEvents(const ProviderFinanceMetadata& ini
             return fail("PAYMASTER_INVALID_FINANCE_EVENT");
         }
         const bool exists = old_status == DatabaseReadStatus::FOUND;
-        if (exists) {
+        if (previous_transfer) {
+            ProviderFinanceEvent binding = event;
+            binding.transaction_id = previous_transfer->transaction_id;
+            binding.dgb_cost = previous_transfer->dgb_cost;
+            if (!exists || old.updated_at != previous_transfer->updated_at ||
+                old.confirmed_at != previous_transfer->confirmed_at || old.state != previous_transfer->state ||
+                event.updated_at <= old.updated_at || !CheckProviderFinanceEventBinding(old, *previous_transfer, error) ||
+                !CheckProviderFinanceEventBinding(old, binding, error)) {
+                return fail("PAYMASTER_FINANCE_REPLACEMENT_BINDING");
+            }
+        } else if (exists) {
             if (!CheckProviderFinanceEventBinding(old, event, error)) return fail("PAYMASTER_FINANCE_EVENT_CONFLICT");
             if (event.updated_at < old.updated_at) continue;
             if (event.updated_at == old.updated_at) {
@@ -406,6 +434,10 @@ bool WalletBatch::WritePaymasterFinanceEvents(const ProviderFinanceMetadata& ini
             return fail("PAYMASTER_INVALID_FINANCE_TOTALS");
         }
         if (exists && !ErasePaymasterIC(std::make_pair(FINANCE_TIME, FinanceTimeKey(old)))) {
+            return fail("PAYMASTER_FINANCE_DATABASE_WRITE");
+        }
+        if (previous_transfer &&
+            !ErasePaymasterIC(std::make_pair(FINANCE_TX, std::make_pair(old.transaction_id, old.event_id)))) {
             return fail("PAYMASTER_FINANCE_DATABASE_WRITE");
         }
         if (!WritePaymasterIC(std::make_pair(FINANCE_EVENT, event.event_id), event) ||

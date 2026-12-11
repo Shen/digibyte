@@ -193,6 +193,12 @@ private:
         const QString& required_action, std::function<void()> continuation);
     void clearCompletedPaymasterSession();
     Q_SLOT void retryPaymasterSession();
+    void reviewPaymasterFeeReplacement();
+    void requestPaymasterFeeReplacement(const std::string& action, UniValue options,
+        std::function<void(UniValue)> completed);
+    void approvePaymasterFeeReplacement(const UniValue& preview);
+    void importPaymasterFeeReplacementResponse(const UniValue& approval);
+    void publishPaymasterFeeReplacement(const std::string& txid);
     void continuePaymasterRetry();
     /** A modal warning can destroy/rebind this view. Recheck before continuing. */
     bool showPaymasterWarning(const QString& title, const QString& message);
@@ -319,6 +325,7 @@ private:
     QLabel* m_paymasterCostValue{nullptr};
     QLabel* m_paymasterExpiryValue{nullptr};
     QPushButton* m_retrySessionButton{nullptr};
+    QPushButton* m_increaseFeeSessionButton{nullptr};
     QPushButton* m_fallbackSessionButton{nullptr};
     QPushButton* m_recoverSessionButton{nullptr};
     QPushButton* m_abandonSessionButton{nullptr};

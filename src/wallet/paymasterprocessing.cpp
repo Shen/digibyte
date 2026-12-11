@@ -2367,6 +2367,16 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
             voucher->maximum_network_fee, voucher->maximum_service_fee, now, error)) {
         return RejectProviderMessage(*context.paymaster, direct, error, "quote");
     }
+    if (voucher && quote_request->intent.AllowsFeeReplacement() &&
+        quote_request->intent.maximum_replacement_fee.value > voucher->maximum_network_fee.value) {
+        return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_MERCHANT_VOUCHER_FEE", "quote");
+    }
+    if (quote_request->intent.AllowsFeeReplacement() &&
+        quote_request->intent.maximum_replacement_fee.value > GetFundingSafetyLimits(
+            readiness.safety_policy, quote_request->intent.funding_model,
+            quote_request->intent.sponsorship_scope).maximum_network_fee_per_transaction.value) {
+        return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_REPLACEMENT_FEE_LIMIT", "quote");
+    }
     const bool restricted = !merchant && quote_request->intent.funding_model == FundingModel::SPONSORED &&
                             quote_request->intent.sponsorship_scope ==
                                 SponsorshipScope::RESTRICTED;

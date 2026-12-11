@@ -74,6 +74,12 @@ ClientPaymentOptions ParseClientPaymentOptions(const UniValue& options, bool res
     ClientPaymentOptions input;
     input.request_id = options.find_value("request_id").get_str();
     input.fee_cap = options.find_value("maximum_paymaster_fee_cents").getInt<int64_t>();
+    if (!options.find_value("maximum_replacement_fee_satoshis").isNull()) {
+        input.maximum_replacement_fee = DGBSatoshis{options.find_value("maximum_replacement_fee_satoshis").getInt<int64_t>()};
+        if (input.maximum_replacement_fee.value == 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_FEE_LIMIT");
+        }
+    }
     input.subtract_fee = options.find_value("subtract_paymaster_fee_from_amount").isTrue();
     input.send_all = options.find_value("send_all_spendable_dd").isTrue();
     input.retry_transport = options.find_value("retry_transport").isTrue();
@@ -355,6 +361,7 @@ RPCHelpMan requestpaymasterquote()
                                                                                                          {"subtract_paymaster_fee_from_amount", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Bind recipient plus service fee to requested_amount_cents"},
                                                                                                          {"send_all_spendable_dd", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Bind this request to an exact all-spendable-DD input snapshot"},
                                                                                                          {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Hard service-fee cap"},
+                                                                                                         {"maximum_replacement_fee_satoshis", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Bind the initial provider-first payment to opt-in replacement and this total provider DGB fee cap (Regtest)"},
                                                                                                          {"fee_mode", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Calling mode: paymaster or auto"},
                                                                                                          {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "user_first or provider_first. The selected provider must support the requested order"},
                                                                                                          {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and an exact new offer"},
@@ -401,6 +408,7 @@ RPCHelpMan requestpaymasterquote()
                              {"subtract_paymaster_fee_from_amount", UniValueType(UniValue::VBOOL)},
                              {"send_all_spendable_dd", UniValueType(UniValue::VBOOL)},
                              {"maximum_paymaster_fee_cents", UniValueType(UniValue::VNUM)},
+                             {"maximum_replacement_fee_satoshis", UniValueType(UniValue::VNUM)},
                              {"fee_mode", UniValueType(UniValue::VSTR)},
                              {"signing_order", UniValueType(UniValue::VSTR)},
                              {"previous_session_id", UniValueType(UniValue::VSTR)},

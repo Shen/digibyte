@@ -67,6 +67,13 @@ uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash, const
     return hasher.GetSHA256();
 }
 
+uint256 ReplacementCapClientRequestHash(const uint256& request_hash, DGBSatoshis maximum_replacement_fee)
+{
+    if (maximum_replacement_fee.value == 0) return request_hash;
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Order Replacement Cap v1");
+    return (hasher << request_hash << maximum_replacement_fee).GetSHA256();
+}
+
 uint256 MerchantVoucherClientRequestHash(const uint256& public_request_hash, const uint256& voucher_commitment)
 {
     HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Voucher Client Order v1");
@@ -89,7 +96,7 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     error.clear();
     const auto signing_order{order.SigningOrder()};
     const bool provider_first{signing_order == CollaborativeSigningOrder::PROVIDER_FIRST};
-    const bool replacement{order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION};
+    const bool replacement{order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION};
     const bool merchant{order.UsesMerchantVoucher()};
     const bool batch{order.IsSponsoredBatch()};
     const bool fixed_order{merchant || batch};
@@ -102,6 +109,9 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
         }
     }
     if ((!provider_first && order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) ||
+        order.AllowsFeeReplacement() != (order.maximum_replacement_fee.value != 0) ||
+        (order.AllowsFeeReplacement() && (!provider_first || !MoneyRange(order.maximum_replacement_fee.value) ||
+         order.maximum_replacement_fee.value <= MIN_PAYMASTER_TX_FEE)) ||
         session.provider_side ||
         replacement != !order.previous_session_id.IsNull() || order.previous_session_id == session.session_id ||
         (replacement && (order.preferred_provider.IsNull() || order.maximum_attempts != 1 || order.subtract_fee || order.send_all)) ||
@@ -141,10 +151,12 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
         : public_request_hash};
     const auto request_hash{batch ? SponsoredBatchClientRequestHash(authorized_request, order.batch_recipients)
         : merchant || !provider_first ? authorized_request : ProviderFirstClientRequestHash(authorized_request, order.previous_session_id)};
-    if (request_hash != session.canonical_request_hash ||
+    if (ReplacementCapClientRequestHash(request_hash, order.maximum_replacement_fee) != session.canonical_request_hash ||
         (intent && (!PaymentIntentMatchesSigningOrder(*intent, signing_order) || intent->genesis_hash != expected_genesis ||
             merchant != (intent->UsesMerchantVoucher()) ||
             batch != intent->IsSponsoredBatch() ||
+            intent->maximum_replacement_fee != order.maximum_replacement_fee ||
+            intent->AllowsFeeReplacement() != order.AllowsFeeReplacement() ||
             (batch && (intent->batch_recipients != order.batch_recipients || intent->recipient_amount != order.requested_amount)) ||
             (merchant && (intent->sponsorship_authorization_hash != order.merchant_voucher_commitment ||
                           intent->recipient_amount != order.requested_amount)) ||
@@ -243,6 +255,9 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
         parameters.user_dd_inputs.size() > MAX_PAYMENT_INTENT_INPUTS ||
         (!batch && !IsP2TR(parameters.recipient_script)) ||
         (batch && order != CollaborativeSigningOrder::PROVIDER_FIRST) ||
+        (parameters.maximum_replacement_fee.value != 0 &&
+         (order != CollaborativeSigningOrder::PROVIDER_FIRST || !MoneyRange(parameters.maximum_replacement_fee.value) ||
+          parameters.maximum_replacement_fee.value <= MIN_PAYMASTER_TX_FEE)) ||
         (!parameters.user_dd_change_script.empty() && !IsP2TR(parameters.user_dd_change_script)) ||
         offer.payment.value < 100 || offer.payment.value > MAX_DD_OUTPUT_CENTS ||
         offer.payment.value < terms.min_payment.value || offer.payment.value > terms.max_payment.value ||
@@ -273,6 +288,10 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
         } else {
             intent.version = batch ? PaymentIntent::SPONSORED_BATCH_VERSION : PaymentIntent::PROVIDER_FIRST_VERSION;
         }
+    }
+    if (parameters.maximum_replacement_fee.value != 0) {
+        intent.version |= FEE_REPLACEMENT_VERSION_FLAG;
+        intent.maximum_replacement_fee = parameters.maximum_replacement_fee;
     }
     intent.genesis_hash = parameters.genesis_hash;
     intent.provider_id = offer.provider_id;

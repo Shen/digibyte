@@ -218,6 +218,7 @@ bool ValidateProviderAuthorizationForExecution(
 struct ProviderCommitArtifacts {
     CMutableTransaction final_transaction{};
     uint256 genesis_hash;
+    DGBSatoshis network_fee;
 };
 
 /** Authenticate immutable provider authorization and the complete signed final.

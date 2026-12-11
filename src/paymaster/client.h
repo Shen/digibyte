@@ -37,6 +37,7 @@ uint256 CanonicalClientRequestHash(
  * request identities. */
 uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash);
 uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash, const uint256& previous_session_id);
+uint256 ReplacementCapClientRequestHash(const uint256& request_hash, DGBSatoshis maximum_replacement_fee);
 uint256 MerchantVoucherClientRequestHash(const uint256& public_request_hash, const uint256& voucher_commitment);
 uint256 SponsoredBatchClientRequestHash(const uint256& public_request_hash,
                                         const std::vector<PaymentBatchRecipient>& recipients);
@@ -101,6 +102,7 @@ struct PaymentIntentParameters {
     uint256 sponsorship_authorization_hash;
     bool merchant_voucher{false};
     std::vector<PaymentBatchRecipient> batch_recipients;
+    DGBSatoshis maximum_replacement_fee;
 };
 
 /** Return whether an endpoint is usable for the selected privacy profile.
