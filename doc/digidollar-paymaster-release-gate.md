@@ -22,6 +22,13 @@ first-input sequence before constructing the original PSBT. The fee ceiling
 survives serialization, changes the signed hash and must leave standard DGB
 change in the provider slot.
 
+The Regtest merchant batch passed with opt-in, a variable initial fee and a
+signed 20,000,000 satoshi ceiling. The receipt retained the ceiling replay
+binding, a changed ceiling for the same request was rejected, and the original
+payment confirmed with the first-input BIP125 signal. The focused tests also
+passed a domain-separated approval signed by the original wallet's DD input
+key. A changed or expired approval failed before it could authorize a variant.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

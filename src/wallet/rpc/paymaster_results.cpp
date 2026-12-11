@@ -613,6 +613,7 @@ UniValue ToJSON(const ClientPaymentOrder& order)
     }
     result.pushKV("requested_amount_cents", order.requested_amount.value);
     result.pushKV("maximum_paymaster_fee_cents", order.maximum_service_fee.value);
+    if (order.AllowsFeeReplacement()) result.pushKV("maximum_replacement_fee_satoshis", order.maximum_replacement_fee.value);
     result.pushKV("maximum_provider_attempts", order.maximum_attempts);
     result.pushKV("fee_mode", FeeModeName(order.fee_mode));
     result.pushKV("privacy", order.privacy == PrivacyProfile::HIGH ? "high" : "standard");

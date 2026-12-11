@@ -112,6 +112,13 @@ ordered recipients. Both use zero DD service fee and a maximum total of
 `resume_order.recipients` with each expected output index. Use
 `payment_confirmed` and the session `txid` to reconcile the whole payment.
 
+On Regtest, a provider-first `requestpaymasterquote` can set
+`maximum_replacement_fee_satoshis`. This commits to an opt-in RBF sequence
+and an upper limit on the provider's future DGB miner fee. The original
+payment still uses the quoted `network_fee_satoshis`. The wallet includes the
+signed cap in `resume_order` and requires a fresh order for a different cap.
+The wallet workflow for requesting and publishing a new fee variant is pending.
+
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the
 provider witnesses. This releases the client's inputs and service-fee hold

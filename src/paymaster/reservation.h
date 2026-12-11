@@ -104,13 +104,16 @@ struct ClientPaymentOrder {
     uint256 previous_session_id;
     uint256 merchant_voucher_commitment;
     std::vector<PaymentBatchRecipient> batch_recipients;
+    DGBSatoshis maximum_replacement_fee;
 
-    bool IsSponsoredBatch() const { return version == SPONSORED_BATCH_VERSION || version == MERCHANT_BATCH_VERSION; }
-    bool UsesMerchantVoucher() const { return version == MERCHANT_VOUCHER_VERSION || version == MERCHANT_BATCH_VERSION; }
+    bool AllowsFeeReplacement() const { return (version & FEE_REPLACEMENT_VERSION_FLAG) != 0; }
+    uint16_t BaseVersion() const { return version & ~FEE_REPLACEMENT_VERSION_FLAG; }
+    bool IsSponsoredBatch() const { return BaseVersion() == SPONSORED_BATCH_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
+    bool UsesMerchantVoucher() const { return BaseVersion() == MERCHANT_VOUCHER_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
 
     CollaborativeSigningOrder SigningOrder() const
     {
-        return version == PROVIDER_FIRST_VERSION || version == PROVIDER_FIRST_REPLACEMENT_VERSION ||
+        return BaseVersion() == PROVIDER_FIRST_VERSION || BaseVersion() == PROVIDER_FIRST_REPLACEMENT_VERSION ||
             UsesMerchantVoucher() || IsSponsoredBatch()
             ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
     }
@@ -124,13 +127,18 @@ struct ClientPaymentOrder {
                   Using<EnumByteFormatter<static_cast<uint8_t>(PrivacyProfile::HIGH)>>(obj.privacy),
                   Using<EnumByteFormatter<static_cast<uint8_t>(SelectionMode::PRIVACY_WEIGHTED)>>(obj.selection),
                   obj.maximum_attempts, obj.subtract_fee, obj.send_all);
-        if (obj.version >= 2) READWRITE(obj.preferred_provider, obj.preferred_offer);
-        if (obj.version >= PROVIDER_FIRST_REPLACEMENT_VERSION) READWRITE(obj.previous_session_id);
+        if (obj.BaseVersion() >= 2) READWRITE(obj.preferred_provider, obj.preferred_offer);
+        if (obj.BaseVersion() >= PROVIDER_FIRST_REPLACEMENT_VERSION) READWRITE(obj.previous_session_id);
         if (obj.UsesMerchantVoucher()) READWRITE(obj.merchant_voucher_commitment);
         if (obj.IsSponsoredBatch()) {
             READWRITE(Using<BoundedVectorFormatter<MAX_PAYMENT_BATCH_RECIPIENTS>>(obj.batch_recipients));
         } else {
             SER_READ(obj, obj.batch_recipients.clear());
+        }
+        if (obj.AllowsFeeReplacement()) {
+            READWRITE(obj.maximum_replacement_fee);
+        } else {
+            SER_READ(obj, obj.maximum_replacement_fee = DGBSatoshis{});
         }
     }
 };

@@ -123,6 +123,7 @@ RPCResult PaymasterResumeOrderResult()
         }},
         {RPCResult::Type::NUM, "requested_amount_cents", "Original entered amount"},
         {RPCResult::Type::NUM, "maximum_paymaster_fee_cents", "Original fee ceiling"},
+        {RPCResult::Type::NUM, "maximum_replacement_fee_satoshis", /*optional=*/true, "Original provider DGB fee ceiling for opt-in replacement"},
         {RPCResult::Type::NUM, "maximum_provider_attempts", "Original attempt limit"},
         {RPCResult::Type::STR, "fee_mode", "Original paymaster or auto mode"},
         {RPCResult::Type::STR, "privacy", "Original privacy profile"},

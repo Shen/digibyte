@@ -95,10 +95,10 @@ uint256 CanonicalClientRequestHash(
         input.subtract_fee, input.send_all, identity_key, descriptor, capability)};
     const auto hash = input.merchant_voucher
         ? MerchantVoucherClientRequestHash(public_hash, GetMerchantVoucherSignatureHash(*input.merchant_voucher)) : public_hash;
-    if (!input.batch_recipients.empty()) return SponsoredBatchClientRequestHash(hash, input.batch_recipients);
-    if (input.merchant_voucher) return hash;
-    return input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
-        ? ProviderFirstClientRequestHash(hash, input.previous_session_id) : hash;
+    const auto order_hash = !input.batch_recipients.empty() ? SponsoredBatchClientRequestHash(hash, input.batch_recipients)
+        : !input.merchant_voucher && input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
+            ? ProviderFirstClientRequestHash(hash, input.previous_session_id) : hash;
+    return ReplacementCapClientRequestHash(order_hash, input.maximum_replacement_fee);
 }
 
 std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
@@ -119,6 +119,10 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
         order.previous_session_id = input.previous_session_id;
     } else if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
+    }
+    if (input.maximum_replacement_fee.value != 0) {
+        order.version |= FEE_REPLACEMENT_VERSION_FLAG;
+        order.maximum_replacement_fee = input.maximum_replacement_fee;
     }
     order.genesis_hash = Params().GenesisBlock().GetHash();
     order.request_id = input.request_id;
@@ -307,6 +311,13 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
         throw ApplicationError(ErrorKind::INVALID_INPUT, "send_all_spendable_dd requires subtract_paymaster_fee_from_amount");
     const bool restricted = input.identity_key || input.descriptor || input.capability;
     const bool batch = !input.batch_recipients.empty();
+    if (input.maximum_replacement_fee.value != 0 &&
+        (Params().GetChainType() != ChainType::REGTEST || restricted ||
+         input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST || input.mode != FeeMode::PAYMASTER ||
+         !MoneyRange(input.maximum_replacement_fee.value) || input.maximum_replacement_fee.value <= MIN_PAYMASTER_TX_FEE ||
+         (input.merchant_voucher && input.maximum_replacement_fee.value > input.merchant_voucher->maximum_network_fee.value))) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_REPLACEMENT_FEE_LIMIT");
+    }
     if (batch &&
         (!input.address.empty() || restricted || !input.previous_session_id.IsNull() ||
          input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST || input.mode != FeeMode::PAYMASTER ||
@@ -1006,6 +1017,7 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
                operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash, operation.input.previous_session_id);
     }
+    canonical_request_hash = ReplacementCapClientRequestHash(canonical_request_hash, operation.input.maximum_replacement_fee);
     if (have_durable_session && IsTerminal(durable_session.state)) {
         if (durable_session.canonical_request_hash !=
                 canonical_request_hash ||
@@ -1318,6 +1330,7 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
         parameters.user_dd_inputs = selected_inputs;
         parameters.recipient_script = recipient_script;
         parameters.batch_recipients = input.batch_recipients;
+        parameters.maximum_replacement_fee = input.maximum_replacement_fee;
         parameters.user_dd_change_script = change_script;
         parameters.expires_at = std::min(
             SaturatingAddSeconds(now, DEFAULT_QUOTE_TTL_SECONDS),

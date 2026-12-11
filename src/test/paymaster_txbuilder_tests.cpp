@@ -131,12 +131,24 @@ BOOST_AUTO_TEST_CASE(builds_fixed_unsigned_carrier_transfer)
 BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_variants)
 {
     auto params = ValidParams();
+    CKey client_key;
+    client_key.MakeNewKey(true);
+    const auto tweaked = XOnlyPubKey{client_key.GetPubKey()}.CreateTapTweak(nullptr);
+    BOOST_REQUIRE(tweaked.has_value());
+    const auto payment_source = MakeDDSource(2000, 4, CScript{} << OP_1 << ToByteVector(tweaked->first));
+    const COutPoint client_input{payment_source->GetHash(), 0};
+    coins.AddCoin(client_input, Coin{payment_source->vout[0], 500, false}, false);
+    params.inputs.front() = {client_input, payment_source, InputRole::USER_DD};
     params.dgb_outputs.front().scriptPubKey = NewP2TRScript();
     auto root = BuildUnsignedCollaborativeTransfer(params, Params(), coins);
     BOOST_REQUIRE_MESSAGE(root.success, root.error);
 
     PaymentIntent intent;
     intent.version = PaymentIntent::PROVIDER_FIRST_VERSION | FEE_REPLACEMENT_VERSION_FLAG;
+    intent.genesis_hash = Params().GenesisBlock().GetHash();
+    intent.provider_id = uint256S("01");
+    intent.session_id = uint256S("02");
+    intent.user_dd_inputs = {client_input};
     intent.maximum_replacement_fee = DGBSatoshis{root.miner_fee + 50'000};
     intent.recipient_script = params.dd_outputs.front().script_pub_key;
     intent.recipient_amount = DDCents{params.dd_outputs.front().amount};
@@ -152,6 +164,9 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     ++decoded.maximum_replacement_fee.value;
     BOOST_CHECK(GetPaymentIntentCoreHash(decoded) != GetPaymentIntentCoreHash(intent));
     PaymasterQuote quote;
+    quote.genesis_hash = intent.genesis_hash;
+    quote.provider_id = intent.provider_id;
+    quote.intent_hash = GetPaymentIntentHash(intent);
     quote.network_fee = DGBSatoshis{root.miner_fee};
     quote.dgb_change_script = params.dgb_outputs.front().scriptPubKey;
     std::string error;
@@ -175,6 +190,26 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     BOOST_CHECK(first.psbt.tx->vout.back() == root.tx.vout.back());
     const size_t change = root.tx.vout.size() - 2;
     BOOST_CHECK_EQUAL(first.psbt.tx->vout[change].nValue, root.tx.vout[change].nValue - 10'000);
+
+    PaymasterFeeReplacementApproval approval;
+    approval.genesis_hash = intent.genesis_hash;
+    approval.provider_id = intent.provider_id;
+    approval.session_id = intent.session_id;
+    approval.original_template_commitment = quote.template_commitment;
+    approval.terms = terms;
+    approval.replacement_commitment = first_commitment;
+    approval.expires_at = 110;
+    approval.input_approvals.push_back({client_input, std::vector<unsigned char>(64)});
+    const uint256 empty_merkle_root;
+    BOOST_REQUIRE(client_key.SignSchnorr(GetPaymasterFeeReplacementApprovalHash(approval, client_input),
+        approval.input_approvals.front().signature, &empty_merkle_root, uint256{}));
+    CollaborativePSBTTemplate approved;
+    BOOST_REQUIRE_MESSAGE(ValidatePaymasterFeeReplacementApproval(approval, intent, quote, source, 100, approved, error), error);
+    BOOST_CHECK(CTransaction{*approved.psbt.tx}.GetHash() == CTransaction{*first.psbt.tx}.GetHash());
+    BOOST_CHECK(!ValidatePaymasterFeeReplacementApproval(approval, intent, quote, source, 110, approved, error));
+    ++approval.expires_at;
+    BOOST_CHECK(!ValidatePaymasterFeeReplacementApproval(approval, intent, quote, source, 100, approved, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_INVALID_INPUT_APPROVAL");
 
     const auto first_txid = CTransaction{*first.psbt.tx}.GetHash();
     terms.predecessor_txid = first_txid;

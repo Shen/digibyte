@@ -658,7 +658,7 @@ bool WalletBatch::WritePaymasterClientOrder(const DigiDollar::Paymaster::ClientP
          order.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST) ||
         !IsCanonicalRequestId(order.request_id) || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull()) return false;
-    if (order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
+    if (order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
         if (order.previous_session_id.IsNull() || order.previous_session_id == order.session_id ||
             overwrite || !PaymasterCheckpointInTransaction(this)) return false;
         // A canceled order authorizes at most one explicit successor. An
@@ -685,7 +685,7 @@ DatabaseReadStatus WalletBatch::ReadPaymasterClientOrderWithStatus(
     if (order.request_id != request_id || order.session_id.IsNull() ||
         order.genesis_hash.IsNull() || order.canonical_request_hash.IsNull() ||
         order.preferred_provider.IsNull() != order.preferred_offer.IsNull()) return DatabaseReadStatus::READ_ERROR;
-    if (order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
+    if (order.BaseVersion() == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION) {
         uint256 successor_id;
         if (order.previous_session_id.IsNull() || order.previous_session_id == order.session_id ||
             m_batch->ReadWithStatus(std::make_pair(std::string{"pmclientnext"}, order.previous_session_id),

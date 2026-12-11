@@ -59,6 +59,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--sponsored-batch", action="store_true")
         parser.add_argument("--merchant-batch", action="store_true")
         parser.add_argument("--estimate-network-fee", action="store_true")
+        parser.add_argument("--replaceable", action="store_true")
         parser.add_argument("--lose-provider-response", action="store_true")
 
     def skip_test_if_missing_module(self):
@@ -622,6 +623,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             "selected_inputs": [{"txid": entry["txid"], "vout": entry["vout"]}
                                 for entry in client.listdigidollarunspent()],
         }
+        if self.options.replaceable:
+            options["maximum_replacement_fee_satoshis"] = 20_000_000
         if self.options.merchant_batch:
             self.wait_until(lambda: provider_id in {entry["provider_id"] for entry in client_node.listpaymasters()})
             commitment = "bc" * 32
@@ -648,8 +651,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                                 provider_id, dict(options, recipients=[recipients[0], recipients[0]]))
         assert_raises_rpc_error(-8, "PAYMASTER_BATCH_OPTIONS", client.requestpaymasterquote,
                                 provider_id, dict(options, amount_cents=501))
-        assert_raises_rpc_error(-8, "PAYMASTER_BATCH_OPTIONS", client.requestpaymasterquote,
-                                provider_id, dict(options, fee_mode="auto"))
+        invalid_mode = dict(options, fee_mode="auto")
+        if self.options.replaceable:
+            assert_raises_rpc_error(-8, "PAYMASTER_REPLACEMENT_FEE_LIMIT", client.requestpaymasterquote,
+                                    provider_id, invalid_mode)
+            invalid_mode.pop("maximum_replacement_fee_satoshis")
+        assert_raises_rpc_error(-8, "PAYMASTER_BATCH_OPTIONS", client.requestpaymasterquote, provider_id, invalid_mode)
         terms = {}
 
         def have_quote():
@@ -664,6 +671,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(terms["payment_cents"], 501)
         assert_equal(terms["service_fee_cents"], 0)
         assert_equal(terms["user_total_cents"], 501)
+        decoded_tx = client_node.decodepsbt(terms["psbt"])["tx"]
+        assert_equal(decoded_tx["vin"][0]["sequence"], 0xfffffffd if self.options.replaceable else 0xffffffff)
+        if self.options.replaceable:
+            assert_equal(terms["resume_order"]["maximum_replacement_fee_satoshis"], options["maximum_replacement_fee_satoshis"])
+            assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", client.requestpaymasterquote,
+                                    provider_id, dict(options, maximum_replacement_fee_satoshis=19_999_999))
         quoted_fee = int(client_node.decodepsbt(terms["psbt"])["fee"] * 100_000_000)
         assert_equal(terms["network_fee_satoshis"], quoted_fee)
         if self.options.estimate_network_fee:

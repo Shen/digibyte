@@ -227,6 +227,35 @@ struct ProviderQuoteBuildParameters {
     int64_t retry_until{0};
 };
 
+/** Approval of one exact replacement. The input proofs authenticate the
+ * approval and disclose no transaction signatures or voucher authority. */
+struct PaymasterFeeReplacementApproval {
+    static constexpr uint16_t CURRENT_VERSION{1};
+
+    uint16_t version{CURRENT_VERSION};
+    uint256 genesis_hash;
+    PaymasterId provider_id;
+    uint256 session_id;
+    uint256 original_template_commitment;
+    PaymasterFeeReplacementTerms terms;
+    uint256 replacement_commitment;
+    int64_t expires_at{0};
+    std::vector<UserInputControlProof> input_approvals;
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementApproval, obj)
+    {
+        READWRITE(obj.version, obj.genesis_hash, obj.provider_id, obj.session_id,
+                  obj.original_template_commitment, obj.terms, obj.replacement_commitment,
+                  obj.expires_at, Using<BoundedVectorFormatter<MAX_PAYMENT_INTENT_INPUTS>>(obj.input_approvals));
+    }
+};
+
+uint256 GetPaymasterFeeReplacementApprovalHash(const PaymasterFeeReplacementApproval& approval,
+                                              const COutPoint& input);
+bool ValidatePaymasterFeeReplacementApproval(const PaymasterFeeReplacementApproval& approval,
+    const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
+    int64_t now, CollaborativePSBTTemplate& replacement, std::string& error);
+
 struct ProviderQuoteBuildResult {
     PaymasterQuote quote;
     CollaborativePSBTTemplate trusted_template;

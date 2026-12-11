@@ -30,6 +30,7 @@ struct ClientPaymentOptions {
     std::optional<uint256> preferred_offer;
     uint256 previous_session_id;
     std::vector<DigiDollar::Paymaster::PaymentBatchRecipient> batch_recipients;
+    DigiDollar::Paymaster::DGBSatoshis maximum_replacement_fee;
 };
 struct QuoteParameters : ClientPaymentOptions {
     DigiDollar::Paymaster::PaymasterId provider_id;
