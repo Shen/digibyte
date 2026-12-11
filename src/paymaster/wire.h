@@ -336,6 +336,35 @@ struct ProviderFirstSignatureResponse {
     }
 };
 
+/** Provider witnesses for the replacement authorized by the client. A wallet
+ * must retain the exact approved variant and reserve the highest live fee
+ * before any such response can leave the provider. */
+struct PaymasterFeeReplacementResponse {
+    static constexpr uint16_t CURRENT_VERSION{1};
+
+    uint16_t version{CURRENT_VERSION};
+    uint256 genesis_hash;
+    PaymasterId provider_id;
+    uint256 session_id;
+    uint256 approval_id;
+    int64_t signed_at{0};
+    std::vector<unsigned char> provider_psbt;
+    std::array<unsigned char, 64> identity_signature{};
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementResponse, obj)
+    {
+        READWRITE(obj.version, obj.genesis_hash, obj.provider_id, obj.session_id,
+                  obj.approval_id, obj.signed_at,
+                  Using<BoundedVectorFormatter<MAX_DIRECT_PSBT_BYTES>>(obj.provider_psbt), obj.identity_signature);
+    }
+};
+
+uint256 GetPaymasterFeeReplacementResponseHash(const PaymasterFeeReplacementResponse& response);
+bool ValidatePaymasterFeeReplacementResponse(const PaymasterFeeReplacementResponse& response,
+    const PaymasterFeeReplacementApproval& approval, const PaymentIntent& intent, const PaymasterQuote& quote,
+    const CollaborativePSBTTemplate& original, const XOnlyPubKey& provider_identity,
+    int64_t now, PartiallySignedTransaction& signed_psbt, std::string& error);
+
 uint256 GetProviderFirstInputApprovalHash(const ProviderFirstSignatureRequest& request,
                                          const COutPoint& outpoint);
 uint256 GetProviderFirstAuthorizationId(const ProviderFirstSignatureRequest& request);

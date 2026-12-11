@@ -652,6 +652,12 @@ uint256 GetPaymasterFeeReplacementApprovalHash(const PaymasterFeeReplacementAppr
     return hasher.GetSHA256();
 }
 
+uint256 GetPaymasterFeeReplacementApprovalId(const PaymasterFeeReplacementApproval& approval)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Fee Replacement Approval ID v1");
+    return (hasher << approval).GetSHA256();
+}
+
 bool ValidatePaymasterFeeReplacementApproval(const PaymasterFeeReplacementApproval& approval,
     const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
     int64_t now, CollaborativePSBTTemplate& replacement, std::string& error)

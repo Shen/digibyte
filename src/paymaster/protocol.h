@@ -252,6 +252,7 @@ struct PaymasterFeeReplacementApproval {
 
 uint256 GetPaymasterFeeReplacementApprovalHash(const PaymasterFeeReplacementApproval& approval,
                                               const COutPoint& input);
+uint256 GetPaymasterFeeReplacementApprovalId(const PaymasterFeeReplacementApproval& approval);
 bool ValidatePaymasterFeeReplacementApproval(const PaymasterFeeReplacementApproval& approval,
     const PaymentIntent& intent, const PaymasterQuote& quote, const CollaborativePSBTTemplate& original,
     int64_t now, CollaborativePSBTTemplate& replacement, std::string& error);

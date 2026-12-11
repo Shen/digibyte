@@ -296,6 +296,21 @@ bool ValidateProviderFirstSignatureResponse(const ProviderFirstSignatureResponse
     return ValidateProviderFirstSignatureArtifact(response, intent, quote, provider_identity_key, trusted_template, now, error);
 }
 
+static bool DecodeCanonicalProviderPSBT(Span<const unsigned char> bytes,
+                                       PartiallySignedTransaction& psbt, std::string& error)
+{
+    if (!DecodeRawPSBT(psbt, AsBytes(bytes), error)) return false;
+    CDataStream canonical{SER_NETWORK, ::PROTOCOL_VERSION};
+    canonical << psbt;
+    const auto encoded = MakeByteSpan(canonical);
+    const auto received = AsBytes(bytes);
+    if (!std::equal(encoded.begin(), encoded.end(), received.begin(), received.end())) {
+        error = "PAYMASTER_PROVIDER_FIRST_NONCANONICAL_PSBT";
+        return false;
+    }
+    return true;
+}
+
 bool ValidateProviderFirstSignatureArtifact(const ProviderFirstSignatureResponse& response,
                                             const PaymentIntent& intent,
                                             const PaymasterQuote& quote,
@@ -324,15 +339,42 @@ bool ValidateProviderFirstSignatureArtifact(const ProviderFirstSignatureResponse
         return false;
     }
     PartiallySignedTransaction psbt;
-    if (!DecodeRawPSBT(psbt, MakeByteSpan(response.provider_psbt), error)) return false;
-    CDataStream canonical{SER_NETWORK, ::PROTOCOL_VERSION};
-    canonical << psbt;
-    const auto bytes = MakeByteSpan(response.provider_psbt);
-    if (!std::equal(canonical.begin(), canonical.end(), bytes.begin(), bytes.end())) {
-        error = "PAYMASTER_PROVIDER_FIRST_NONCANONICAL_PSBT";
+    if (!DecodeCanonicalProviderPSBT(response.provider_psbt, psbt, error)) return false;
+    return ValidateCollaborativePSBT(psbt, trusted_template, CollaborativeSignatureStage::PROVIDER_SIGNED, error);
+}
+
+uint256 GetPaymasterFeeReplacementResponseHash(const PaymasterFeeReplacementResponse& response)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Fee Replacement Response v1");
+    hasher << response.version << response.genesis_hash << response.provider_id << response.session_id
+           << response.approval_id << response.signed_at << response.provider_psbt;
+    return hasher.GetSHA256();
+}
+
+bool ValidatePaymasterFeeReplacementResponse(const PaymasterFeeReplacementResponse& response,
+    const PaymasterFeeReplacementApproval& approval, const PaymentIntent& intent, const PaymasterQuote& quote,
+    const CollaborativePSBTTemplate& original, const XOnlyPubKey& provider_identity,
+    int64_t now, PartiallySignedTransaction& signed_psbt, std::string& error)
+{
+    signed_psbt = {};
+    if (response.version != PaymasterFeeReplacementResponse::CURRENT_VERSION ||
+        response.genesis_hash != approval.genesis_hash || response.provider_id != approval.provider_id ||
+        response.session_id != approval.session_id || response.approval_id != GetPaymasterFeeReplacementApprovalId(approval) ||
+        !provider_identity.IsFullyValid() || response.provider_id != GetPaymasterId(provider_identity) ||
+        response.signed_at <= 0 || response.signed_at < quote.created_at || response.signed_at > now ||
+        response.provider_psbt.empty() || response.provider_psbt.size() > MAX_DIRECT_PSBT_BYTES ||
+        !provider_identity.VerifySchnorr(GetPaymasterFeeReplacementResponseHash(response), response.identity_signature)) {
+        error = "PAYMASTER_REPLACEMENT_RESPONSE_BINDING";
         return false;
     }
-    return ValidateCollaborativePSBT(psbt, trusted_template, CollaborativeSignatureStage::PROVIDER_SIGNED, error);
+
+    CollaborativePSBTTemplate trusted;
+    PartiallySignedTransaction candidate;
+    if (!ValidatePaymasterFeeReplacementApproval(approval, intent, quote, original, response.signed_at, trusted, error) ||
+        !DecodeCanonicalProviderPSBT(response.provider_psbt, candidate, error) ||
+        !ValidateCollaborativePSBT(candidate, trusted, CollaborativeSignatureStage::PROVIDER_SIGNED, error)) return false;
+    signed_psbt = std::move(candidate);
+    return true;
 }
 
 uint256 GetCapacityProofSignatureHash(const PaymasterCapacityProof& proof)
