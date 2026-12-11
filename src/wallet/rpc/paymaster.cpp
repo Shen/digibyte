@@ -233,6 +233,9 @@ RPCResult PaymasterPaymentViewResult()
             "Local snapshot, not a transferable receipt; details may be unavailable after pruning", {
         {RPCResult::Type::STR_HEX, "observed_tip_hash", "Wallet's last processed block hash"},
         {RPCResult::Type::NUM, "observed_tip_height", "Wallet's last processed block height"},
+        {RPCResult::Type::NUM, "last_valid_height", /*optional=*/true, "Last block that may include the signed marked transfer"},
+        {RPCResult::Type::BOOL, "expired_for_next_block", /*optional=*/true, "The active expiry rule excludes the marked transfer from the next block"},
+        {RPCResult::Type::BOOL, "expiry_maturity_verified", /*optional=*/true, "The active UTXO view proves expiry at the safety depth"},
         {RPCResult::Type::STR, "error", /*optional=*/true, "Artifact validation/read error; no positive payment claim is made"},
         transaction("payment", true),
         transaction("recovery", false),

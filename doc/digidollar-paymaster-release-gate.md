@@ -19,6 +19,15 @@ standalone expiry case passed encoding and rejection at the height
 boundaries. The marked replacement wallet test compiled. A clean daemon
 and the combined live wallet, pool and expiry-reserve tests are pending.
 
+The wallet's expiry checks use the same buried DigiDollar activation as
+block and mempool validation. The maturity proof checks the expiry rule
+at H, the active coin view and the original signed input commitments.
+An unspent match for every input rules out confirmation of any
+authenticated same-input variant. The isolated Windows tests passed
+H+239 versus H+240, later activation and a spent input. Regtest status
+reports the observed maturity proof. The provider and client still retain
+their reservations until a reversible release transition is available.
+
 ## Regtest expiry activation plumbing (2026-12-11)
 
 The Regtest candidate accepts `-ddtransferexpiryheight` and defaults to an

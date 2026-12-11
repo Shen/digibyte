@@ -12,6 +12,7 @@
 #include <paymaster/validation.h>
 
 #include <coins.h>
+#include <consensus/digidollar.h>
 #include <digidollar/validation.h>
 #include <hash.h>
 #include <streams.h>
@@ -24,6 +25,29 @@
 #include <set>
 
 namespace DigiDollar::Paymaster {
+
+std::optional<MaturePaymasterExpiry> ProveMaturePaymasterExpiry(
+    const CollaborativePSBTTemplate& trusted, const Consensus::Params& consensus,
+    int tip_height, const CCoinsViewCache& coins)
+{
+    if (!trusted.psbt.tx || coins.GetBestBlock().IsNull()) return std::nullopt;
+    const auto& transaction = *trusted.psbt.tx;
+    const auto last_valid = DigiDollar::GetTransferExpiryHeight(CTransaction{transaction});
+    if (!last_valid || tip_height < *last_valid + DEFAULT_REORG_SAFETY_DEPTH ||
+        !DigiDollar::IsTransferExpiryActive(consensus, *last_valid) ||
+        *last_valid < consensus.DeploymentHeight(Consensus::DEPLOYMENT_DIGIDOLLAR)) return std::nullopt;
+
+    // Every authorized variant spends these exact inputs. The matching coins
+    // still being unspent is positive evidence even if old blocks are pruned.
+    for (size_t i{0}; i < transaction.vin.size(); ++i) {
+        const auto& coin = coins.AccessCoin(transaction.vin[i].prevout);
+        CTxOut expected;
+        if (coin.IsSpent() || !trusted.psbt.GetInputUTXO(expected, static_cast<int>(i)) ||
+            coin.out != expected) return std::nullopt;
+    }
+    return MaturePaymasterExpiry{coins.GetBestBlock(), *last_valid};
+}
+
 namespace {
 
 constexpr int MAX_REFERENCE_BLOCK_AGE{24};

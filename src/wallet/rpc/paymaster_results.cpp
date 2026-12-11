@@ -550,6 +550,11 @@ void AddSessionPaymentStatus(UniValue& result, const SessionSnapshot& snapshot)
         if (!error.empty()) view.pushKV("error", error);
         view.pushKV("payment", transaction(observation.payment));
         view.pushKV("recovery", transaction(observation.recovery));
+        if (observation.last_valid_height) {
+            view.pushKV("last_valid_height", *observation.last_valid_height);
+            view.pushKV("expired_for_next_block", observation.expired_for_next_block);
+            view.pushKV("expiry_maturity_verified", observation.expiry_maturity_verified);
+        }
         result.pushKV("payment_view", std::move(view));
     }
     const bool paid = observation.PaymentConfirmed(session.state);

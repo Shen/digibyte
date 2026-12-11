@@ -11,6 +11,7 @@
 #include <coins.h>
 #include <common/args.h>
 #include <consensus/digidollar.h>
+#include <digidollar/digidollar.h>
 #include <digidollar/validation.h>
 #include <hash.h>
 #include <index/txindex.h>
@@ -2612,7 +2613,7 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
         const auto& consensus = Params().GetConsensus();
         if (Params().GetChainType() == ChainType::REGTEST && tip &&
             DigiDollar::IsTransferExpiryActive(consensus, tip->nHeight + 1) &&
-            DigiDollar::IsDigiDollarActive(tip->nHeight + 1, consensus)) {
+            DigiDollar::IsDigiDollarEnabled(tip, *node->chainman)) {
             constexpr int expiry_blocks{80};
             if (!wallet->HasLastBlockHeight() || wallet->GetLastBlockHash() != tip->GetBlockHash() ||
                 tip->nHeight >= static_cast<int>(LOCKTIME_THRESHOLD) - expiry_blocks) {

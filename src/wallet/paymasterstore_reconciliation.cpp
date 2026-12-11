@@ -15,6 +15,7 @@
 #include <wallet/paymasterconflicts.h>
 
 #include <chainparams.h>
+#include <consensus/digidollar.h>
 #include <digidollar/digidollar.h>
 #include <digidollar/validation.h>
 #include <hash.h>
@@ -437,6 +438,35 @@ bool PaymasterStore::GetSessionObservation(
         !ObserveExactWalletArtifact(m_wallet, recovery, recovery_observation, error)) return false;
     observe(payment, payment_observation, observation.payment);
     observe(recovery, recovery_observation, observation.recovery);
+    if (attempt) {
+        observation.last_valid_height = DigiDollar::GetTransferExpiryHeight(CTransaction{payment.transaction});
+    }
+    if (!observation.last_valid_height) return true;
+
+    const auto* node = m_wallet.chain().context();
+    const auto* tip = node && node->chainman ? node->chainman->ActiveChain().Tip() : nullptr;
+    if (!tip) return true;
+    const auto& consensus = node->chainman->GetConsensus();
+    observation.expired_for_next_block = DigiDollar::IsTransferExpiryActive(consensus, tip->nHeight + 1) &&
+        tip->nHeight + 1 >= consensus.DeploymentHeight(Consensus::DEPLOYMENT_DIGIDOLLAR) &&
+        tip->nHeight >= *observation.last_valid_height;
+    if (!observation.expired_for_next_block || payment_observation.confirmation_depth > 0 ||
+        session.attempt_ids.size() != 1 || !recovery.txid.IsNull()) return true;
+
+    uint256 other_authorization;
+    const auto recovery_status = batch.ReadPaymasterAlternativeRecoveryRequestWithStatus(session.request_id, other_authorization);
+    if (recovery_status == DatabaseReadStatus::FOUND) return true;
+    if (recovery_status != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_ALTERNATIVE_RECOVERY_INDEX_DATABASE_READ";
+        return false;
+    }
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse quote;
+    CollaborativePSBTTemplate trusted;
+    if (!LoadAttemptAuthorizationArtifacts(*attempt, request, quote, trusted, error)) return false;
+    const auto proof = ProveMaturePaymasterExpiry(trusted, consensus, tip->nHeight, node->chainman->ActiveChainstate().CoinsTip());
+    observation.expiry_maturity_verified = proof && proof->tip == tip->GetBlockHash() &&
+        proof->last_valid_height == *observation.last_valid_height;
     return true;
 }
 

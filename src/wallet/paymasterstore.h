@@ -137,6 +137,9 @@ struct PaymasterSessionObservation {
     int tip_height{-1};
     PaymasterTransactionObservation payment;
     PaymasterTransactionObservation recovery;
+    std::optional<int> last_valid_height;
+    bool expired_for_next_block{false};
+    bool expiry_maturity_verified{false};
 
     bool PaymentConfirmed(DigiDollar::Paymaster::SessionState state) const;
     std::string_view Status(DigiDollar::Paymaster::SessionState state) const;

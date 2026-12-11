@@ -15,6 +15,7 @@
 #include <paymaster/protocol.h>
 #include <paymaster/reservation.h>
 #include <paymaster/txbuilder.h>
+#include <paymaster/validation.h>
 #include <paymaster/wire.h>
 #include <policy/feerate.h>
 #include <script/interpreter.h>
@@ -416,6 +417,7 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     ++reconstructed.vin.front().nSequence;
     BOOST_CHECK(!ApplyQuoteTransactionLimits(intent, expiring_quote, reconstructed, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_TRANSFER_EXPIRY_ENCODING");
+
 }
 
 BOOST_AUTO_TEST_CASE(binds_public_batch_to_ordered_recipient_outputs)
@@ -851,4 +853,38 @@ BOOST_AUTO_TEST_CASE(marked_dd_transfer_expiry_is_inclusive_and_explicitly_activ
     BOOST_CHECK_EQUAL(DigiDollar::CheckTransferExpiry(params, 1080, CTransaction{tx}), "bad-dd-expiry-encoding");
     tx.SetDigiDollarType(::DD_TX_TRANSFER);
     BOOST_CHECK(DigiDollar::CheckTransferExpiry(params, 1081, CTransaction{tx}) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(marked_expiry_maturity_requires_unspent_funding_and_active_schedule)
+{
+    using namespace DigiDollar::Paymaster;
+    const COutPoint funding{uint256S("ad11"), 0};
+    const CTxOut previous_output{1000, CScript{} << OP_TRUE};
+    CMutableTransaction tx;
+    tx.SetDigiDollarType(::DD_TX_TRANSFER);
+    tx.vin.emplace_back(funding);
+    BOOST_REQUIRE(DigiDollar::SetTransferExpiryHeight(tx, 1080));
+    CollaborativePSBTTemplate trusted;
+    trusted.psbt = PartiallySignedTransaction{tx};
+    trusted.psbt.inputs.front().witness_utxo = previous_output;
+    CCoinsView parent;
+    CCoinsViewCache coins{&parent};
+    coins.AddCoin(funding, Coin{previous_output, 99, false}, false);
+    coins.SetBestBlock(uint256S("a1320"));
+
+    Consensus::Params consensus;
+    consensus.DigiDollarHeight = 0;
+    consensus.nDDActivationHeight = 650;
+    consensus.dd_transfer_expiry_height = 1070;
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, 1319, coins));
+    const auto proof = ProveMaturePaymasterExpiry(trusted, consensus, 1320, coins);
+    BOOST_REQUIRE(proof);
+    BOOST_CHECK_EQUAL(proof->last_valid_height, 1080);
+    BOOST_CHECK(proof->tip == coins.GetBestBlock());
+
+    consensus.dd_transfer_expiry_height = 1081;
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, 1320, coins));
+    consensus.dd_transfer_expiry_height = 1070;
+    BOOST_REQUIRE(coins.SpendCoin(funding));
+    BOOST_CHECK(!ProveMaturePaymasterExpiry(trusted, consensus, 1320, coins));
 }

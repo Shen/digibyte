@@ -8,6 +8,7 @@
 
 #include <chainparams.h>
 #include <consensus/digidollar.h>
+#include <digidollar/digidollar.h>
 #include <index/txindex.h>
 #include <logging/timer.h>
 #include <node/context.h>
@@ -50,7 +51,7 @@ bool CheckPaymasterTransferWindow(const ChainstateManager* chainman, const CTran
     const auto* tip = chainman ? chainman->ActiveChain().Tip() : nullptr;
     if (!tip || chainman->GetParams().GetChainType() != ChainType::REGTEST ||
         !DigiDollar::IsTransferExpiryActive(chainman->GetConsensus(), tip->nHeight + 1) ||
-        !DigiDollar::IsDigiDollarActive(tip->nHeight + 1, chainman->GetConsensus())) {
+        !DigiDollar::IsDigiDollarEnabled(tip, *chainman)) {
         error = "PAYMASTER_TRANSFER_EXPIRY_ACTIVATION_UNKNOWN";
         return false;
     }
