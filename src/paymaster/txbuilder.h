@@ -34,6 +34,8 @@ inline constexpr CAmount MIN_PAYMASTER_TX_FEE{COIN / 10};
 std::optional<DGBSatoshis> CalculatePaymasterNetworkFee(size_t estimated_vsize, const CFeeRate& rate,
                                                        DGBSatoshis maximum_fee, std::string& error);
 
+bool IsStandardPaymasterDGBChange(const CTxOut& change);
+
 enum class InputRole : uint8_t {
     USER_DD,
     USER_DGB,

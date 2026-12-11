@@ -52,6 +52,12 @@ std::optional<DGBSatoshis> CalculatePaymasterNetworkFee(size_t estimated_vsize, 
     return DGBSatoshis{required_fee};
 }
 
+bool IsStandardPaymasterDGBChange(const CTxOut& change)
+{
+    return MoneyRange(change.nValue) && change.nValue > 0 &&
+           change.nValue >= GetDustThreshold(change, CFeeRate{DUST_RELAY_TX_FEE});
+}
+
 namespace {
 
 bool IsCanonicalP2TR(const CScript& script)
@@ -377,11 +383,8 @@ CollaborativeTransferResult BuildTransfer(
     if (total_dd_in != total_dd_out) return Failure("PAYMASTER_DD_CONSERVATION");
 
     CAmount total_dgb_out{0};
-    const CFeeRate dust_rate{DUST_RELAY_TX_FEE};
     for (const CTxOut& output : params.dgb_outputs) {
-        if (!MoneyRange(output.nValue) || output.nValue <= 0 ||
-            output.nValue < GetDustThreshold(output, dust_rate) ||
-            !AddAmount(total_dgb_out, output.nValue)) {
+        if (!IsStandardPaymasterDGBChange(output) || !AddAmount(total_dgb_out, output.nValue)) {
             return Failure("PAYMASTER_INVALID_DGB_OUTPUT");
         }
     }

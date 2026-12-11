@@ -98,6 +98,28 @@ uint256 GetCollaborativeTemplateCommitment(
     const PaymasterQuote& quote,
     const CollaborativePSBTTemplate& trusted_template);
 
+struct PaymasterFeeReplacementTerms {
+    uint256 predecessor_txid;
+    DGBSatoshis predecessor_fee;
+    DGBSatoshis network_fee;
+    DGBSatoshis maximum_network_fee;
+
+    SERIALIZE_METHODS(PaymasterFeeReplacementTerms, obj)
+    {
+        READWRITE(obj.predecessor_txid, obj.predecessor_fee, obj.network_fee, obj.maximum_network_fee);
+    }
+};
+
+/** Prepare a same-input, same-payment replacement from the original trusted
+ * quote. The sole mutable output is the provider's DGB change. The caller must
+ * independently authorize the limit, establish the retained predecessor and
+ * check the live mempool before signing either side. */
+bool BuildPaymasterFeeReplacement(
+    const PaymentIntent& intent, const PaymasterQuote& original_quote,
+    const CollaborativePSBTTemplate& original_template,
+    const PaymasterFeeReplacementTerms& terms,
+    CollaborativePSBTTemplate& replacement, uint256& authorization_commitment, std::string& error);
+
 uint256 GetClientAuthorizationManifestId(const ClientAuthorizationManifest& manifest);
 uint256 GetProviderAuthorizationManifestId(const ProviderAuthorizationManifest& manifest);
 

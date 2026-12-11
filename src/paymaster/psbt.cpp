@@ -17,6 +17,7 @@
 #include <paymaster/wire.h>
 #include <script/interpreter.h>
 #include <streams.h>
+#include <util/rbf.h>
 #include <version.h>
 
 #include <algorithm>
@@ -370,6 +371,65 @@ uint256 GetCollaborativeTemplateCommitment(
     HashWriter hasher = TaggedHash("DigiByte Paymaster Template v1");
     hasher << GetPaymentIntentHash(intent) << canonical_quote << canonical_psbt << roles;
     return hasher.GetSHA256();
+}
+
+bool BuildPaymasterFeeReplacement(
+    const PaymentIntent& intent, const PaymasterQuote& original_quote,
+    const CollaborativePSBTTemplate& original_template,
+    const PaymasterFeeReplacementTerms& terms,
+    CollaborativePSBTTemplate& replacement, uint256& authorization_commitment, std::string& error)
+{
+    replacement = {};
+    authorization_commitment.SetNull();
+    if (!ValidateCollaborativePSBT(original_template.psbt, original_template,
+            CollaborativeSignatureStage::UNSIGNED, error)) return false;
+
+    const CTransaction original{*original_template.psbt.tx};
+    if (original.GetHash() != original_quote.unsigned_txid ||
+        original.GetHash() != CTransaction{original_quote.unsigned_transaction}.GetHash() ||
+        original_quote.template_commitment != GetCollaborativeTemplateCommitment(intent, original_quote, original_template) ||
+        GetDigiDollarTxType(original) != DD_TX_TRANSFER ||
+        GetDigiDollarFlags(original) != 0 || original.nLockTime != 0 ||
+        !SignalsOptInRBF(original)) {
+        error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
+        return false;
+    }
+    if (!MoneyRange(original_quote.network_fee.value) || original_quote.network_fee.value < MIN_PAYMASTER_TX_FEE ||
+        !MoneyRange(terms.maximum_network_fee.value) || terms.network_fee.value > terms.maximum_network_fee.value ||
+        terms.network_fee.value <= terms.predecessor_fee.value || terms.predecessor_fee.value < original_quote.network_fee.value) {
+        error = "PAYMASTER_REPLACEMENT_FEE_LIMIT";
+        return false;
+    }
+    if (!original_quote.dgb_change_script || original.vout.size() < 3 || !original.vout.back().scriptPubKey.IsUnspendable()) {
+        error = "PAYMASTER_REPLACEMENT_DGB_CHANGE";
+        return false;
+    }
+    const size_t change_index = original.vout.size() - 2;
+    const CTxOut& change = original.vout[change_index];
+    const CAmount extra_fee = terms.network_fee.value - original_quote.network_fee.value;
+    if (change.scriptPubKey != *original_quote.dgb_change_script || !IsStandardPaymasterDGBChange(change) ||
+        extra_fee > change.nValue || !IsStandardPaymasterDGBChange(CTxOut{change.nValue - extra_fee, change.scriptPubKey})) {
+        error = "PAYMASTER_REPLACEMENT_DGB_CHANGE";
+        return false;
+    }
+
+    CMutableTransaction tx{original};
+    tx.vout[change_index].nValue -= terms.predecessor_fee.value - original_quote.network_fee.value;
+    if (CTransaction{tx}.GetHash() != terms.predecessor_txid) {
+        error = "PAYMASTER_REPLACEMENT_PREDECESSOR";
+        return false;
+    }
+    tx.vout[change_index].nValue = change.nValue - extra_fee;
+
+    auto candidate = original_template;
+    candidate.psbt.tx = std::move(tx);
+    if (!ValidateCollaborativePSBT(candidate.psbt, candidate,
+            CollaborativeSignatureStage::UNSIGNED, error)) return false;
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Fee Replacement v1");
+    hasher << original_quote.template_commitment << terms << SerializeExact(candidate.psbt);
+    authorization_commitment = hasher.GetSHA256();
+    replacement = std::move(candidate);
+    return true;
 }
 
 uint256 GetClientAuthorizationManifestId(const ClientAuthorizationManifest& manifest)

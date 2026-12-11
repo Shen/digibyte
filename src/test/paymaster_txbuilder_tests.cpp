@@ -15,6 +15,7 @@
 #include <paymaster/wire.h>
 #include <policy/feerate.h>
 #include <test/util/setup_common.h>
+#include <util/rbf.h>
 
 namespace {
 
@@ -123,6 +124,68 @@ BOOST_AUTO_TEST_CASE(builds_fixed_unsigned_carrier_transfer)
     BOOST_CHECK_EQUAL(first.tx.vin.size(), 3U);
     BOOST_CHECK_EQUAL(first.tx.vout.size(), 5U);
     BOOST_CHECK(first.tx.IsDigiDollar());
+}
+
+BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_variants)
+{
+    auto params = ValidParams();
+    params.dgb_outputs.front().scriptPubKey = NewP2TRScript();
+    auto root = BuildUnsignedCollaborativeTransfer(params, Params(), coins);
+    BOOST_REQUIRE_MESSAGE(root.success, root.error);
+    root.tx.vin.front().nSequence = MAX_BIP125_RBF_SEQUENCE;
+
+    PaymentIntent intent;
+    intent.recipient_script = params.dd_outputs.front().script_pub_key;
+    intent.recipient_amount = DDCents{params.dd_outputs.front().amount};
+    PaymasterQuote quote;
+    quote.network_fee = DGBSatoshis{root.miner_fee};
+    quote.dgb_change_script = params.dgb_outputs.front().scriptPubKey;
+    quote.unsigned_transaction = root.tx;
+    quote.unsigned_txid = CTransaction{root.tx}.GetHash();
+    CollaborativePSBTTemplate source;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(CreateCollaborativePSBTTemplate(root.tx, params.inputs, source, error), error);
+    quote.template_commitment = GetCollaborativeTemplateCommitment(intent, quote, source);
+
+    PaymasterFeeReplacementTerms terms{quote.unsigned_txid, quote.network_fee,
+        DGBSatoshis{root.miner_fee + 10'000}, DGBSatoshis{root.miner_fee + 50'000}};
+    CollaborativePSBTTemplate first;
+    uint256 first_commitment;
+    BOOST_REQUIRE_MESSAGE(BuildPaymasterFeeReplacement(intent, quote, source, terms,
+        first, first_commitment, error), error);
+    BOOST_REQUIRE(first.psbt.tx.has_value());
+    BOOST_CHECK(first.psbt.tx->vin == root.tx.vin);
+    BOOST_CHECK(first.psbt.tx->vout.front() == root.tx.vout.front());
+    BOOST_CHECK(first.psbt.tx->vout.back() == root.tx.vout.back());
+    const size_t change = root.tx.vout.size() - 2;
+    BOOST_CHECK_EQUAL(first.psbt.tx->vout[change].nValue, root.tx.vout[change].nValue - 10'000);
+
+    const auto first_txid = CTransaction{*first.psbt.tx}.GetHash();
+    terms.predecessor_txid = first_txid;
+    terms.predecessor_fee = terms.network_fee;
+    terms.network_fee.value += 10'000;
+    CollaborativePSBTTemplate second;
+    uint256 second_commitment;
+    BOOST_REQUIRE_MESSAGE(BuildPaymasterFeeReplacement(intent, quote, source, terms,
+        second, second_commitment, error), error);
+    BOOST_CHECK(second.psbt.tx->vin == root.tx.vin);
+    BOOST_CHECK_EQUAL(second.psbt.tx->vout[change].nValue, root.tx.vout[change].nValue - 20'000);
+    BOOST_CHECK(first_commitment != second_commitment);
+
+    terms.maximum_network_fee.value = terms.network_fee.value - 1;
+    BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_FEE_LIMIT");
+    terms.maximum_network_fee.value = COIN;
+    terms.network_fee.value = terms.predecessor_fee.value;
+    BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_FEE_LIMIT");
+    terms.network_fee.value = COIN - 1;
+    BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_DGB_CHANGE");
+    terms.network_fee.value = terms.predecessor_fee.value + 10'000;
+    terms.predecessor_txid = quote.unsigned_txid;
+    BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_PREDECESSOR");
 }
 
 BOOST_AUTO_TEST_CASE(binds_public_batch_to_ordered_recipient_outputs)

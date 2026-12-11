@@ -3,6 +3,19 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Opt-in replacement template and relay (2026-12-11)
+
+The focused transaction-builder tests cover construction of two consecutive
+fee increases from the same authorized template, with identical inputs,
+DD outputs and metadata. They reject a changed predecessor transaction ID,
+insufficient remaining DGB change and fees above the authorized cap.
+`wallet_paymaster_rbf_compatibility.py --descriptors` passed on the unmodified
+stage 6 node. Two legacy-policy peers accepted two sequential replacements
+of a two-recipient transfer and rejected a one-satoshi fee increase. After
+the second replacement confirmed, a reorg confirmed the original instead.
+Each chain paid exactly 100 and 401 DD cents. Durable Paymaster authorization
+and accounting for replacement variants are still pending.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,
