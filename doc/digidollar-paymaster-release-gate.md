@@ -16,6 +16,12 @@ the second replacement confirmed, a reorg confirmed the original instead.
 Each chain paid exactly 100 and 401 DD cents. Durable Paymaster authorization
 and accounting for replacement variants are still pending.
 
+A focused rebuild with opt-in and its DGB ceiling covered by the signed
+intent passed 200 Paymaster tests. The client and provider derive the same
+first-input sequence before constructing the original PSBT. The fee ceiling
+survives serialization, changes the signed hash and must leave standard DGB
+change in the provider slot.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,

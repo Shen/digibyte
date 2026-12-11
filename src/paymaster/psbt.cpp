@@ -385,17 +385,18 @@ bool BuildPaymasterFeeReplacement(
             CollaborativeSignatureStage::UNSIGNED, error)) return false;
 
     const CTransaction original{*original_template.psbt.tx};
-    if (original.GetHash() != original_quote.unsigned_txid ||
+    if (!intent.AllowsFeeReplacement() || original.GetHash() != original_quote.unsigned_txid ||
         original.GetHash() != CTransaction{original_quote.unsigned_transaction}.GetHash() ||
         original_quote.template_commitment != GetCollaborativeTemplateCommitment(intent, original_quote, original_template) ||
         GetDigiDollarTxType(original) != DD_TX_TRANSFER ||
-        GetDigiDollarFlags(original) != 0 || original.nLockTime != 0 ||
-        !SignalsOptInRBF(original)) {
+        GetDigiDollarFlags(original) != 0 || original.nLockTime != 0 || original.vin.empty() ||
+        original.vin.front().nSequence != MAX_BIP125_RBF_SEQUENCE) {
         error = "PAYMASTER_REPLACEMENT_ORIGINAL_TEMPLATE";
         return false;
     }
     if (!MoneyRange(original_quote.network_fee.value) || original_quote.network_fee.value < MIN_PAYMASTER_TX_FEE ||
-        !MoneyRange(terms.maximum_network_fee.value) || terms.network_fee.value > terms.maximum_network_fee.value ||
+        !MoneyRange(terms.maximum_network_fee.value) || terms.maximum_network_fee != intent.maximum_replacement_fee ||
+        terms.network_fee.value > terms.maximum_network_fee.value ||
         terms.network_fee.value <= terms.predecessor_fee.value || terms.predecessor_fee.value < original_quote.network_fee.value) {
         error = "PAYMASTER_REPLACEMENT_FEE_LIMIT";
         return false;

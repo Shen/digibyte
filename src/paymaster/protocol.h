@@ -94,9 +94,12 @@ struct PaymentIntent {
     PrivacyProfile privacy_profile{PrivacyProfile::STANDARD};
     SelectionMode selection_mode{SelectionMode::LOWEST_TOTAL_COST};
     std::vector<PaymentBatchRecipient> batch_recipients;
+    DGBSatoshis maximum_replacement_fee;
 
-    constexpr bool IsSponsoredBatch() const { return version == SPONSORED_BATCH_VERSION || version == MERCHANT_BATCH_VERSION; }
-    constexpr bool UsesMerchantVoucher() const { return version == MERCHANT_VOUCHER_VERSION || version == MERCHANT_BATCH_VERSION; }
+    constexpr bool AllowsFeeReplacement() const { return (version & FEE_REPLACEMENT_VERSION_FLAG) != 0; }
+    constexpr uint16_t BaseVersion() const { return version & ~FEE_REPLACEMENT_VERSION_FLAG; }
+    constexpr bool IsSponsoredBatch() const { return BaseVersion() == SPONSORED_BATCH_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
+    constexpr bool UsesMerchantVoucher() const { return BaseVersion() == MERCHANT_VOUCHER_VERSION || BaseVersion() == MERCHANT_BATCH_VERSION; }
 
     SERIALIZE_METHODS(PaymentIntent, obj)
     {
@@ -117,21 +120,27 @@ struct PaymentIntent {
         } else {
             SER_READ(obj, obj.batch_recipients.clear());
         }
+        if (obj.AllowsFeeReplacement()) {
+            READWRITE(obj.maximum_replacement_fee);
+        } else {
+            SER_READ(obj, obj.maximum_replacement_fee = DGBSatoshis{});
+        }
     }
 };
 
 constexpr bool PaymentIntentMatchesSigningOrder(const PaymentIntent& intent, CollaborativeSigningOrder order)
 {
+    const uint16_t base_version = intent.BaseVersion();
     switch (order) {
     case CollaborativeSigningOrder::USER_FIRST: return intent.version == PaymentIntent::CURRENT_VERSION;
     case CollaborativeSigningOrder::PROVIDER_FIRST:
-        return (intent.version == PaymentIntent::PROVIDER_FIRST_VERSION &&
+        return (base_version == PaymentIntent::PROVIDER_FIRST_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC) ||
-               (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION &&
+               (base_version == PaymentIntent::SPONSORED_BATCH_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::SPONSORED) ||
-               (intent.version == PaymentIntent::MERCHANT_BATCH_VERSION &&
+               (base_version == PaymentIntent::MERCHANT_BATCH_VERSION &&
                 intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
-               (intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
+               (base_version == PaymentIntent::MERCHANT_VOUCHER_VERSION &&
                 ((intent.sponsorship_scope == SponsorshipScope::RESTRICTED && intent.funding_model == FundingModel::SPONSORED) ||
                  (intent.sponsorship_scope == SponsorshipScope::PUBLIC && intent.funding_model == FundingModel::USER_PAID)));
     }
@@ -256,6 +265,10 @@ bool BuildQuoteTransferParameters(
     CAmount provider_dgb_total,
     CollaborativeTransferParams& transfer,
     std::string& error);
+
+/** Apply the signed first-input opt-in before constructing the PSBT. */
+bool ApplyQuoteFeeReplacement(const PaymentIntent& intent, const PaymasterQuote& quote,
+                              CMutableTransaction& transaction, std::string& error);
 
 /** Price the quote layout with conservative witness size and fixed-size
  * placeholders for the provider outputs that will be allocated on admission. */

@@ -14,8 +14,10 @@
 #include <paymaster/txbuilder.h>
 #include <paymaster/wire.h>
 #include <policy/feerate.h>
+#include <streams.h>
 #include <test/util/setup_common.h>
 #include <util/rbf.h>
+#include <version.h>
 
 namespace {
 
@@ -132,23 +134,37 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     params.dgb_outputs.front().scriptPubKey = NewP2TRScript();
     auto root = BuildUnsignedCollaborativeTransfer(params, Params(), coins);
     BOOST_REQUIRE_MESSAGE(root.success, root.error);
-    root.tx.vin.front().nSequence = MAX_BIP125_RBF_SEQUENCE;
 
     PaymentIntent intent;
+    intent.version = PaymentIntent::PROVIDER_FIRST_VERSION | FEE_REPLACEMENT_VERSION_FLAG;
+    intent.maximum_replacement_fee = DGBSatoshis{root.miner_fee + 50'000};
     intent.recipient_script = params.dd_outputs.front().script_pub_key;
     intent.recipient_amount = DDCents{params.dd_outputs.front().amount};
+    BOOST_CHECK(PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::PROVIDER_FIRST));
+    BOOST_CHECK(!PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::USER_FIRST));
+    CDataStream signed_terms{SER_NETWORK, ::PROTOCOL_VERSION};
+    signed_terms << intent;
+    PaymentIntent decoded;
+    signed_terms >> decoded;
+    BOOST_REQUIRE(signed_terms.empty());
+    BOOST_CHECK(decoded.maximum_replacement_fee == intent.maximum_replacement_fee);
+    BOOST_CHECK(GetPaymentIntentCoreHash(decoded) == GetPaymentIntentCoreHash(intent));
+    ++decoded.maximum_replacement_fee.value;
+    BOOST_CHECK(GetPaymentIntentCoreHash(decoded) != GetPaymentIntentCoreHash(intent));
     PaymasterQuote quote;
     quote.network_fee = DGBSatoshis{root.miner_fee};
     quote.dgb_change_script = params.dgb_outputs.front().scriptPubKey;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ApplyQuoteFeeReplacement(intent, quote, root.tx, error), error);
+    BOOST_CHECK_EQUAL(root.tx.vin.front().nSequence, MAX_BIP125_RBF_SEQUENCE);
     quote.unsigned_transaction = root.tx;
     quote.unsigned_txid = CTransaction{root.tx}.GetHash();
     CollaborativePSBTTemplate source;
-    std::string error;
     BOOST_REQUIRE_MESSAGE(CreateCollaborativePSBTTemplate(root.tx, params.inputs, source, error), error);
     quote.template_commitment = GetCollaborativeTemplateCommitment(intent, quote, source);
 
     PaymasterFeeReplacementTerms terms{quote.unsigned_txid, quote.network_fee,
-        DGBSatoshis{root.miner_fee + 10'000}, DGBSatoshis{root.miner_fee + 50'000}};
+        DGBSatoshis{root.miner_fee + 10'000}, intent.maximum_replacement_fee};
     CollaborativePSBTTemplate first;
     uint256 first_commitment;
     BOOST_REQUIRE_MESSAGE(BuildPaymasterFeeReplacement(intent, quote, source, terms,
@@ -175,12 +191,14 @@ BOOST_AUTO_TEST_CASE(fee_replacement_changes_only_provider_dgb_change_across_var
     terms.maximum_network_fee.value = terms.network_fee.value - 1;
     BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_FEE_LIMIT");
-    terms.maximum_network_fee.value = COIN;
+    terms.maximum_network_fee = intent.maximum_replacement_fee;
     terms.network_fee.value = terms.predecessor_fee.value;
     BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_FEE_LIMIT");
-    terms.network_fee.value = COIN - 1;
-    BOOST_CHECK(!BuildPaymasterFeeReplacement(intent, quote, source, terms, second, second_commitment, error));
+    auto excessive = intent;
+    excessive.maximum_replacement_fee.value = COIN - 1;
+    auto excess_template = root.tx;
+    BOOST_CHECK(!ApplyQuoteFeeReplacement(excessive, quote, excess_template, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_DGB_CHANGE");
     terms.network_fee.value = terms.predecessor_fee.value + 10'000;
     terms.predecessor_txid = quote.unsigned_txid;

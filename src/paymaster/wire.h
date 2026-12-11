@@ -46,9 +46,9 @@ constexpr CollaborativeSigningOrder SigningOrderForDirectVersion(uint16_t versio
 
 constexpr uint16_t ProviderFirstQuoteVersion(const PaymentIntent& intent)
 {
-    if (intent.version == PaymentIntent::MERCHANT_BATCH_VERSION) return MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
-    if (intent.version == PaymentIntent::SPONSORED_BATCH_VERSION) return SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
-    return intent.version == PaymentIntent::MERCHANT_VOUCHER_VERSION
+    if (intent.BaseVersion() == PaymentIntent::MERCHANT_BATCH_VERSION) return MERCHANT_BATCH_DIRECT_PROTOCOL_VERSION;
+    if (intent.BaseVersion() == PaymentIntent::SPONSORED_BATCH_VERSION) return SPONSORED_BATCH_DIRECT_PROTOCOL_VERSION;
+    return intent.BaseVersion() == PaymentIntent::MERCHANT_VOUCHER_VERSION
         ? MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION : PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
 }
 
