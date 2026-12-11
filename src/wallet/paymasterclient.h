@@ -24,6 +24,8 @@ struct ClientPaymentOptions {
     std::optional<std::vector<unsigned char>> identity_key;
     std::optional<std::vector<unsigned char>> descriptor;
     std::optional<std::vector<unsigned char>> capability;
+    std::optional<DigiDollar::Paymaster::MerchantVoucher> merchant_voucher;
+    uint256 invoice_commitment;
     std::optional<DigiDollar::Paymaster::PaymasterId> preferred_provider;
     std::optional<uint256> preferred_offer;
     uint256 previous_session_id;

@@ -92,6 +92,7 @@ uint256 CanonicalClientRequestHash(
         order_amount, DDCents{input.fee_cap}, inputs, input.mode,
         input.privacy, input.selection, input.maximum_attempts,
         input.subtract_fee, input.send_all, identity_key, descriptor, capability)};
+    if (input.merchant_voucher) return MerchantVoucherClientRequestHash(hash, GetMerchantVoucherSignatureHash(*input.merchant_voucher));
     return input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST
         ? ProviderFirstClientRequestHash(hash, input.previous_session_id) : hash;
 }
@@ -102,7 +103,10 @@ std::optional<ClientPaymentOrder> BuildClientPaymentOrder(
 {
     if (input.identity_key || input.descriptor || input.capability) return std::nullopt;
     ClientPaymentOrder order;
-    if (!input.previous_session_id.IsNull()) {
+    if (input.merchant_voucher) {
+        order.version = ClientPaymentOrder::MERCHANT_VOUCHER_VERSION;
+        order.merchant_voucher_commitment = GetMerchantVoucherSignatureHash(*input.merchant_voucher);
+    } else if (!input.previous_session_id.IsNull()) {
         order.version = ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION;
         order.previous_session_id = input.previous_session_id;
     } else if (input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
@@ -143,10 +147,17 @@ std::optional<ClientPaymentReplay> LoadClientPaymentReplay(
     // Optional metadata cannot hide an exact accepted/signed retry when the
     // caller still has the original arguments. Any new selection below requires
     // a fully validated current order; unreadable metadata never grants it.
-    if (selection_status == DatabaseReadStatus::FOUND && selection_order.version >= 2 &&
-        (selection_order.preferred_provider != input.preferred_provider.value_or(uint256{}) ||
-         selection_order.preferred_offer != input.preferred_offer.value_or(uint256{})))
-        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_REQUEST_ID_CONFLICT");
+    if (selection_status == DatabaseReadStatus::FOUND && selection_order.version >= 2) {
+        const bool merchant{selection_order.version == ClientPaymentOrder::MERCHANT_VOUCHER_VERSION};
+        const auto provider{input.merchant_voucher ? input.merchant_voucher->provider_id
+                                                  : input.preferred_provider.value_or(uint256{})};
+        const auto offer{merchant && !input.preferred_offer ? selection_order.preferred_offer
+                                                           : input.preferred_offer.value_or(uint256{})};
+        if (merchant != input.merchant_voucher.has_value() || selection_order.preferred_provider != provider ||
+            selection_order.preferred_offer != offer) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_REQUEST_ID_CONFLICT");
+        }
+    }
     if (requested_inputs) {
         replay.original_inputs = *requested_inputs;
     } else if (!session.user_inputs.empty()) {
@@ -286,6 +297,13 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
     if (input.send_all && !input.subtract_fee)
         throw ApplicationError(ErrorKind::INVALID_INPUT, "send_all_spendable_dd requires subtract_paymaster_fee_from_amount");
     const bool restricted = input.identity_key || input.descriptor || input.capability;
+    if (input.merchant_voucher.has_value() != !input.invoice_commitment.IsNull() ||
+        (input.merchant_voucher && (restricted || input.signing_order != CollaborativeSigningOrder::PROVIDER_FIRST ||
+            input.mode != FeeMode::PAYMASTER || input.maximum_attempts != 1 || input.subtract_fee || input.send_all ||
+            !input.previous_session_id.IsNull() || input.merchant_voucher->invoice_commitment != input.invoice_commitment ||
+            Params().GetChainType() != ChainType::REGTEST))) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_OPTIONS");
+    }
     if (restricted && input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_SIGNING_ORDER");
     }
@@ -733,6 +751,9 @@ void ValidateClientQuotePreparation(ClientQuoteOperation& operation)
         (input.subtract_fee && input.requested_amount < input.payment)) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_CLIENT_PAYMENT_ORDER");
     }
+    if (input.merchant_voucher && input.merchant_voucher->provider_id != input.provider_id) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_ISSUER");
+    }
     LoadClientPaymentReplay(*wallet, operation.store, input, DDCents{input.requested_amount}, &input.inputs);
     std::string readiness_error;
     if (!CheckPaymasterClientReadiness(*wallet, context, readiness_error))
@@ -923,7 +944,10 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
         DDCents{fee_cap}, requested_inputs, requested_mode, privacy, selection,
         maximum_attempts, subtract_fee, send_all, restricted_identity_key,
         restricted_descriptor, restricted_capability);
-    if (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+    if (operation.input.merchant_voucher) {
+        canonical_request_hash = MerchantVoucherClientRequestHash(canonical_request_hash,
+            GetMerchantVoucherSignatureHash(*operation.input.merchant_voucher));
+    } else if (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST) {
         canonical_request_hash = ProviderFirstClientRequestHash(canonical_request_hash, operation.input.previous_session_id);
     }
     if (have_durable_session && IsTerminal(durable_session.state)) {
@@ -952,7 +976,23 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
     std::map<PaymasterId, PaymasterReliabilityRecord> reputation;
     for (auto& record : records)
         reputation.emplace(record.provider_id, std::move(record));
-    if (restricted) {
+    if (operation.input.merchant_voucher) {
+        const auto& voucher{*operation.input.merchant_voucher};
+        const auto announcements{context.paymaster->GetDirectory().List(now)};
+        const auto announcement = std::find_if(announcements.begin(), announcements.end(), [&](const Announcement& entry) {
+            return GetPaymasterId(entry.identity_key) == provider_id;
+        });
+        if (voucher.provider_id != provider_id || announcement == announcements.end()) {
+            throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE");
+        }
+        const auto offer = BuildMerchantVoucherOffer(*announcement, voucher, Params().GenesisBlock().GetHash(),
+            operation.input.invoice_commitment, recipient_script, DDCents{payment}, now, error, /*allow_local_endpoint=*/true);
+        if (!offer || (requested_offer && offer->terms.offer_id != *requested_offer) ||
+            !IsEndpointAllowedForPrivacyProfile(offer->endpoint, privacy, /*allow_local_endpoint=*/true)) {
+            throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE" : error);
+        }
+        candidate = *offer;
+    } else if (restricted) {
         const auto& descriptor = *restricted_descriptor;
         candidate.provider_id = descriptor.provider_id;
         candidate.identity_key = *restricted_identity_key;
@@ -1012,7 +1052,11 @@ std::optional<PaymentResult> JoinClientQuoteSession(ClientQuoteOperation& operat
     if (!CheckPaymasterClientServiceFee(*wallet, candidate.payment, candidate.service_fee, error)) {
         throw ApplicationError(ErrorKind::WALLET, error);
     }
-    const auto order = BuildClientPaymentOrder(operation.input, DDCents{requested_amount}, operation.input.inputs);
+    auto order = BuildClientPaymentOrder(operation.input, DDCents{requested_amount}, operation.input.inputs);
+    if (order && operation.input.merchant_voucher) {
+        order->preferred_provider = candidate.provider_id;
+        order->preferred_offer = candidate.terms.offer_id;
+    }
     const auto create_result = store.CreateOrJoinSession(
         request_id, canonical_request_hash, requested_mode, now, session, error,
         order ? &*order : nullptr);
@@ -1220,6 +1264,10 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
             do {
                 parameters.client_nonce = GetRandHash();
             } while (parameters.client_nonce.IsNull());
+        }
+        if (input.merchant_voucher) {
+            parameters.sponsorship_authorization_hash = GetMerchantVoucherSignatureHash(*input.merchant_voucher);
+            parameters.merchant_voucher = true;
         }
         parameters.user_dd_inputs = selected_inputs;
         parameters.recipient_script = recipient_script;
@@ -1447,9 +1495,14 @@ ClientQuoteRequest PrepareClientQuoteRequest(ClientQuoteOperation& operation)
             for (const auto& proof : intent.user_input_proofs)
                 signatures.push_back(proof.signature);
             intent.user_input_proofs.clear();
-            auto finalized = FinalizeQuoteRequest(
-                intent, output_keys, signatures, restricted_descriptor,
-                restricted_capability, now, attempt.SigningOrder(), error);
+            PaymasterQuoteRequest proposed;
+            if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) proposed.version = ProviderFirstQuoteVersion(intent);
+            proposed.intent = intent;
+            proposed.restricted_descriptor = restricted_descriptor;
+            proposed.restricted_capability = restricted_capability;
+            proposed.invoice_commitment = operation.input.invoice_commitment;
+            proposed.merchant_voucher = operation.input.merchant_voucher;
+            auto finalized = FinalizeQuoteRequest(std::move(proposed), output_keys, signatures, now, attempt.SigningOrder(), error);
             if (!finalized) throw ApplicationError(ErrorKind::WALLET, error);
             quote_request = std::move(*finalized);
             request_bytes = SerializeQuoteRequest(quote_request);
@@ -1472,6 +1525,7 @@ ClientQuoteRequest PrepareClientQuoteRequest(ClientQuoteOperation& operation)
         }
         quote_request.restricted_descriptor = restricted_descriptor;
         quote_request.restricted_capability = restricted_capability;
+        quote_request.merchant_voucher = operation.input.merchant_voucher;
         if (quote_request.intent.expires_at <= now) {
             throw ApplicationError(ErrorKind::INVALID_INPUT,
                                "PAYMASTER_QUOTE_REQUEST_EXPIRED");
@@ -1615,6 +1669,7 @@ PaymentResult ExchangeProviderFirstAuthorization(
                 throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH");
             }
             if (wallet.IsLocked()) return CaptureClientPaymentOutcome(wallet, session.request_id);
+            approval.version = ProviderFirstQuoteVersion(intent);
             approval.genesis_hash = intent.genesis_hash;
             approval.provider_id = attempt.provider_id;
             approval.request_id = session.request_id;

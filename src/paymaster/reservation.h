@@ -80,6 +80,7 @@ struct ClientPaymentOrder {
      * and canonical request hash. */
     static constexpr uint16_t PROVIDER_FIRST_VERSION{3};
     static constexpr uint16_t PROVIDER_FIRST_REPLACEMENT_VERSION{4};
+    static constexpr uint16_t MERCHANT_VOUCHER_VERSION{5};
 
     uint16_t version{CURRENT_VERSION};
     uint256 genesis_hash;
@@ -99,10 +100,11 @@ struct ClientPaymentOrder {
     uint256 preferred_provider;
     uint256 preferred_offer;
     uint256 previous_session_id;
+    uint256 merchant_voucher_commitment;
 
     CollaborativeSigningOrder SigningOrder() const
     {
-        return version == PROVIDER_FIRST_VERSION || version == PROVIDER_FIRST_REPLACEMENT_VERSION
+        return version == PROVIDER_FIRST_VERSION || version == PROVIDER_FIRST_REPLACEMENT_VERSION || version == MERCHANT_VOUCHER_VERSION
             ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
     }
 
@@ -117,6 +119,7 @@ struct ClientPaymentOrder {
                   obj.maximum_attempts, obj.subtract_fee, obj.send_all);
         if (obj.version >= 2) READWRITE(obj.preferred_provider, obj.preferred_offer);
         if (obj.version >= PROVIDER_FIRST_REPLACEMENT_VERSION) READWRITE(obj.previous_session_id);
+        if (obj.version == MERCHANT_VOUCHER_VERSION) READWRITE(obj.merchant_voucher_commitment);
     }
 };
 

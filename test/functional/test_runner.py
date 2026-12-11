@@ -390,6 +390,7 @@ BASE_SCRIPTS = [
     'wallet_paymaster_failover.py --descriptors --provider-first --lose-provider-response',
     'wallet_paymaster_failover.py --descriptors --provider-first --sponsored',
     'wallet_paymaster_failover.py --descriptors --provider-first --sponsored --lose-provider-response',
+    'wallet_paymaster_failover.py --descriptors --merchant-voucher-payment',
     'wallet_paymaster_privacy.py --descriptors',
     'wallet_paymaster_privacy.py --descriptors --sponsored',
     'wallet_paymaster_privacy.py --descriptors --provider-first',

@@ -617,7 +617,7 @@ bool ValidateClientAuthorizationManifest(
         error = "PAYMASTER_CLIENT_AUTH_BINDING_MISMATCH";
         return false;
     }
-    const auto order{intent.version == PaymentIntent::PROVIDER_FIRST_VERSION
+    const auto order{PaymentIntentMatchesSigningOrder(intent, CollaborativeSigningOrder::PROVIDER_FIRST)
                          ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST};
     return ValidateQuoteAgainstCapacitySnapshot(quote, capacity, order, error) &&
            ValidateRoleLayout(intent, quote, trusted_template, error);

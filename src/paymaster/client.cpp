@@ -67,6 +67,13 @@ uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash, const
     return hasher.GetSHA256();
 }
 
+uint256 MerchantVoucherClientRequestHash(const uint256& public_request_hash, const uint256& voucher_commitment)
+{
+    HashWriter hasher = TaggedHash("DigiByte Paymaster Merchant Voucher Client Order v1");
+    hasher << public_request_hash << voucher_commitment;
+    return hasher.GetSHA256();
+}
+
 bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const PaymentSession& session, const PaymentIntent* intent,
     const uint256& expected_genesis, std::string& error)
@@ -75,10 +82,13 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const auto signing_order{order.SigningOrder()};
     const bool provider_first{signing_order == CollaborativeSigningOrder::PROVIDER_FIRST};
     const bool replacement{order.version == ClientPaymentOrder::PROVIDER_FIRST_REPLACEMENT_VERSION};
+    const bool merchant{order.version == ClientPaymentOrder::MERCHANT_VOUCHER_VERSION};
     if ((!provider_first && order.version != 1 && order.version != ClientPaymentOrder::CURRENT_VERSION) ||
         session.provider_side ||
         replacement != !order.previous_session_id.IsNull() || order.previous_session_id == session.session_id ||
         (replacement && (order.preferred_provider.IsNull() || order.maximum_attempts != 1 || order.subtract_fee || order.send_all)) ||
+        merchant != !order.merchant_voucher_commitment.IsNull() ||
+        (merchant && (order.maximum_attempts != 1 || order.subtract_fee || order.send_all || order.fee_mode != FeeMode::PAYMASTER)) ||
         order.preferred_provider.IsNull() != order.preferred_offer.IsNull() ||
         order.genesis_hash != expected_genesis ||
         order.request_id != session.request_id || !IsCanonicalRequestId(order.request_id) ||
@@ -109,9 +119,13 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
             order.requested_amount, order.maximum_service_fee, order.user_inputs,
             order.fee_mode, order.privacy, order.selection, order.maximum_attempts,
             order.subtract_fee, order.send_all, std::nullopt, std::nullopt, std::nullopt)};
-    if ((provider_first ? ProviderFirstClientRequestHash(public_request_hash, order.previous_session_id)
-                        : public_request_hash) != session.canonical_request_hash ||
+    const auto request_hash{merchant ? MerchantVoucherClientRequestHash(public_request_hash, order.merchant_voucher_commitment)
+        : provider_first ? ProviderFirstClientRequestHash(public_request_hash, order.previous_session_id) : public_request_hash};
+    if (request_hash != session.canonical_request_hash ||
         (intent && (!PaymentIntentMatchesSigningOrder(*intent, signing_order) || intent->genesis_hash != expected_genesis ||
+            merchant != (intent->version == PaymentIntent::MERCHANT_VOUCHER_VERSION) ||
+            (merchant && (intent->sponsorship_authorization_hash != order.merchant_voucher_commitment ||
+                          intent->recipient_amount != order.requested_amount)) ||
             intent->session_id != session.session_id ||
             intent->request_id != session.request_id ||
             intent->canonical_request_hash != session.canonical_request_hash ||
@@ -230,7 +244,8 @@ std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
 
     PaymentIntent intent;
     if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
-        intent.version = PaymentIntent::PROVIDER_FIRST_VERSION;
+        intent.version = parameters.merchant_voucher
+            ? PaymentIntent::MERCHANT_VOUCHER_VERSION : PaymentIntent::PROVIDER_FIRST_VERSION;
     }
     intent.genesis_hash = parameters.genesis_hash;
     intent.provider_id = offer.provider_id;
@@ -283,6 +298,20 @@ std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
     CollaborativeSigningOrder order,
     std::string& error)
 {
+    PaymasterQuoteRequest request;
+    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) request.version = ProviderFirstQuoteVersion(intent);
+    request.intent = std::move(intent);
+    request.restricted_descriptor = std::move(restricted_descriptor);
+    request.restricted_capability = std::move(restricted_capability);
+    return FinalizeQuoteRequest(std::move(request), user_output_keys, input_signatures, now, order, error);
+}
+
+std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
+    PaymasterQuoteRequest request, const std::vector<XOnlyPubKey>& user_output_keys,
+    const std::vector<std::vector<unsigned char>>& input_signatures, int64_t now,
+    CollaborativeSigningOrder order, std::string& error)
+{
+    auto& intent{request.intent};
     if (input_signatures.size() != intent.user_dd_inputs.size()) {
         error = "PAYMASTER_INVALID_INTENT_SIGNATURE_COUNT";
         return std::nullopt;
@@ -296,11 +325,6 @@ std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
     if (!ValidatePaymentIntent(intent, intent.genesis_hash, now, user_output_keys, order, error)) {
         return std::nullopt;
     }
-    PaymasterQuoteRequest request;
-    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) request.version = PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION;
-    request.intent = std::move(intent);
-    request.restricted_descriptor = std::move(restricted_descriptor);
-    request.restricted_capability = std::move(restricted_capability);
     if (!ValidateQuoteRequestEnvelope(request, request.intent.genesis_hash, now, order, error)) {
         return std::nullopt;
     }

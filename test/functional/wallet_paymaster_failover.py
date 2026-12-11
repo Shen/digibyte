@@ -47,6 +47,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.add_wallet_options(parser, legacy=False)
         parser.add_argument("--provider-first", action="store_true")
         parser.add_argument("--merchant-voucher-offer", action="store_true")
+        parser.add_argument("--merchant-voucher-payment", action="store_true")
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--lose-provider-response", action="store_true")
 
@@ -466,6 +467,72 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                      offers[standby_id]["service_fee_cents"])
         assert_equal(self.reserved_operational_entries(original), first_pool)
 
+    def merchant_voucher_payment(self, provider, client, recipient, merchant_id, invoice, voucher):
+        provider_node, standby_node, observer, client_node = self.nodes
+        inputs = [{"txid": entry["txid"], "vout": entry["vout"]} for entry in client.listdigidollarunspent()]
+        assert inputs
+        intent = {
+            "address": invoice["address"], "amount_cents": 500, "signing_order": "provider_first",
+            "maximum_paymaster_fee_cents": 0, "selected_inputs": inputs,
+            "request_id": "550e8400-e29b-41d4-a716-446655442451",
+            "invoice_commitment": invoice["commitment"], "merchant_voucher": voucher,
+        }
+        assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_INVOICE", client.requestpaymasterquote,
+                                merchant_id, dict(intent, amount_cents=501))
+        assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_OPTIONS", client.requestpaymasterquote,
+                                merchant_id, dict(intent, invoice_commitment="ac" * 32))
+        terms = {}
+
+        def have_quote():
+            terms.update(client.requestpaymasterquote(merchant_id, intent))
+            if terms.get("authorization_commitment"):
+                return True
+            progress = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
+            assert_equal(progress.get("rejected", False), False)
+            return False
+
+        def have_provider_signature():
+            result = client.walletprocesspaymasterpsbt(terms["psbt"], terms["authorization_commitment"])
+            if result.get("processed"):
+                return True
+            progress = wait_for_paymaster_idle(self, provider.processpaymastersubmits)
+            assert_equal(progress.get("rejected", False), False)
+            return False
+
+        with provider_node.assert_debug_log([], unexpected_msgs=[voucher]), \
+                client_node.assert_debug_log([], unexpected_msgs=[voucher]):
+            self.wait_until(have_quote)
+            assert_equal(terms["service_fee_cents"], 0)
+            assert_equal(terms["provider_id"], merchant_id)
+            self.wait_until(have_provider_signature)
+        assert_equal(client_node.getrawmempool(), [])
+        assert_equal(client.getbalance(), 0)
+        provider_node.setnetworkactive(False)
+        self.wait_until(lambda: not provider_node.getpeerinfo())
+        lookup = {"session_id": terms["session_id"]}
+        published = client.resolvepaymastersession(lookup, "publish",
+            {"authorization_commitment": terms["authorization_commitment"]})
+        active = [standby_node, observer, client_node]
+        self.sync_mempools(active)
+        miner_fee = int(client_node.getmempoolentry(published["txid"])["fees"]["base"] * 100_000_000)
+        assert 0 < miner_fee <= invoice["maximum_network_fee_satoshis"]
+        self.generatetoaddress(client_node, 1, recipient.getnewaddress(), sync_fun=self.no_op)
+        self.sync_blocks(active)
+        self.wait_until(lambda: client.getdigidollarsendsession(lookup)["payment_confirmed"])
+        assert_equal(client.getdigidollarsendsession(lookup)["txid"], published["txid"])
+        assert_equal(recipient.getdigidollarbalance()["total"], 500)
+        assert_equal(client.getdigidollarbalance()["total"], 1_000)
+        assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], 0)
+        provider_node.setnetworkactive(True)
+        self.reconnect_block_relay(0, 1)
+        self.sync_blocks()
+        self.wait_until(lambda: provider.getpaymasterfinancestatus({"period": "all"})["restricted_sponsored_transfers"] == 1)
+        finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
+        events = [entry for entry in finance["events"] if entry["transaction_id"] == published["txid"]]
+        assert_equal(len(events), 1)
+        assert_equal(events[0]["dgb_cost_satoshis"], miner_fee)
+        assert_equal(events[0]["dd_income_cents"], 0)
+
     def run_test(self):
         cheap_node, standby_node, _, client_node = self.nodes
 
@@ -521,9 +588,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                 "maximum_service_fee_per_day_cents": 10_000,
             })
 
+        merchant_offer = self.options.merchant_voucher_offer or self.options.merchant_voucher_payment
         cheap_identity = self.configure_provider(
             cheap, cheap_cli, "Capacity-limited cheap provider", 50, sponsored=self.options.sponsored,
-            merchant=self.options.merchant_voucher_offer)
+            merchant=merchant_offer)
         standby_identity = self.configure_provider(
             standby, standby_cli, "Standby provider", 200, operational_slots=2, sponsored=self.options.sponsored)
         self.sync_mempools()
@@ -540,7 +608,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             entry["provider_id"] for entry in client_node.listpaymasters()
         }.issuperset(provider_ids))
 
-        if self.options.merchant_voucher_offer:
+        if merchant_offer:
             merchant_id = cheap_identity["provider_id"]
             invoice = {
                 "commitment": "ab" * 32,
@@ -560,6 +628,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                                     dict(invoice, maximum_network_fee_satoshis=20_000_001))
             assert merchant_id not in {offer["provider_id"] for offer in fallback_client.getpaymasteroffers(500)}
             assert all(first["voucher"] not in str(entry) for entry in client_node.listpaymasters())
+            if self.options.merchant_voucher_payment:
+                self.merchant_voucher_payment(cheap, fallback_client, recipient, merchant_id, invoice, first["voucher"])
             return
 
         if self.options.provider_first:

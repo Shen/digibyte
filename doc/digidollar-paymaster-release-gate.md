@@ -31,7 +31,14 @@ relayed its signed offer, issued two independent vouchers for one invoice,
 and rejected issuance by an ordinary provider and above the configured fee cap.
 The focused transport, wire, client selection and provider wallet tests passed
 126 cases with 19,817 assertions. The existing paid provider-first switch also
-passed on the relinked daemon. End-to-end customer redemption remains pending.
+passed on the relinked daemon.
+
+A later focused Release build passed 131 native cases with 19,998 assertions.
+The descriptor Regtest rejected a changed invoice and a changed recipient
+amount. A wallet with no DGB paid exactly 500 DD cents with zero service fee
+after the provider disconnected. The provider rejoined after confirmation and
+recorded one transfer event matching the on-chain miner fee. The complete
+public-sponsored provider switch also passed on this daemon.
 
 ## Provider-first send and switch in Qt (2026-12-11)
 

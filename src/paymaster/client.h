@@ -37,6 +37,7 @@ uint256 CanonicalClientRequestHash(
  * request identities. */
 uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash);
 uint256 ProviderFirstClientRequestHash(const uint256& public_request_hash, const uint256& previous_session_id);
+uint256 MerchantVoucherClientRequestHash(const uint256& public_request_hash, const uint256& voucher_commitment);
 
 /** Replay metadata describes existing authority; it grants no acceptance,
  * signature, refreshed deadline or provider selection. */
@@ -96,6 +97,7 @@ struct PaymentIntentParameters {
     CScript user_dd_change_script;
     int64_t expires_at{0};
     uint256 sponsorship_authorization_hash;
+    bool merchant_voucher{false};
 };
 
 /** Return whether an endpoint is usable for the selected privacy profile.
@@ -136,6 +138,10 @@ std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
     int64_t now,
     CollaborativeSigningOrder order,
     std::string& error);
+std::optional<PaymasterQuoteRequest> FinalizeQuoteRequest(
+    PaymasterQuoteRequest request, const std::vector<XOnlyPubKey>& user_output_keys,
+    const std::vector<std::vector<unsigned char>>& input_signatures, int64_t now,
+    CollaborativeSigningOrder order, std::string& error);
 
 /** Validate all response bindings before any quote is persisted or shown to
  * the user. */

@@ -687,6 +687,30 @@ BOOST_AUTO_TEST_CASE(quote_request_is_bound_to_persistent_session_and_user_input
     order.version = ClientPaymentOrder::CURRENT_VERSION;
     BOOST_CHECK(!ValidateClientPaymentOrder(order, saved, &bound_intent, order.genesis_hash, error));
 
+    order.version = ClientPaymentOrder::MERCHANT_VOUCHER_VERSION;
+    order.preferred_provider = bound_intent.provider_id;
+    order.preferred_offer = bound_intent.offer_id;
+    order.merchant_voucher_commitment = uint256S("1405");
+    order.fee_mode = saved.fee_mode_requested = bound_intent.requested_fee_mode = FeeMode::PAYMASTER;
+    const uint256 merchant_base_hash{CanonicalClientRequestHash(order.request_id, order.recipient_script,
+        order.requested_amount, order.maximum_service_fee, order.user_inputs, order.fee_mode, order.privacy,
+        order.selection, order.maximum_attempts, false, false, std::nullopt, std::nullopt, std::nullopt)};
+    order.canonical_request_hash = MerchantVoucherClientRequestHash(merchant_base_hash, order.merchant_voucher_commitment);
+    saved.canonical_request_hash = order.canonical_request_hash;
+    bound_intent.canonical_request_hash = saved.canonical_request_hash;
+    bound_intent.version = PaymentIntent::MERCHANT_VOUCHER_VERSION;
+    bound_intent.funding_model = FundingModel::SPONSORED;
+    bound_intent.sponsorship_scope = SponsorshipScope::RESTRICTED;
+    bound_intent.sponsorship_authorization_hash = order.merchant_voucher_commitment;
+    BOOST_CHECK(ValidateClientPaymentOrder(order, saved, &bound_intent, order.genesis_hash, error));
+    bound_intent.sponsorship_authorization_hash = uint256S("1406");
+    BOOST_CHECK(!ValidateClientPaymentOrder(order, saved, &bound_intent, order.genesis_hash, error));
+    bound_intent.sponsorship_authorization_hash = order.merchant_voucher_commitment;
+    ++bound_intent.recipient_amount.value;
+    BOOST_CHECK(!ValidateClientPaymentOrder(order, saved, &bound_intent, order.genesis_hash, error));
+    order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
+    BOOST_CHECK(!ValidateClientPaymentOrder(order, saved, nullptr, order.genesis_hash, error));
+
     signature[0] ^= 1;
     BOOST_CHECK(!FinalizeQuoteRequest(*intent, {XOnlyPubKey{user_key.GetPubKey()}},
                                       {signature}, std::nullopt, std::nullopt, now, error));

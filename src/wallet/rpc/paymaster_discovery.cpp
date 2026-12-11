@@ -303,6 +303,8 @@ RPCHelpMan requestpaymasterquote()
                                                                                                          {"provider_identity_key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Required x-only provider identity for a restricted offer"},
                                                                                                          {"restricted_service_descriptor", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Canonical provider-signed restricted descriptor"},
                                                                                                          {"sponsorship_capability", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "One-payment sponsor capability; never persist or place in shell history"},
+                                                                                                         {"merchant_voucher", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Provider-signed invoice voucher, supplied privately on Regtest"},
+                                                                                                         {"invoice_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Expected invoice commitment for a merchant voucher"},
                                                                                                          {"retry_transport", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Explicitly retry a failed local connection; never extends a signed request or changes its inputs"},
                                                                                                          {"selected_inputs", RPCArg::Type::ARR, RPCArg::Optional::NO, "Exact USER_DD input set", {{"input", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "", {{"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Input transaction"}, {"vout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Output index"}}}}},
                                                                                                      }},
@@ -345,6 +347,8 @@ RPCHelpMan requestpaymasterquote()
                              {"provider_identity_key", UniValueType(UniValue::VSTR)},
                              {"restricted_service_descriptor", UniValueType(UniValue::VSTR)},
                              {"sponsorship_capability", UniValueType(UniValue::VSTR)},
+                             {"merchant_voucher", UniValueType(UniValue::VSTR)},
+                             {"invoice_commitment", UniValueType(UniValue::VSTR)},
                              {"retry_transport", UniValueType(UniValue::VBOOL)},
                              {"selected_inputs", UniValueType(UniValue::VARR)}},
                             /*fAllowNull=*/true, /*fStrict=*/true);
@@ -355,6 +359,24 @@ RPCHelpMan requestpaymasterquote()
             input.payment = options.find_value("amount_cents").getInt<int64_t>();
             input.requested_amount = options.find_value("requested_amount_cents").isNull() ? input.payment : options.find_value("requested_amount_cents").getInt<int64_t>();
             input.inputs = ParsePaymasterInputs(options.find_value("selected_inputs"));
+            if (!options.find_value("invoice_commitment").isNull()) input.invoice_commitment = ParseHashO(options, "invoice_commitment");
+            if (!options.find_value("merchant_voucher").isNull()) {
+                const auto& encoded{options.find_value("merchant_voucher")};
+                if (encoded.get_str().size() > MerchantVoucher::MAX_SERIALIZED_SIZE * 2) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_MERCHANT_VOUCHER_ENCODING");
+                }
+                MerchantVoucher voucher;
+                std::string error;
+                if (!DecodeMerchantVoucher(ParseHexV(encoded, "merchant_voucher"), voucher, error)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+                }
+                input.merchant_voucher = std::move(voucher);
+                if (input.offer_id) {
+                    input.preferred_provider = input.provider_id;
+                    input.preferred_offer = input.offer_id;
+                }
+                if (options.find_value("maximum_provider_attempts").isNull()) input.maximum_attempts = 1;
+            }
             if (!options.find_value("offer_id").isNull()) input.offer_id = ParseHashO(options, "offer_id");
             if (!options.find_value("previous_session_id").isNull()) {
                 input.previous_session_id = ParseHashO(options, "previous_session_id");

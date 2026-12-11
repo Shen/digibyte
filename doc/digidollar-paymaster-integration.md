@@ -38,7 +38,7 @@ input dialog preserves the draft. An existing request retains its original order
 ### Provider-first signing on Regtest
 
 Select `signing_order="provider_first"` in the intent passed to
-`requestpaymasterquote`. Use a public offer and the exact selected DD inputs.
+`requestpaymasterquote`. Supply the exact selected DD inputs.
 Once the wallet returns a validated quote, pass its original unsigned
 `psbt` and `authorization_commitment` to `walletprocesspaymasterpsbt`.
 Repeat with the same arguments while waiting for the authenticated response.
@@ -52,6 +52,12 @@ provider signs vouchers with `issuemerchantpaymastervoucher` for an exact DD
 address, amount and invoice commitment. Its signed directory entry advertises
 the required capability and range. The voucher bytes are returned to the
 issuer and passed privately to the customer.
+The customer uses that provider's ID and supplies `merchant_voucher` and
+`invoice_commitment` to `requestpaymasterquote`. The wallet verifies the
+invoice and shows the exact recipient amount before approval. A free voucher
+covers the provider's quoted miner fee up to the signed ceiling. If the
+provider has signed, the customer can publish through the same provider-first
+action even after the provider disconnects.
 
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the

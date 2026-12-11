@@ -12,6 +12,7 @@
 #include <digidollar/validation.h>
 #include <hash.h>
 #include <node/context.h>
+#include <paymaster/client.h>
 #include <paymaster/protocol.h>
 #include <paymaster/provider.h>
 #include <paymaster/psbt.h>
@@ -1328,9 +1329,19 @@ bool PaymasterStore::AcceptClientAuthorization(
         }
     }
 
-    // A pre-existing accepted authorization may finish/recover. An old quote
-    // that was never approved cannot acquire new restricted spending authority.
-    if (!already_accepted && !CheckNewSponsorshipScope(quote_response.quote.sponsorship_scope, error)) return false;
+    if (!already_accepted) {
+        if (quote_request.version == MERCHANT_VOUCHER_DIRECT_PROTOCOL_VERSION) {
+            ClientPaymentOrder order;
+            if (Params().GetChainType() != ChainType::REGTEST || !approval ||
+                batch.ReadPaymasterClientOrderWithStatus(session.request_id, order) != DatabaseReadStatus::FOUND ||
+                !ValidateClientPaymentOrder(order, session, &quote_request.intent, Params().GenesisBlock().GetHash(), error)) {
+                if (error.empty()) error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+                return false;
+            }
+        } else if (!CheckNewSponsorshipScope(quote_response.quote.sponsorship_scope, error)) {
+            return false;
+        }
+    }
 
     ClientSafetyPolicy client_policy;
     ClientFeeLedger client_fee_ledger;

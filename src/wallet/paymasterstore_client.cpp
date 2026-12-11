@@ -1470,7 +1470,7 @@ bool PaymasterStore::FinalizePaymentIntent(const std::string& request_id,
         error = "PAYMASTER_CAPACITY_PROOF_REQUIRED";
         return false;
     }
-    if (!DirectVersionMatchesSigningOrder(request.version, attempt.SigningOrder()) ||
+    if (!QuoteVersionMatchesSigningOrder(request.version, request.intent, attempt.SigningOrder()) ||
         request.intent.request_id != request_id || request.intent.session_id != session.session_id ||
         request.intent.canonical_request_hash != session.canonical_request_hash ||
         request.intent.requested_fee_mode != session.fee_mode_requested ||
