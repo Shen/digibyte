@@ -116,6 +116,8 @@ bool MakeProviderPoolRoom(std::vector<ProviderPoolEntry>& entries, size_t additi
  * history. Preserve the original snapshot while pruning the working vector. */
 DatabaseReadStatus ReadProviderPoolDisposition(WalletBatch& batch,
     const std::vector<ProviderPoolEntry>& original, const COutPoint& outpoint, ProviderPoolEntry& entry);
+bool ValidateProviderPoolReservation(const std::vector<ProviderPoolEntry>& pool,
+    const uint256& commit_key, const std::vector<COutPoint>& inputs, std::string& error);
 /** Output locations derived only from a fully authenticated exact final.
  * This plan is not independent signing or spending authority. */
 struct ProviderPoolSuccessorPlan {

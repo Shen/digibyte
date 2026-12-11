@@ -18,6 +18,7 @@
 #include <tinyformat.h>
 #include <validation.h>
 #include <wallet/digidollarwallet.h>
+#include <wallet/paymasterapplication_internal.h>
 #include <wallet/paymasterconflicts.h>
 #include <wallet/paymasteridentity.h>
 #include <wallet/paymasterprovider_internal.h>
@@ -918,7 +919,7 @@ static bool PromoteProviderSignedAttempt(
 //! signed attempt is then committed without broadcast and settled through
 //! the existing conflict closure, which keeps the budget spent, classifies
 //! pool sources from the UTXO set and invalidates the finance event.
-static bool SettleDefeatedProviderSignedAttempt(
+static bool ReconcileUncommittedProviderAttempt(
     CWallet& wallet,
     const ProviderAttempt& attempt,
     int64_t now,
@@ -931,6 +932,16 @@ static bool SettleDefeatedProviderSignedAttempt(
         CMutableTransaction original;
         uint256 authority;
         if (!paymaster_store::internal::LoadProviderFirstSignedTemplate(attempt, now, original, authority, error)) return false;
+        const auto transaction = paymaster_app::FindLocalPaymasterFinal(wallet, attempt.unsigned_txid);
+        if (transaction) {
+            ExactFinalTransactionPreflight observed;
+            std::string observation_error;
+            if (PreflightExactPaymasterFinalTransaction(wallet, transaction, ExactFinalTxIndexMode::NONBLOCKING,
+                    observed, observation_error) && observed.presence == ExactFinalTransactionPresence::CONFIRMED) {
+                settled = store.RecordConfirmedProviderFirstPayment(attempt.attempt_id, transaction, observed, now, error);
+                return settled;
+            }
+        }
         const auto proof = ObservePaymasterInputConflict(wallet, CTransaction{original}, attempt.provider_id,
                                                        authority, now, error);
         if (!proof) {
@@ -1012,8 +1023,8 @@ bool ReconcilePaymasterProviderSignedConflicts(CWallet& wallet, int64_t now, siz
         std::string attempt_error;
         // A damaged or not yet provable attempt stays protected. It must
         // neither stop independent closures nor stall other maintenance.
-        if (!SettleDefeatedProviderSignedAttempt(wallet, attempt, now, settled, attempt_error)) {
-            wallet.WalletLogPrintf("Paymaster provider-signed conflict closure deferred: %s\n", attempt_error);
+        if (!ReconcileUncommittedProviderAttempt(wallet, attempt, now, settled, attempt_error)) {
+            wallet.WalletLogPrintf("Paymaster provider-signed reconciliation deferred: %s\n", attempt_error);
             continue;
         }
         if (settled) ++closed;
@@ -1403,8 +1414,11 @@ DurablePaymasterCommitRecovery RecoverDurablePaymasterCommit(
     // A wall-clock rollback cannot revoke an already durable signature.
     const int64_t recovery_now = std::max(now, commit.committed_at);
     CMutableTransaction decoded;
+    bool provider_first{false};
     if (store.GetAttemptByTemplateCommitment(commit.template_commitment,
                                              attempt)) {
+        provider_first = attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST;
+        if (provider_first) broadcast_mode = ExactFinalBroadcastMode::OBSERVE_ONLY;
         if (!ValidateProviderCommitForExecution(
                 attempt, commit, recovery_now, decoded, result.error)) {
             return result;
@@ -1560,6 +1574,7 @@ DurablePaymasterCommitRecovery RecoverDurablePaymasterCommit(
         result.broadcast = true;
         return result;
     }
+    if (provider_first) return result;
 
     node::NodeContext* node = wallet.chain().context();
     if (!node) {

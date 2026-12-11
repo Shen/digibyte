@@ -1665,19 +1665,9 @@ bool PaymasterStore::CommitProviderFirstSignature(
 
     if (retained) {
         ProviderFirstSignatureResponse saved;
-        try {
-            SpanReader stream{::PROTOCOL_VERSION, attempt.provider_signed_result};
-            stream >> saved;
-            if (!stream.empty() || CanonicalBytes(saved) != attempt.provider_signed_result ||
-                saved.signed_at != attempt.provider_signed_at) {
-                throw std::ios_base::failure("noncanonical provider-first response");
-            }
-        } catch (const std::ios_base::failure&) {
-            error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_ENCODING";
-            return false;
-        }
-        if (!ValidateProviderFirstSignatureResponse(saved, approval, request.intent, quote.quote,
-                attempt.provider_identity_key, trusted, now, error)) return false;
+        if (!DecodeProviderFirstSignedAttemptResponse(attempt, saved, error) ||
+            !ValidateProviderFirstSignatureResponse(saved, approval, request.intent, quote.quote,
+                                                    attempt.provider_identity_key, trusted, now, error)) return false;
         durable_response = std::move(attempt.provider_signed_result);
         return true;
     }
@@ -1740,7 +1730,9 @@ bool PaymasterStore::CommitProviderFirstSignature(
     attempt.provider_signed_result = CanonicalBytes(*candidate);
     attempt.updated_at = effective_now;
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
-    if (!batch.WritePaymasterAttempt(attempt)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    if (!batch.WritePaymasterProviderFirstApproval(approval) || !batch.WritePaymasterAttempt(attempt)) {
+        return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    }
     if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, /*authorization_may_exist=*/true, error)) return false;
     durable_response = std::move(attempt.provider_signed_result);
     return true;

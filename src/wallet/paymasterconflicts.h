@@ -59,11 +59,9 @@ bool PreparePaymasterConflictPool(CWallet& wallet, WalletBatch& batch,
     int64_t now, bool allow_uncommitted, std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& pool,
     std::string& error);
 bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& closed, std::string& error);
-/** Close provider-signed attempts without a ProviderCommit whose exact final
- * lost an input to a mature active-chain conflict. Until such proof exists
- * the attempt, its budget reservation and pool sources stay protected. An
- * individual damaged or unprovable attempt is logged and retained; only a
- * failure to read the bounded page or identity is returned. */
+/** Reconcile provider-signed attempts without a ProviderCommit. A confirmed
+ * provider-first payment or a mature active-chain input conflict proves
+ * settlement. An individual damaged or unprovable attempt stays protected. */
 bool ReconcilePaymasterProviderSignedConflicts(CWallet& wallet, int64_t now, size_t& closed, std::string& error);
 
 /** Alternate native accounting is constructible only after every immutable

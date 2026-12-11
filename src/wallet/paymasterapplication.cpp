@@ -447,6 +447,17 @@ bool RefreshPoolConfirmationHeights(CWallet& wallet,
     }
     bool changed{false};
     for (auto& entry : entries) {
+        if (entry.state == PoolEntryState::RESERVED && entry.purpose == PoolPurpose::OPERATIONAL) {
+            ProviderFirstSignatureRequest approval;
+            const auto exposure = batch.ReadPaymasterProviderFirstApproval(entry.reservation_id, approval);
+            // A durable provider witness binds this reservation until the
+            // exact payment or a mature conflict is proved by reconciliation.
+            if (exposure == DatabaseReadStatus::FOUND) continue;
+            if (exposure != DatabaseReadStatus::NOT_FOUND) {
+                error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
+                return false;
+            }
+        }
         const auto tx = wallet.mapWallet.find(entry.outpoint.hash);
         const bool active_maintenance_source =
             active_maintenance_sources.count(entry.outpoint) != 0;

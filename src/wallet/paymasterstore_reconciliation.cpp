@@ -1299,16 +1299,8 @@ bool paymaster_store::internal::LoadProviderFirstSignedTemplate(
         !ValidateProviderAuthorizationManifest(attempt.provider_manifest, request.intent, quote.quote, trusted, error)) return false;
 
     ProviderFirstSignatureResponse saved;
-    try {
-        SpanReader stream{::PROTOCOL_VERSION, attempt.provider_signed_result};
-        stream >> saved;
-        if (!stream.empty() || CanonicalBytes(saved) != attempt.provider_signed_result ||
-            saved.signed_at != attempt.provider_signed_at) throw std::ios_base::failure("invalid provider-first response");
-    } catch (const std::ios_base::failure&) {
-        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_ENCODING";
-        return false;
-    }
-    if (!ValidateProviderFirstSignatureArtifact(saved, request.intent, quote.quote,
+    if (!DecodeProviderFirstSignedAttemptResponse(attempt, saved, error) ||
+        !ValidateProviderFirstSignatureArtifact(saved, request.intent, quote.quote,
                                                attempt.provider_identity_key, trusted, now, error)) return false;
     transaction = *trusted.psbt.tx;
     HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Exposure v1");
@@ -1341,12 +1333,9 @@ bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
     if (!LoadProviderFirstSignedTemplate(attempt, now, original, authority, error) ||
         !ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED, true, error)) return false;
 
-    const auto sources = [&] {
-        auto inputs = attempt.provider_manifest.provider_carrier_inputs;
-        inputs.insert(inputs.end(), attempt.provider_manifest.provider_dgb_inputs.begin(),
-                      attempt.provider_manifest.provider_dgb_inputs.end());
-        return inputs;
-    }();
+    auto sources = attempt.provider_manifest.provider_carrier_inputs;
+    sources.insert(sources.end(), attempt.provider_manifest.provider_dgb_inputs.begin(),
+                   attempt.provider_manifest.provider_dgb_inputs.end());
     ProviderBudgetLedger ledger;
     std::vector<ProviderPoolEntry> pool;
     if (!batch.ReadPaymasterProviderBudgetLedger(ledger) || !batch.ReadPaymasterProviderPool(pool) ||
@@ -1354,19 +1343,7 @@ bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
         if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_CAPACITY_CONFLICT";
         return false;
     }
-    std::set<COutPoint> expected{sources.begin(), sources.end()};
-    for (const ProviderPoolEntry& entry : pool) {
-        if (entry.reservation_id != attempt.commit_key) continue;
-        if (entry.purpose != PoolPurpose::OPERATIONAL || entry.state != PoolEntryState::RESERVED ||
-            expected.erase(entry.outpoint) != 1) {
-            error = "PAYMASTER_PROVIDER_FIRST_CAPACITY_CONFLICT";
-            return false;
-        }
-    }
-    if (!expected.empty()) {
-        error = "PAYMASTER_PROVIDER_FIRST_CAPACITY_CONFLICT";
-        return false;
-    }
+    if (!ValidateProviderPoolReservation(pool, attempt.commit_key, sources, error)) return false;
     LOCK(cs_main);
     const CTransaction transaction{original};
     if (!proof.Recheck(m_wallet, transaction, attempt.provider_id, authority, error) ||

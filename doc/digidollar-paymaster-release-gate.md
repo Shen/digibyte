@@ -3,6 +3,15 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Confirmed provider-first payment accounting (2026-12-11)
+
+A focused Windows x64 Release rebuild passed 83 cases with 4,199 assertions.
+The confirmed-payment test mined the transaction, checked the exact provider
+witness and wallet observation, verified that a failed commit left the
+reservation intact, and replayed the confirmation without charging twice.
+The existing paid and sponsored privacy Regtests passed with the relinked
+daemon using the legacy payment path.
+
 ## Provider-first approval and signature retention (2026-12-11)
 
 A focused Windows x64 Release rebuild and relink passed 130 cases with 20,734
@@ -18,8 +27,7 @@ including V7 paid and public-sponsored requests and two downgrade cases.
 The relinked daemon ran the existing paid and sponsored descriptor privacy
 tests and descriptor failover test on the legacy payment path.
 
-The provider-first capability remains disabled pending accounting for
-confirmed provider-first payments and an activated end-to-end Regtest.
+The provider-first capability was disabled for these runs.
 Logs are in `.ai/paymaster-plan-baseline/`.
 
 ## Role-restricted signing in either sequence (2026-12-10)

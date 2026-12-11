@@ -26,6 +26,8 @@
 #include <version.h>
 #include <wallet/paymasterpsbt.h>
 #include <wallet/paymasterconflicts.h>
+#include <wallet/paymasteridentity.h>
+#include <wallet/paymasterprovider.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 
@@ -235,6 +237,23 @@ bool PaymasterStore::GetSponsorshipAuthorization(
     LOCK(m_wallet.cs_wallet);
     return WalletBatch{m_wallet.GetDatabase()}.ReadPaymasterSponsorshipAuthorization(
         capability_hash, authorization);
+}
+
+bool paymaster_store::internal::ValidateProviderPoolReservation(const std::vector<ProviderPoolEntry>& pool,
+    const uint256& commit_key, const std::vector<COutPoint>& inputs, std::string& error)
+{
+    const auto fail = [&] {
+        error = "PAYMASTER_PROVIDER_POOL_COMMIT_MISMATCH";
+        return false;
+    };
+    std::set<COutPoint> expected(inputs.begin(), inputs.end());
+    if (expected.empty() || expected.size() != inputs.size() || commit_key.IsNull()) return fail();
+    for (const ProviderPoolEntry& entry : pool) {
+        if (entry.reservation_id != commit_key) continue;
+        if (entry.purpose != PoolPurpose::OPERATIONAL || entry.state != PoolEntryState::RESERVED ||
+            expected.erase(entry.outpoint) != 1) return fail();
+    }
+    return expected.empty() || fail();
 }
 
 bool PaymasterStore::CommitProviderFinalTransaction(
@@ -510,25 +529,8 @@ bool PaymasterStore::CommitProviderFinalTransaction(
         return false;
     }
 
-    {
-        std::set<COutPoint> committed_inputs(commit.provider_inputs.begin(), commit.provider_inputs.end());
-        size_t bound_entries{0};
-        for (const ProviderPoolEntry& entry : pool_entries) {
-            if (entry.reservation_id != commit.commit_key) continue;
-            ++bound_entries;
-            if (entry.purpose != PoolPurpose::OPERATIONAL ||
-                entry.state != PoolEntryState::RESERVED ||
-                committed_inputs.erase(entry.outpoint) != 1) {
-                error = "PAYMASTER_PROVIDER_POOL_COMMIT_MISMATCH";
-                return false;
-            }
-        }
-        if (bound_entries != commit.provider_inputs.size() || !committed_inputs.empty()) {
-            error = "PAYMASTER_PROVIDER_POOL_COMMIT_MISMATCH";
-            return false;
-        }
-    }
-    if (!spend_budget(commit.committed_at)) return false;
+    if (!ValidateProviderPoolReservation(pool_entries, commit.commit_key, commit.provider_inputs, error) ||
+        !spend_budget(commit.committed_at)) return false;
 
     bool pool_changed{false};
     if (!RegisterProviderPoolSuccessors(
@@ -581,6 +583,130 @@ bool PaymasterStore::CommitProviderFinalTransaction(
     session.final_txid = commit.final_txid;
     session.updated_at = std::max(session.updated_at, commit.committed_at);
     if (!batch.WritePaymasterSession(session)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    return CommitWithPaymasterAuthorizationProtection(m_wallet, batch, true, error);
+}
+
+bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_id,
+    const CTransactionRef& transaction, const ExactFinalTransactionPreflight& observation, int64_t now, std::string& error)
+{
+    error.clear();
+    if (now <= 0 || !transaction || observation.presence != ExactFinalTransactionPresence::CONFIRMED ||
+        observation.consensus_wtxid != transaction->GetWitnessHash() || !observation.final_proof) {
+        error = "PAYMASTER_PROVIDER_FIRST_CONFIRMATION_REQUIRED";
+        return false;
+    }
+    LOCK(m_wallet.cs_wallet);
+    if (!CheckPaymasterProviderRestoreGuard(m_wallet, error)) return false;
+    WalletBatch batch{m_wallet.GetDatabase()};
+    ProviderAttempt attempt;
+    PaymentSession session;
+    ProviderIdentityRecord identity;
+    if (batch.ReadPaymasterAttemptWithStatus(attempt_id, attempt) != DatabaseReadStatus::FOUND ||
+        attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION ||
+        attempt.unsigned_txid != transaction->GetHash() ||
+        !GetSessionBySessionId(attempt.session_id, session) || !session.provider_side ||
+        session.attempt_ids != std::vector<uint256>{attempt_id} ||
+        session.canonical_request_hash != Hash(attempt.quote_request) || !session.recovery_txid.IsNull() ||
+        batch.ReadPaymasterIdentityWithStatus(identity) != DatabaseReadStatus::FOUND ||
+        identity.provider_id != attempt.provider_id || identity.identity_key != attempt.provider_identity_key) {
+        error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+        return false;
+    }
+
+    ProviderCommitRecord existing;
+    const auto commit_status{batch.ReadPaymasterProviderCommitWithStatus(attempt.commit_key, existing)};
+    if (commit_status == DatabaseReadStatus::FOUND) {
+        ProviderCommitArtifacts artifacts;
+        if (existing.final_txid != session.final_txid || existing.final_transaction != CanonicalBytes(*transaction) ||
+            !ValidateProviderCommitArtifacts(attempt, existing, artifacts, error)) {
+            if (error.empty()) error = "PAYMASTER_PROVIDER_COMMIT_CONFLICT";
+            return false;
+        }
+        return ApplyExactPaymasterFinalObservation(m_wallet, transaction, observation, error);
+    }
+    if (commit_status != DatabaseReadStatus::NOT_FOUND || attempt.state != AttemptState::QUOTED ||
+        session.state != SessionState::INPUTS_RESERVED || !session.final_txid.IsNull() ||
+        !attempt.final_transaction.empty() || !attempt.final_txid.IsNull() || !attempt.user_signed_psbt.empty()) {
+        error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
+        return false;
+    }
+
+    ProviderFirstSignatureRequest approval;
+    ProviderFirstSignatureResponse saved;
+    if (batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, approval) != DatabaseReadStatus::FOUND ||
+        !DecodeProviderFirstSignedAttemptResponse(attempt, saved, error) ||
+        saved.authorization_id != GetProviderFirstAuthorizationId(approval) ||
+        !PaymasterConflictClosureIsAbsent(batch, attempt.unsigned_txid, error) ||
+        !ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED, true, error) ||
+        !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
+        return false;
+    }
+
+    ProviderCommitRecord commit;
+    commit.commit_key = attempt.commit_key;
+    commit.provider_id = attempt.provider_id;
+    commit.quote_id = attempt.quote_id;
+    commit.template_commitment = attempt.template_commitment;
+    commit.final_txid = transaction->GetHash();
+    commit.raw_transaction_hash = transaction->GetWitnessHash();
+    commit.final_transaction = CanonicalBytes(*transaction);
+    commit.committed_at = std::max(now, attempt.updated_at);
+    commit.retry_until = attempt.retry_until;
+    if (attempt.input_roles.size() != transaction->vin.size()) {
+        error = "PAYMASTER_PROVIDER_COMMIT_INPUT_MISMATCH";
+        return false;
+    }
+    for (size_t i{0}; i < attempt.input_roles.size(); ++i) {
+        const auto role{attempt.input_roles[i]};
+        if (role == ReservationRole::PROVIDER_CARRIER || role == ReservationRole::PROVIDER_DGB) {
+            commit.provider_inputs.push_back(transaction->vin[i].prevout);
+        }
+    }
+    attempt.final_txid = commit.final_txid;
+    attempt.final_transaction = commit.final_transaction;
+    ProviderFinanceMetadata finance_ledger;
+    ProviderFinanceEvent finance_event;
+    bool finance_changed{false};
+    if (!PrepareProviderTransferFinanceEvent(batch, identity, attempt, commit, Params().GenesisBlock().GetHash(),
+                                             finance_ledger, finance_event, finance_changed, error)) return false;
+
+    ProviderBudgetLedger budget;
+    ProviderPolicy policy;
+    std::vector<ProviderPoolEntry> pool;
+    if (!batch.ReadPaymasterProviderBudgetLedger(budget) || !batch.ReadPaymasterPolicy(policy) ||
+        !batch.ReadPaymasterProviderPool(pool) || !ValidateProviderPoolEntries(pool, error)) {
+        if (error.empty()) error = "PAYMASTER_INVALID_PROVIDER_BUDGET_STATE";
+        return false;
+    }
+    if (!ValidateProviderPoolReservation(pool, commit.commit_key, commit.provider_inputs, error) ||
+        !SpendProviderBudget(budget, commit.commit_key, commit.committed_at, error)) return false;
+
+    LOCK(cs_main);
+    if (!ApplyExactPaymasterFinalObservation(m_wallet, transaction, observation, error)) return false;
+    bool pool_changed{false};
+    if (!RegisterProviderPoolSuccessors(m_wallet, attempt, commit, *transaction, policy, pool, pool_changed, error)) return false;
+    for (ProviderPoolEntry& entry : pool) {
+        if (entry.reservation_id != commit.commit_key || entry.origin_commit_key == commit.commit_key) continue;
+        entry.state = PoolEntryState::COMMITTED;
+        entry.updated_at = commit.committed_at;
+    }
+    if (!ApplyState(attempt, AttemptState::MEMPOOL, StateRule::PROVIDER_FIRST_CONFIRMED) ||
+        !ApplyState(session, SessionState::CONFIRMED, StateRule::PROVIDER_FIRST_CONFIRMED)) {
+        error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
+        return false;
+    }
+    attempt.updated_at = commit.committed_at;
+    session.final_txid = commit.final_txid;
+    session.pending_phase = PendingPhase::NONE;
+    session.updated_at = std::max(session.updated_at, commit.committed_at);
+    if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
+    if (!batch.WritePaymasterAttempt(attempt) || !batch.WritePaymasterSession(session) ||
+        !batch.WritePaymasterProviderCommit(commit, false) || !batch.WritePaymasterProviderPool(pool) ||
+        !batch.WritePaymasterProviderBudgetLedger(budget) ||
+        (finance_changed && !batch.WritePaymasterFinanceEvents(finance_ledger, {finance_event}, error))) {
+        return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+    }
     return CommitWithPaymasterAuthorizationProtection(m_wallet, batch, true, error);
 }
 

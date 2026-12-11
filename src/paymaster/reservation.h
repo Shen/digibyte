@@ -631,6 +631,7 @@ enum class StateRule : uint8_t {
     RETURN_TO_RESERVATION,     //!< CanReturnUnsignedToReservation; sessions only
     CLIENT_LOCAL_SIGNATURE_CLOSURE, //!< Store proved the signature remained local.
     PROVIDER_FIRST_CONFLICT,   //!< Store proved a mature conflict with the provider-signed template.
+    PROVIDER_FIRST_CONFIRMED,  //!< Store proved the provider-signed payment on the active chain.
 };
 /** Whether `rule` allows from -> to. An unchanged known state is always
  * allowed, because it changes nothing. A rule that does not apply to the

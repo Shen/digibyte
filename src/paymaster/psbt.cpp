@@ -747,6 +747,27 @@ bool ValidateProviderAuthorizationForExecution(
     return true;
 }
 
+bool DecodeProviderFirstSignedAttemptResponse(const ProviderAttempt& attempt,
+    ProviderFirstSignatureResponse& response, std::string& error)
+{
+    response = {};
+    if (attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION ||
+        attempt.provider_signed_at <= 0 || attempt.provider_signed_at > attempt.updated_at ||
+        attempt.provider_signed_result.empty() || attempt.provider_signed_result.size() > MAX_DIRECT_MESSAGE_BYTES) {
+        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_ENCODING";
+        return false;
+    }
+    try {
+        SpanReader stream{::PROTOCOL_VERSION, attempt.provider_signed_result};
+        stream >> response;
+        if (stream.empty() && response.signed_at == attempt.provider_signed_at &&
+            SerializeExact(response) == attempt.provider_signed_result) return true;
+    } catch (const std::ios_base::failure&) {
+    }
+    error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_ENCODING";
+    return false;
+}
+
 bool ValidateProviderCommitArtifacts(
     const ProviderAttempt& attempt,
     const ProviderCommitRecord& commit,
@@ -755,7 +776,7 @@ bool ValidateProviderCommitArtifacts(
 {
     error.clear();
     artifacts = {};
-    if (attempt.version != ProviderAttempt::CURRENT_VERSION) {
+    if (!ProviderAttempt::SupportsVersion(attempt.version)) {
         error = "PAYMASTER_PROVIDER_AUTHORIZATION_VERSION";
         return false;
     }
@@ -833,6 +854,25 @@ bool ValidateProviderCommitArtifacts(
             trusted, error)) {
         return false;
     }
+    if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        ProviderFirstSignatureResponse saved;
+        PartiallySignedTransaction provider_psbt;
+        if (commit.committed_at < attempt.provider_signed_at ||
+            !DecodeProviderFirstSignedAttemptResponse(attempt, saved, error) ||
+            !ValidateProviderFirstSignatureArtifact(saved, request.intent, response.quote,
+                                                    attempt.provider_identity_key, trusted, commit.committed_at, error) ||
+            !DecodeRawPSBT(provider_psbt, MakeByteSpan(saved.provider_psbt), error)) {
+            if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH";
+            return false;
+        }
+        for (size_t i{0}; i < decoded.vin.size(); ++i) {
+            if (IsInputOwnedBy(trusted.input_roles[i], SigningParty::PROVIDER) &&
+                decoded.vin[i].scriptWitness.stack != provider_psbt.inputs[i].final_script_witness.stack) {
+                error = "PAYMASTER_PROVIDER_FIRST_WITNESS_MISMATCH";
+                return false;
+            }
+        }
+    }
     artifacts.final_transaction = std::move(decoded);
     artifacts.genesis_hash = request.intent.genesis_hash;
     return true;
@@ -847,13 +887,13 @@ bool ValidateProviderCommitForExecution(
 {
     error.clear();
     final_transaction = CMutableTransaction{};
-    if (attempt.version != ProviderAttempt::CURRENT_VERSION) {
+    if (!ProviderAttempt::SupportsVersion(attempt.version)) {
         error = "PAYMASTER_PROVIDER_AUTHORIZATION_VERSION";
         return false;
     }
     PaymasterResult signed_result;
     const bool exact_persisted_provider_signature =
-        attempt.state == AttemptState::PROVIDER_SIGNED &&
+        attempt.version == ProviderAttempt::CURRENT_VERSION && attempt.state == AttemptState::PROVIDER_SIGNED &&
         !attempt.final_txid.IsNull() &&
         !attempt.final_transaction.empty() &&
         DecodeProviderSignedResultEnvelope(attempt, signed_result, error);

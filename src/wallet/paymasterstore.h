@@ -33,6 +33,7 @@ namespace wallet {
 
 class CWallet;
 class PaymasterInputConflictProof;
+struct ExactFinalTransactionPreflight;
 enum class PaymasterScan;
 namespace test { class PaymasterLegacyFixtureAccess; }
 
@@ -905,6 +906,8 @@ public:
         const PaymasterInputConflictProof& proof, int64_t now, std::string& error);
     bool SettleProviderFirstConflict(const uint256& attempt_id,
         const PaymasterInputConflictProof& proof, int64_t now, std::string& error);
+    bool RecordConfirmedProviderFirstPayment(const uint256& attempt_id, const CTransactionRef& transaction,
+        const ExactFinalTransactionPreflight& observation, int64_t now, std::string& error);
 
 private:
     bool UpdateAttempt(const std::string& request_id,

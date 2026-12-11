@@ -21,6 +21,7 @@ struct PaymasterQuote;
 struct PaymasterResult;
 struct PaymasterQuoteRequest;
 struct PaymasterQuoteResponse;
+struct ProviderFirstSignatureResponse;
 struct ValidatedCapacitySnapshot;
 struct ClientAuthorizationManifest;
 struct ProviderAuthorizationManifest;
@@ -201,6 +202,11 @@ bool ValidateProviderCommitArtifacts(
     const ProviderCommitRecord& commit,
     ProviderCommitArtifacts& artifacts,
     std::string& error);
+
+/** Decode the exact response saved before dispatch. The caller verifies the
+ * identity signature and provider witnesses against the trusted quote. */
+bool DecodeProviderFirstSignedAttemptResponse(const ProviderAttempt& attempt,
+    ProviderFirstSignatureResponse& response, std::string& error);
 
 /** Re-run the provider authorization firewall and validate every byte of a
  * durable final commit against the trusted PSBT before recovery or broadcast.
