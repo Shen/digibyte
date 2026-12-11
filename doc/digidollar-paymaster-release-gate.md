@@ -104,6 +104,9 @@ transport to expose the already approved PSBT. Both runs reconfirmed the
 same legacy user-first payment after a reorg with one accounting event.
 `digidollar_rpc_amount_units.py --descriptors` also passed on the stage 7
 daemon for ordinary send, multi-recipient send, and redemption amounts.
+The same reorg and amount checks passed with a clean Windows x64 Release
+daemon and CLI from `5c16633ef4`. The Regtest merchant batch with variable
+fees and two replacements passed again with that clean build.
 
 ## Variable initial DGB fee (2026-12-11)
 
