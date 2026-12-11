@@ -57,6 +57,12 @@ text. The native tests also rejected duplicate fields, unknown required fields,
 the wrong network, a substituted sponsor and an expired voucher. The Qt
 entry points require separate integration and verification.
 
+A rebuilt Windows x64 Release daemon issued both a free and a discounted
+invoice link over RPC. Each descriptor Regtest compared the native link
+byte for byte with an independent Python encoding and confirmed the payment
+from that link. Requests with a missing voucher, a substituted commitment,
+or an unknown required parameter were rejected before quote preparation.
+
 ## Provider-first send and switch in Qt (2026-12-11)
 
 A focused Windows x64 Release rebuild covered the Qt controls, RPC adapter

@@ -75,6 +75,10 @@ percent-encoded text. The version 1 sponsor metadata consists of `pm-version`,
 The voucher parameter carries the signed terms commitment. Send the actual
 voucher privately. `req-paymaster=1` requires a matching free voucher for the
 exact invoice. A sponsor hint alone grants no payment authority.
+`issuemerchantpaymastervoucher` returns the invoice link alongside the private
+voucher. To prepare the payment, provide `invoice_uri` and `merchant_voucher`
+in the `requestpaymasterquote` intent. The link supplies the recipient, amount
+and invoice commitment. The provider-first approval still happens separately.
 
 Use `abandon_unsigned` with `resolvepaymastersession` to close the order
 locally while the client signature is absent, including after receipt of the

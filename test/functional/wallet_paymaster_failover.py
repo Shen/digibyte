@@ -15,7 +15,10 @@ provider process exit after submission. Only the latter needs a confirmed
 same-input recovery before paying the same recipient again.
 """
 
+from urllib.parse import quote, urlencode
+
 from test_framework.authproxy import JSONRPCException
+from test_framework.key import TaggedHash
 from test_framework.paymaster import (
     confirm_pool_preparation,
     default_liquidity_policy,
@@ -106,8 +109,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         prepared = cli.preparepaymasterpool(pool_targets)
         assert_equal(prepared["executed"], True)
         confirm_pool_preparation(self, self.nodes[0], cli, pool_targets, prepared)
-        wallet.setpaymasterliquiditypolicy(
-            default_liquidity_policy(carriers=not sponsored))
+        wait_for_paymaster_idle(self, lambda: wallet.setpaymasterliquiditypolicy(
+            default_liquidity_policy(carriers=not sponsored)))
         return identity
 
     @staticmethod
@@ -468,9 +471,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                      offers[standby_id]["service_fee_cents"])
         assert_equal(self.reserved_operational_entries(original), first_pool)
 
-    def merchant_voucher_payment(self, provider, client, recipient, merchant_id, invoice, voucher):
+    def merchant_voucher_payment(self, provider, client, recipient, merchant_id, invoice, issuance):
         provider_node, standby_node, observer, client_node = self.nodes
         expected_fee = 5 if self.options.merchant_discount_payment else 0
+        voucher = issuance["voucher"]
         if expected_fee:
             client.setpaymasterclientsafetypolicy({"maximum_service_fee_per_transaction_cents": expected_fee,
                                                   "maximum_service_fee_per_day_cents": expected_fee})
@@ -486,6 +490,29 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                                 merchant_id, dict(intent, amount_cents=501))
         assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_OPTIONS", client.requestpaymasterquote,
                                 merchant_id, dict(intent, invoice_commitment="ac" * 32))
+        voucher_version = 2 if expected_fee else 1
+        voucher_commitment = TaggedHash(f"DigiByte Paymaster Merchant Invoice Voucher v{voucher_version}",
+                                        bytes.fromhex(voucher)[:-65])[::-1].hex()
+        fields = {
+            "amount": "5.00", "label": invoice["label"], "pm-version": "1", "pm-provider": merchant_id,
+            "pm-invoice": invoice["commitment"], "pm-voucher": voucher_commitment,
+        }
+        if not expected_fee:
+            fields["req-paymaster"] = "1"
+        link = issuance["invoice_uri"]
+        assert_equal(link, f"digidollar:{invoice['address']}?{urlencode(fields, quote_via=quote)}")
+        intent.pop("address")
+        intent.pop("amount_cents")
+        intent.pop("invoice_commitment")
+        intent["invoice_uri"] = link
+        without_voucher = dict(intent)
+        without_voucher.pop("merchant_voucher")
+        assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_VOUCHER_REQUIRED", client.requestpaymasterquote,
+                                merchant_id, without_voucher)
+        assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_VOUCHER", client.requestpaymasterquote,
+                                merchant_id, dict(intent, invoice_uri=link.replace(voucher_commitment, "00" * 31 + "ff")))
+        assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_REQUIRED_PARAMETER", client.requestpaymasterquote,
+                                merchant_id, dict(intent, invoice_uri=link + "&req-other=1"))
         terms = {}
 
         def have_quote():
@@ -626,6 +653,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                 "amount_cents": 500,
                 "maximum_network_fee_satoshis": 10_000_000,
                 "expires_in": 600,
+                "label": "Merchant + invoice",
             }
             if self.options.merchant_discount_payment:
                 invoice["maximum_service_fee_cents"] = 5
@@ -637,13 +665,14 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(second["provider_id"], merchant_id)
             assert first["voucher"] != second["voucher"]
             assert invoice["commitment"] in first["voucher"]
+            assert first["voucher"] not in first["invoice_uri"]
             assert_raises_rpc_error(-4, "PAYMASTER_MERCHANT_VOUCHER_POLICY", standby.issuemerchantpaymastervoucher, invoice)
             assert_raises_rpc_error(-4, "PAYMASTER_MERCHANT_VOUCHER_FEE", cheap.issuemerchantpaymastervoucher,
                                     dict(invoice, maximum_network_fee_satoshis=20_000_001))
             assert merchant_id not in {offer["provider_id"] for offer in fallback_client.getpaymasteroffers(500)}
             assert all(first["voucher"] not in str(entry) for entry in client_node.listpaymasters())
             if self.options.merchant_voucher_payment or self.options.merchant_discount_payment:
-                self.merchant_voucher_payment(cheap, fallback_client, recipient, merchant_id, invoice, first["voucher"])
+                self.merchant_voucher_payment(cheap, fallback_client, recipient, merchant_id, invoice, first)
             return
 
         if self.options.provider_first:

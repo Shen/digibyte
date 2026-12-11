@@ -34,6 +34,7 @@
 #include <rpc/request.h>
 #include <rpc/server.h>
 #include <rpc/util.h>
+#include <script/standard.h>
 #include <streams.h>
 #include <version.h>
 #include <wallet/coincontrol.h>
@@ -287,8 +288,9 @@ RPCHelpMan requestpaymasterquote()
             {"provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Provider identity from getpaymasteroffers"},
             {"intent", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Locally authorized payment intent", {
                                                                                                          {"request_id", RPCArg::Type::STR, RPCArg::Optional::NO, "Canonical lowercase UUID"},
-                                                                                                         {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "DigiDollar recipient address"},
-                                                                                                         {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::NO, "Recipient amount in integer cents"},
+                                                                                                         {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "DigiDollar recipient address when invoice_uri is absent"},
+                                                                                                         {"amount_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Exact recipient amount when invoice_uri is absent"},
+                                                                                                         {"invoice_uri", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Versioned DigiDollar invoice link. Pass any matching voucher separately"},
                                                                                                          {"requested_amount_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Original wallet-local amount; exact total outflow when subtract_paymaster_fee_from_amount is true"},
                                                                                                          {"subtract_paymaster_fee_from_amount", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Bind recipient plus service fee to requested_amount_cents"},
                                                                                                          {"send_all_spendable_dd", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Bind this request to an exact all-spendable-DD input snapshot"},
@@ -333,6 +335,7 @@ RPCHelpMan requestpaymasterquote()
                             {{"request_id", UniValueType(UniValue::VSTR)},
                              {"address", UniValueType(UniValue::VSTR)},
                              {"amount_cents", UniValueType(UniValue::VNUM)},
+                             {"invoice_uri", UniValueType(UniValue::VSTR)},
                              {"requested_amount_cents", UniValueType(UniValue::VNUM)},
                              {"subtract_paymaster_fee_from_amount", UniValueType(UniValue::VBOOL)},
                              {"send_all_spendable_dd", UniValueType(UniValue::VBOOL)},
@@ -355,11 +358,29 @@ RPCHelpMan requestpaymasterquote()
             QuoteParameters input;
             static_cast<ClientPaymentOptions&>(input) = ParseClientPaymentOptions(options, true);
             input.provider_id = ParseHashV(request.params[0], "provider_id");
-            input.address = options.find_value("address").get_str();
-            input.payment = options.find_value("amount_cents").getInt<int64_t>();
+            std::optional<DigiDollarInvoiceURI> invoice;
+            if (!options.find_value("invoice_uri").isNull()) {
+                if (!options.find_value("address").isNull() || !options.find_value("amount_cents").isNull() ||
+                    !options.find_value("invoice_commitment").isNull()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_PARAMETERS");
+                }
+                std::string error;
+                invoice = ParseDigiDollarInvoiceURI(options.find_value("invoice_uri").get_str(),
+                    [](const std::string& address) { return CDigiDollarAddress{address}.IsValidForCurrentNetwork(); }, error);
+                if (!invoice || !invoice->amount) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, error.empty() ? "PAYMASTER_INVOICE_URI_AMOUNT" : error);
+                }
+                input.address = invoice->address;
+                input.payment = invoice->amount->value;
+                input.invoice_commitment = invoice->invoice_commitment;
+            } else {
+                input.address = options.find_value("address").get_str();
+                input.payment = options.find_value("amount_cents").getInt<int64_t>();
+                if (!options.find_value("invoice_commitment").isNull()) input.invoice_commitment = ParseHashO(options, "invoice_commitment");
+            }
             input.requested_amount = options.find_value("requested_amount_cents").isNull() ? input.payment : options.find_value("requested_amount_cents").getInt<int64_t>();
             input.inputs = ParsePaymasterInputs(options.find_value("selected_inputs"));
-            if (!options.find_value("invoice_commitment").isNull()) input.invoice_commitment = ParseHashO(options, "invoice_commitment");
+            if (!options.find_value("offer_id").isNull()) input.offer_id = ParseHashO(options, "offer_id");
             if (!options.find_value("merchant_voucher").isNull()) {
                 const auto& encoded{options.find_value("merchant_voucher")};
                 if (encoded.get_str().size() > MerchantVoucher::MAX_SERIALIZED_SIZE * 2) {
@@ -377,7 +398,16 @@ RPCHelpMan requestpaymasterquote()
                 }
                 if (options.find_value("maximum_provider_attempts").isNull()) input.maximum_attempts = 1;
             }
-            if (!options.find_value("offer_id").isNull()) input.offer_id = ParseHashO(options, "offer_id");
+            if (invoice && !invoice->voucher_commitment.IsNull() && !input.merchant_voucher) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_VOUCHER_REQUIRED");
+            }
+            if (invoice && input.merchant_voucher) {
+                std::string error;
+                const auto recipient_script{GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination())};
+                if (!ValidateMerchantVoucherReference(*input.merchant_voucher, *invoice, recipient_script, error)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+                }
+            }
             if (!options.find_value("previous_session_id").isNull()) {
                 input.previous_session_id = ParseHashO(options, "previous_session_id");
                 if (input.previous_session_id.IsNull() || !input.offer_id) {
