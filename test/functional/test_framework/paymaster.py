@@ -395,13 +395,17 @@ class PaymasterFunctionalHarness:
             raise AssertionError("client authorization was not requested")
         options["authorization_commitment"] = prepared[
             "authorization_commitment"]
-        authorized = send()
-        assert_equal(authorized["authorization_accepted"], True)
-        assert_equal(authorized["session_state"], "PENDING_PROVIDER")
-        if "psbt" not in authorized:
-            # The exact retry returns the durable signed artifact when the
-            # initial response was queued before its RPC result was observed.
+        # A local signature can remain private while the authenticated
+        # transport is still connecting. Repeat the same approval until the
+        # wallet reports that the exact signature was exposed.
+        authorized = {}
+
+        def have_exposed_signature():
+            nonlocal authorized
             authorized = send()
-        if "psbt" not in authorized:
-            raise AssertionError("authorized Paymaster PSBT is unavailable")
+            assert_equal(authorized["authorization_accepted"], True)
+            assert_equal(authorized["session_state"], "PENDING_PROVIDER")
+            return "psbt" in authorized
+
+        self.test.wait_until(have_exposed_signature, timeout=60)
         return authorized

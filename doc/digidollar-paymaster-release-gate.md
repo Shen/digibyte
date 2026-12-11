@@ -98,6 +98,13 @@ case with two peer policies. In the relay case the default-policy node
 accepted the higher-fee variant, and the peer with a higher incremental
 relay fee kept the original.
 
+`wallet_paymaster_reorg.py --descriptors` passed with the stage 7 daemon
+and the pre-plan control after the shared fixture waited for authenticated
+transport to expose the already approved PSBT. Both runs reconfirmed the
+same legacy user-first payment after a reorg with one accounting event.
+`digidollar_rpc_amount_units.py --descriptors` also passed on the stage 7
+daemon for ordinary send, multi-recipient send, and redemption amounts.
+
 ## Variable initial DGB fee (2026-12-11)
 
 A focused Windows x64 Release build passed 182 Paymaster transaction-builder,
