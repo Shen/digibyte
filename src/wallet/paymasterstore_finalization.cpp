@@ -616,6 +616,62 @@ bool paymaster_store::internal::ValidateProviderPoolReservation(const std::vecto
     return ValidateProviderPoolSources(pool, commit_key, inputs, PoolEntryState::RESERVED, error);
 }
 
+bool paymaster_store::internal::PrepareProviderReplacementSettlement(CWallet& wallet, WalletBatch& batch,
+    const ProviderAttempt& attempt, int64_t now, std::vector<ProviderPoolEntry>& pool,
+    ProviderBudgetLedger& budget, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    AssertLockHeld(cs_main);
+    ProviderCommitRecord commit;
+    ProviderCommitArtifacts artifacts;
+    PaymasterFeeReplacementHistory history;
+    std::vector<uint256> variants;
+    if (!CheckPaymasterProviderRestoreGuard(wallet, error) ||
+        !LoadFeeReplacementHistory(batch, attempt, now, history, variants, error) || variants.empty() ||
+        !history.variants.back().response ||
+        !batch.ReadPaymasterProviderCommit(attempt.commit_key, commit) ||
+        !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
+        (commit.HasReplacementAuthorization() && std::find(variants.begin(), variants.end(), commit.final_txid) == variants.end()) ||
+        !IsActiveChainFinalCopy(wallet, wallet.GetWalletTx(commit.final_txid), CTransaction{artifacts.final_transaction}) ||
+        !batch.ReadPaymasterProviderPool(pool) ||
+        !ValidateProviderPoolSources(pool, commit.commit_key, commit.provider_inputs, PoolEntryState::COMMITTED, error) ||
+        !batch.ReadPaymasterProviderBudgetLedger(budget) ||
+        !UpdateProviderReplacementBudget(budget, commit.commit_key, artifacts.network_fee, now, error) ||
+        !ValidateProviderBudgetState(attempt, ProviderSafetyPolicy{}, budget, BudgetReservationState::SPENT, true, error)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+
+    // Preserve the actual cost and its original accounting time. Once the
+    // entire family is retired the ordinary rolling budget can age it out.
+    const auto entry = std::find_if(budget.reservations.begin(), budget.reservations.end(),
+        [&](const auto& reservation) { return reservation.commit_key == commit.commit_key; });
+    if (entry == budget.reservations.end() ||
+        entry->OutstandingNetworkFee() != history.variants.back().approval.terms.network_fee.value) {
+        error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
+        return false;
+    }
+    entry->network_fee = artifacts.network_fee;
+    entry->version = entry->BaseVersion();
+    entry->replacement_network_fee = {};
+    entry->settled_replacement_network_fee = {};
+    for (auto& row : pool) {
+        if (row.reservation_id == commit.commit_key && row.origin_commit_key != commit.commit_key) {
+            row.state = PoolEntryState::SPENT;
+            row.reservation_id.SetNull();
+            row.updated_at = std::max(row.updated_at, now);
+        } else if (row.origin_commit_key == commit.commit_key && row.outpoint.hash != commit.final_txid &&
+                   row.state == PoolEntryState::INVALIDATED && row.reservation_id.IsNull() &&
+                   (row.outpoint.hash == attempt.unsigned_txid ||
+                    std::find(variants.begin(), variants.end(), row.outpoint.hash) != variants.end())) {
+            // A reorg can leave change from a losing variant in the pool.
+            // Retire that nonexistent output without granting new capacity.
+            SettleProviderPoolSuccessorConflict(row, now);
+        }
+    }
+    return ValidateProviderBudgetLedger(budget, error) && ValidateProviderPoolEntries(pool, error);
+}
+
 bool PaymasterStore::CommitProviderFinalTransaction(
     const std::string& request_id,
     const uint256& attempt_id,
@@ -1064,6 +1120,9 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
     }
     attempt.final_txid = commit.final_txid;
     attempt.final_transaction = commit.final_transaction;
+    // The full family was authenticated against now. Persist the observation
+    // of this winner independently of the first transfer's accounting time.
+    attempt.updated_at = std::max(attempt.updated_at, now);
     if (switching) {
         ProviderCommitArtifacts candidate;
         if (!ValidateProviderCommitArtifacts(attempt, commit, candidate, error)) return false;
@@ -1115,7 +1174,6 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
         error = "PAYMASTER_INVALID_ATTEMPT_TRANSITION";
         return false;
     }
-    attempt.updated_at = std::max(attempt.updated_at, now);
     session.final_txid = commit.final_txid;
     session.pending_phase = PendingPhase::NONE;
     session.updated_at = std::max(session.updated_at, now);

@@ -513,6 +513,11 @@ bool LoadProviderFirstSignedTemplate(const ProviderAttempt& attempt, int64_t now
                                     CMutableTransaction& transaction, uint256& authority, std::string& error);
 bool LoadFeeReplacementHistory(WalletBatch& batch, const ProviderAttempt& attempt, int64_t now,
     PaymasterFeeReplacementHistory& history, std::vector<uint256>& txids, std::string& error);
+/** Stage final accounting for a confirmed replacement family. The caller
+ * holds the active-chain proof at safety depth through the tombstone commit. */
+bool PrepareProviderReplacementSettlement(CWallet& wallet, WalletBatch& batch,
+    const ProviderAttempt& attempt, int64_t now, std::vector<ProviderPoolEntry>& pool,
+    ProviderBudgetLedger& budget, std::string& error);
 
 } // namespace wallet::paymaster_store::internal
 

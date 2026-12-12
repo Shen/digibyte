@@ -1349,7 +1349,8 @@ bool WalletBatch::ErasePaymasterAttempt(const uint256& attempt_id)
         (status == DatabaseReadStatus::FOUND && attempt.version == DigiDollar::Paymaster::ProviderAttempt::PROVIDER_FIRST_VERSION &&
          !attempt.commit_key.IsNull() &&
          (!ErasePaymasterIC(std::make_pair(std::string{"pmfirstapproval"}, attempt.commit_key)) ||
-          !ErasePaymasterIC(std::make_pair(std::string{"pmfirstresponse"}, attempt.commit_key))))) {
+          !ErasePaymasterIC(std::make_pair(std::string{"pmfirstresponse"}, attempt.commit_key)) ||
+          !ErasePaymasterIC(std::make_pair(std::string{"pmfeereplacements"}, attempt.commit_key))))) {
         if (own) TxnAbort();
         return false;
     }

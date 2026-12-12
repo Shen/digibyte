@@ -74,6 +74,13 @@ If the reply is lost, inspect actual state. Replaying an obsolete plan can fail
 with `PAYMASTER_CAPITAL_PLAN_CHANGED`; it does not justify creating another
 operation blindly. Review a fresh preview if further release is needed.
 
+For Regtest fee replacements, wait for the winning transaction to reach
+240 confirmations and for wallet maintenance to reconcile it. A shallow
+reorg restores the reservation for the highest outstanding fee. At the
+safety depth, the wallet checks the exact active-chain winner, retains its
+actual fee, closes spent sources and invalidated change, and records the
+winning TXID. A failed evidence check keeps the capital protected.
+
 ## Individual DD carrier
 
 `withdrawpaymastercarrier` supports a separately reviewed selected carrier

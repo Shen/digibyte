@@ -100,8 +100,8 @@ RPCResult PaymasterClientSessionResult(std::string key, bool include_observed_at
         PaymasterPaymentViewResult(),
         {RPCResult::Type::STR, "broadcast_state", "not_attempted, unknown, accepted_mempool, accepted_stempool, or confirmed"},
         PaymasterConfirmationStateResult(), PaymasterOutcomeResult(), PaymasterRecoverySuggestedAtResult(),
-        {RPCResult::Type::NUM_TIME, "created_at", "Session creation time"},
-        {RPCResult::Type::NUM_TIME, "updated_at", "Last persisted transition time"},
+        {RPCResult::Type::NUM_TIME, "created_at", /*optional=*/true, "Session creation time, absent from compact completion records"},
+        {RPCResult::Type::NUM_TIME, "updated_at", /*optional=*/true, "Last transition time, absent from compact completion records"},
         {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Known final transaction id"},
         {RPCResult::Type::STR_HEX, "recovery_txid", /*optional=*/true, "Known idempotent self-recovery transaction id"},
         {RPCResult::Type::ARR, "reserved_user_inputs", "Immutable user input set", {

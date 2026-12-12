@@ -308,7 +308,7 @@ std::string_view PaymasterSessionObservation::Status(SessionState state) const
 namespace {
 bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch, const ProviderAttempt& attempt,
     ExactFinalArtifact& payment, ExactFinalObservation& observation, std::optional<DGBSatoshis>& replacement_fee,
-    bool& has_variants, int64_t now, std::string& error)
+    int64_t now, std::string& error)
 {
     AssertLockHeld(wallet.cs_wallet);
     AssertLockHeld(cs_main);
@@ -316,7 +316,6 @@ bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch,
     PaymasterFeeReplacementHistory history;
     std::vector<uint256> variants;
     if (!LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
-    has_variants = !variants.empty();
     if (!ObserveExactWalletArtifact(wallet, payment, observation, error)) return false;
     for (size_t i{0}; i < variants.size(); ++i) {
         const auto& variant = history.variants[i];
@@ -431,9 +430,8 @@ bool PaymasterStore::GetSessionObservation(
     };
     ExactFinalObservation payment_observation;
     ExactFinalObservation recovery_observation;
-    bool has_variants{false};
     if ((attempt && !ObserveClientPaymentAlternatives(m_wallet, batch, *attempt, payment, payment_observation,
-            observation.payment.replacement_network_fee, has_variants, GetTime(), error)) ||
+            observation.payment.replacement_network_fee, GetTime(), error)) ||
         !ObserveExactWalletArtifact(m_wallet, recovery, recovery_observation, error)) return false;
     observe(payment, payment_observation, observation.payment);
     observe(recovery, recovery_observation, observation.recovery);
@@ -944,11 +942,10 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 }
                 return false;
             }
-            bool has_variants{false};
             std::optional<DGBSatoshis> replacement_fee;
             const bool payment_observed = !session.provider_side && observed_attempt
                 ? ObserveClientPaymentAlternatives(m_wallet, batch, *observed_attempt, payment_artifact,
-                    payment_observation, replacement_fee, has_variants, now, error)
+                    payment_observation, replacement_fee, now, error)
                 : ObserveExactWalletArtifact(m_wallet, payment_artifact, payment_observation, error);
             if (!payment_observed ||
                 !ObserveExactWalletArtifact(m_wallet, recovery_artifact, recovery_observation, error)) return false;
@@ -1034,7 +1031,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
             };
             if (!write_session && !write_attempt && !client_fee_changed) {
                 record_success();
-                if (allow_final_prune && !has_variants && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
+                if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
                     prune.push_back(session.request_id);
                 }
                 continue;
@@ -1073,7 +1070,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 return false;
             }
             record_success();
-            if (allow_final_prune && !has_variants && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
+            if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
                 prune.push_back(session.request_id);
             }
         }
@@ -1574,6 +1571,7 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         bool has_outcome{false};
     };
     std::vector<PrunableAttempt> attempts;
+    bool replacement_family{false};
     attempts.reserve(session.attempt_ids.size());
     std::set<uint256> unique_attempt_ids;
     for (const uint256& attempt_id : session.attempt_ids) {
@@ -1598,8 +1596,15 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         if (!records.attempt.commit_key.IsNull()) {
             PaymasterFeeReplacementHistory history;
             const auto status = batch.ReadPaymasterFeeReplacementHistory(records.attempt.commit_key, history);
-            if (status == DatabaseReadStatus::FOUND) return true;
-            if (status != DatabaseReadStatus::NOT_FOUND) {
+            if (status == DatabaseReadStatus::FOUND) {
+                if (session.state != SessionState::CONFIRMED || !session.recovery_txid.IsNull()) return true;
+                if (replacement_family || records.attempt.final_txid != session.final_txid ||
+                    records.attempt.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST) {
+                    error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+                    return false;
+                }
+                replacement_family = true;
+            } else if (status != DatabaseReadStatus::NOT_FOUND) {
                 error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
                 return false;
             }
@@ -1801,7 +1806,8 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         return false;
     }
 
-    std::vector<ProviderPoolEntry> conflict_pool;
+    std::vector<ProviderPoolEntry> settled_pool;
+    std::optional<ProviderBudgetLedger> settled_budget;
     ClientFeeLedger settled_fees;
     bool write_settled_fees{false};
     const int64_t settlement_time = observation_time > 0 ? observation_time : GetTime();
@@ -1837,8 +1843,11 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
                                        session.subtract_paymaster_fee_from_amount,
                                        session.send_all_spendable_dd};
         if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
-        if (conflict_proof && (!batch.WritePaymasterConflictClosure(conflict_proof->Record()) ||
-            !batch.WritePaymasterProviderPool(conflict_pool))) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+        if ((conflict_proof && !batch.WritePaymasterConflictClosure(conflict_proof->Record())) ||
+            ((conflict_proof || settled_budget) && !batch.WritePaymasterProviderPool(settled_pool)) ||
+            (settled_budget && !batch.WritePaymasterProviderBudgetLedger(*settled_budget))) {
+            return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
+        }
         if (write_settled_fees && !batch.WritePaymasterClientFeeLedger(settled_fees)) return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
         // Expired unsigned provider artifacts no longer authorize any spend or
         // valid replay. Keeping a permanent tombstone for each public request
@@ -1922,9 +1931,9 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
             !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error) ||
             !ValidateProviderConflictBudget(m_wallet, batch, attempt, commit, *conflict_proof, error) ||
-            !batch.ReadPaymasterProviderPool(conflict_pool) ||
+            !batch.ReadPaymasterProviderPool(settled_pool) ||
             !PreparePaymasterConflictPool(m_wallet, batch, CTransaction{artifacts.final_transaction},
-                commit.provider_inputs, commit.commit_key, observation_time, false, conflict_pool, error)) return false;
+                commit.provider_inputs, commit.commit_key, observation_time, false, settled_pool, error)) return false;
         for (const auto& outpoint : commit.provider_inputs) {
             InputReservation reservation;
             const auto status = batch.ReadPaymasterReservationWithStatus(outpoint, reservation);
@@ -1954,8 +1963,20 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             (observed_recovery
                 ? !DecodeExactFinalArtifact(CanonicalBytes(*observed_transaction), session.recovery_txid, recovery_artifact, error)
                 : !LoadRecoveryFinalArtifact(batch, session, recovery_artifact, error)) ||
-            !ObserveExactWalletArtifact(m_wallet, payment_artifact, payment_observation, error) ||
             !ObserveExactWalletArtifact(m_wallet, recovery_artifact, recovery_observation, error)) return false;
+        if (replacement_family && !session.provider_side) {
+            CMutableTransaction original;
+            std::optional<DGBSatoshis> fee;
+            if (!observed_attempt ||
+                !ValidateClientFinalForObservation(*observed_attempt, payment_artifact.wtxid, original, error) ||
+                !ObserveClientPaymentAlternatives(m_wallet, batch, *observed_attempt, payment_artifact,
+                    payment_observation, fee, settlement_time, error)) return false;
+            // The live client stores the original as the family root. Its
+            // tombstone must identify the winner, including after a reorg.
+            session.final_txid = payment_artifact.txid;
+        } else if (!ObserveExactWalletArtifact(m_wallet, payment_artifact, payment_observation, error)) {
+            return false;
+        }
         if (payment_observation.confirmation_depth > 0 && recovery_observation.confirmation_depth > 0) {
             error = "PAYMASTER_MUTUALLY_EXCLUSIVE_FINALS_CONFIRMED";
             return false;
@@ -1969,6 +1990,10 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             int64_t{active_tip->nHeight} - confirmed_block->nHeight + 1 < DEFAULT_REORG_SAFETY_DEPTH) return true;
         if (observed_recovery &&
             !final_proof->Matches(*observed_transaction, *node->chainman, error)) return false;
+        if (replacement_family && session.provider_side) {
+            if (!observed_attempt || !PrepareProviderReplacementSettlement(m_wallet, batch,
+                    *observed_attempt, settlement_time, settled_pool, settled_budget.emplace(), error)) return false;
+        }
         // A provider reply may have finalized the payment before it reached
         // safety depth. Settle the recovery fee with the tombstone in that case.
         if (!session.provider_side && session.state == SessionState::CONFIRMED && alternative_recovery) {

@@ -930,10 +930,14 @@ bool ValidateProviderCommitArtifacts(
             error = "PAYMASTER_REPLACEMENT_COMMIT_ENCODING";
             return false;
         }
+        // The commit retains the first winner's accounting time across
+        // reorgs. A subsequent winner can have been signed later, but no
+        // later than the persisted observation of this exact final.
+        const int64_t observed_at = std::max(commit.committed_at, attempt.updated_at);
         CollaborativePSBTTemplate replacement;
         if (authorization.signed_at < attempt.provider_signed_at ||
             !ValidatePaymasterFeeReplacementResponse(authorization, approval, request.intent, response.quote, trusted,
-                attempt.provider_identity_key, commit.committed_at, provider_psbt, error, &replacement)) {
+                attempt.provider_identity_key, observed_at, provider_psbt, error, &replacement)) {
             if (error.empty()) error = "PAYMASTER_REPLACEMENT_RESPONSE_BINDING";
             return false;
         }
