@@ -599,11 +599,15 @@ BOOST_FIXTURE_TEST_CASE(external_conflict_retires_replacement_hold_and_preserves
     exposure.commit_key = attempt.commit_key;
     exposure.network_fee = attempt.provider_manifest.network_fee;
     exposure.replacement_network_fee = history.variants.back().approval.terms.network_fee;
-    exposure.recipient_bucket = uint256S("f393");
     exposure.netgroup_bucket = attempt.provider_netgroup_bucket;
     exposure.reserved_at = exposure.updated_at = 2000;
     ProviderBudgetLedger ledger;
     ledger.recipient_bucket_secret = uint256S("f394");
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse response;
+    CollaborativePSBTTemplate trusted;
+    BOOST_REQUIRE_MESSAGE(DecodePaymasterAuthorizationArtifacts(attempt, request, response, trusted, error), error);
+    exposure.recipient_bucket = GetRecipientBudgetBucket(ledger, request.intent.recipient_script);
     ledger.accounting_time_high_water = 2000;
     ledger.reservations.push_back(exposure);
     ProviderPoolEntry change;

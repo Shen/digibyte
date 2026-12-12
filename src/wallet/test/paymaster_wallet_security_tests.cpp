@@ -5328,8 +5328,7 @@ BOOST_AUTO_TEST_CASE(
     BOOST_CHECK(stale_pool.front().state == PoolEntryState::RESERVED);
 
     // Historical policy matching never excuses a missing or altered exact
-    // reservation. Corrupting its network fee must remain fail-closed and
-    // must not persist a user authorization.
+    // reservation. Exercise independent changes to the fee and recipient.
     {
         LOCK(mismatched_budget_wallet.cs_wallet);
         WalletBatch batch{mismatched_budget_wallet.GetDatabase()};
@@ -5349,26 +5348,36 @@ BOOST_AUTO_TEST_CASE(
                 return entry.commit_key == user_signed.commit_key;
             });
         BOOST_REQUIRE(reservation != mismatched_ledger.reservations.end());
-        ++reservation->network_fee.value;
         BOOST_REQUIRE(
             mismatched_budget_wallet.GetDatabase().MakeBatch()->Write(DBKeys::PAYMASTER_PROVIDER_SAFETY, changed_safety));
-        BOOST_REQUIRE(
-            mismatched_budget_wallet.GetDatabase().MakeBatch()->Write(DBKeys::PAYMASTER_PROVIDER_BUDGET, mismatched_ledger));
+        const auto original = *reservation;
+        for (const bool change_recipient : {false, true}) {
+            *reservation = original;
+            if (change_recipient) {
+                reservation->recipient_bucket = GetRecipientBudgetBucket(mismatched_ledger, CScript{} << OP_TRUE);
+                BOOST_REQUIRE(reservation->recipient_bucket != original.recipient_bucket);
+            } else {
+                ++reservation->network_fee.value;
+            }
+            BOOST_REQUIRE_MESSAGE(ValidateProviderBudgetLedger(mismatched_ledger, error), error);
+            BOOST_REQUIRE(
+                mismatched_budget_wallet.GetDatabase().MakeBatch()->Write(DBKeys::PAYMASTER_PROVIDER_BUDGET, mismatched_ledger));
+            PaymasterStore mismatched_budget_store{mismatched_budget_wallet};
+            auto& mismatched_budget_mock =
+                GetMockableDatabase(mismatched_budget_wallet);
+            const MockableData before_mismatched_authorization =
+                mismatched_budget_mock.m_records;
+            BOOST_CHECK(!mismatched_budget_store.AcceptUserAuthorization(
+                request_id, user_signed.attempt_id, user_psbt_hash, now + 5, error));
+            BOOST_CHECK_EQUAL(error,
+                              "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH");
+            BOOST_CHECK(mismatched_budget_mock.m_records ==
+                        before_mismatched_authorization);
+            UserAuthorizationRecord absent;
+            BOOST_CHECK(!mismatched_budget_store.GetUserAuthorization(
+                user_signed.commit_key, absent));
+        }
     }
-    PaymasterStore mismatched_budget_store{mismatched_budget_wallet};
-    auto& mismatched_budget_mock =
-        GetMockableDatabase(mismatched_budget_wallet);
-    const MockableData before_mismatched_authorization =
-        mismatched_budget_mock.m_records;
-    BOOST_CHECK(!mismatched_budget_store.AcceptUserAuthorization(
-        request_id, user_signed.attempt_id, user_psbt_hash, now + 5, error));
-    BOOST_CHECK_EQUAL(error,
-                      "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH");
-    BOOST_CHECK(mismatched_budget_mock.m_records ==
-                before_mismatched_authorization);
-    UserAuthorizationRecord absent;
-    BOOST_CHECK(!mismatched_budget_store.GetUserAuthorization(
-        user_signed.commit_key, absent));
 
     // Stopping the provider before the first authorization is independently
     // fail-closed even when the quote's old safety hash still matches.

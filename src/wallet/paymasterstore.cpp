@@ -958,21 +958,18 @@ bool ValidateProviderBudgetState(
         error = "PAYMASTER_BUDGET_RESERVATION_CONFLICT";
         return false;
     }
-    const bool batch_attempt = IsSponsoredBatchQuoteRequest(attempt.quote_request);
-    if (batch_attempt != (first->BaseVersion() == ProviderBudgetReservation::SPONSORED_BATCH_VERSION ||
-                          first->BaseVersion() == ProviderBudgetReservation::PAID_BATCH_VERSION)) {
+    // Both single and batch charges must belong to the recipients of the
+    // persisted intent, even after the operator changes the local limits.
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse response;
+    CollaborativePSBTTemplate trusted_template;
+    if (!DecodePaymasterAuthorizationArtifacts(attempt, request, response, trusted_template, error)) return false;
+    const bool batch_reservation = first->BaseVersion() == ProviderBudgetReservation::SPONSORED_BATCH_VERSION ||
+                                   first->BaseVersion() == ProviderBudgetReservation::PAID_BATCH_VERSION;
+    if (request.intent.IsSponsoredBatch() != batch_reservation ||
+        !first->MatchesRecipientBuckets(GetRecipientBudgetBuckets(ledger, request.intent))) {
         error = "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH";
         return false;
-    }
-    if (batch_attempt) {
-        PaymasterQuoteRequest request;
-        PaymasterQuoteResponse response;
-        CollaborativePSBTTemplate trusted_template;
-        if (!DecodePaymasterAuthorizationArtifacts(attempt, request, response, trusted_template, error) ||
-            !first->MatchesRecipientBuckets(GetRecipientBudgetBuckets(ledger, request.intent))) {
-            if (error.empty()) error = "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH";
-            return false;
-        }
     }
     return ValidateProviderBudgetReservationBinding(
         attempt.provider_manifest, attempt, *first, policy, expected_state,
