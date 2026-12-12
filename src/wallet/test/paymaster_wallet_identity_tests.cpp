@@ -6171,6 +6171,15 @@ BOOST_AUTO_TEST_CASE(partial_carrier_refill_preserves_whole_slots_and_admission_
     BOOST_CHECK_EQUAL(capital.find_value("shortfall_dd_cents").getInt<int64_t>(), 200);
     // One ordinary DD can fund one complete admission slot; it cannot fund
     // the other missing slots as well or consume the protected carrier.
+    const auto wallet_limit = wallet.m_default_max_tx_fee;
+    const auto before_rejection = wallet.mapWallet.size();
+    wallet.m_default_max_tx_fee = 1;
+    BOOST_CHECK(!RunAutomaticCarrierReplenishment(wallet, policy, 2, 1, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CARRIER_REPLENISHMENT_FAILED: DigiDollar transfer fee exceeds the wallet maximum");
+    BOOST_CHECK_EQUAL(wallet.mapWallet.size(), before_rejection);
+    BOOST_CHECK(broadcast_chain.submissions.empty());
+    BOOST_CHECK(!wallet.IsSpent(protected_carrier.outpoint));
+    wallet.m_default_max_tx_fee = wallet_limit;
     BOOST_REQUIRE_MESSAGE(RunAutomaticCarrierReplenishment(wallet, policy, 2, 1, error), error);
     ProviderMaintenanceLedger ledger;
     BOOST_REQUIRE(batch.ReadPaymasterMaintenanceLedger(ledger));

@@ -2285,8 +2285,9 @@ bool ExecuteProviderMaintenanceTransactions(
             const auto& dd = std::get<DDMaintenanceTransfer>(transfer);
             // BuildDigiDollarTransfer enforces the validated plan's fee on
             // the actual transaction (including any discarded dust).
-            if (dd.plan.estimated_fee <= 0 || dd.plan.estimated_fee > maximum_fee.value ||
-                dd.plan.estimated_fee > wallet.m_default_max_tx_fee) {
+            // The wallet maximum applies to the actual fee in the builder.
+            // A wallet policy failure cannot be fixed by raising this approval.
+            if (dd.plan.estimated_fee <= 0 || dd.plan.estimated_fee > maximum_fee.value) {
                 error = MaintenanceFeeLimit(authority);
                 return false;
             }

@@ -7733,7 +7733,11 @@ bool DigiDollarWallet::BuildDigiDollarTransfer(const DDTransferPlan& plan,
     // Discarded change can increase the actual fee above the builder's
     // estimate. Check the same wallet debit used for settlement before signing.
     const auto fee = wallet::GetWalletFundedFee(*m_wallet, CTransaction{result.tx});
-    if (!fee || *fee <= 0 || *fee > plan.estimated_fee || *fee > m_wallet->m_default_max_tx_fee) {
+    if (fee && *fee > m_wallet->m_default_max_tx_fee) {
+        error = "DigiDollar transfer fee exceeds the wallet maximum";
+        return false;
+    }
+    if (!fee || *fee <= 0 || *fee > plan.estimated_fee) {
         error = "DigiDollar transfer exceeds the approved fee";
         return false;
     }
