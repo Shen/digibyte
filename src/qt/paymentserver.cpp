@@ -221,7 +221,7 @@ void PaymentServer::handleURIOrFile(const QString& s)
         return;
     }
 
-    if (PaymasterQt::IsInvoiceLink(s)) {
+    if (PaymentLinks::IsDigiDollar(s)) {
         const auto invoice = PaymasterQt::ParseInvoiceLink(s);
         const QString canonical = invoice ? PaymasterQt::FormatInvoiceLink(*invoice) : QString{};
         if (!canonical.isEmpty()) {

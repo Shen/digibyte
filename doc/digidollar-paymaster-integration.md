@@ -130,8 +130,15 @@ total. Pass an explicit `maximum_service_fee_cents` when issuing a discounted
 voucher. The signed tariff binds the offer and policy so a changed rate or
 fee cap requires a new voucher. A rounded price must give a positive discount.
 
-The DigiDollar invoice codec uses `digidollar:` with decimal DD amounts and
-percent-encoded text. The version 1 sponsor metadata consists of `pm-version`,
+[Native payment links](payment-links.md) define the ordinary DGB and DD fields,
+desktop handling and exact amount rules. This integration adds sponsorship
+fields to DD invoices. The standard fields use the same query parser and
+formatter in the wallet, the RPC adapters and the desktop application.
+Unsupported fields, incomplete bindings and unknown required parameters are
+rejected before the form is changed. A wallet that only supports the native
+format rejects extended DD links. Do not remove fields to work around a refusal.
+
+The version 1 sponsor metadata consists of `pm-version`,
 `pm-provider`, and, for a specific invoice, `pm-invoice` with `pm-voucher`.
 The voucher parameter carries the signed terms commitment. Send the actual
 voucher privately. `req-paymaster=1` requires a matching free voucher for the

@@ -805,18 +805,24 @@ bool DigiDollarSendWidget::handleInvoiceLink(const QString& uri)
             return false;
         }
     }
+    if ((!m_addressEdit->text().isEmpty() || !m_amountEdit->text().isEmpty() || !m_noteEdit->text().isEmpty()) &&
+        showDialog(QMessageBox::Question, tr("Payment link"), tr("Replace the current DigiDollar payment draft?"),
+                   QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return false;
+    // A modal confirmation may have allowed an asynchronous request to start.
+    if (!m_paymaster->canOpenInvoice()) return false;
+    const QString note = m_noteEdit->text();
     clearInputFields();
+    m_noteEdit->setText(note);
     m_paymaster->setInvoiceLink(bound ? uri : QString{});
     m_addressEdit->setReadOnly(bound);
     m_amountEdit->setReadOnly(bound);
     m_addressEdit->setText(QString::fromStdString(invoice->address));
     if (invoice->amount) {
-        const auto cents = invoice->amount->value;
-        m_amountEdit->setText(QStringLiteral("%1.%2").arg(cents / 100).arg(cents % 100, 2, 10, QLatin1Char('0')));
+        m_amountEdit->setText(QString::fromStdString(DigiDollar::FormatDDAmountDollars(invoice->amount->value)));
     }
     QStringList details;
-    if (!invoice->label.empty()) details.push_back(QString::fromStdString(invoice->label));
-    if (!invoice->message.empty()) details.push_back(QString::fromStdString(invoice->message));
+    if (!invoice->label.empty()) details.push_back(tr("Label: %1").arg(QString::fromStdString(invoice->label)));
+    if (!invoice->message.empty()) details.push_back(tr("Message: %1").arg(QString::fromStdString(invoice->message)));
     if (!invoice->sponsor.IsNull()) {
         const QString sponsor = QString::fromStdString(invoice->sponsor.GetHex());
         details.push_back(invoice->requires_sponsorship

@@ -30,48 +30,11 @@ void HashAdmissionProof(HashWriter& hasher, const AdmissionSlotProof& slot)
            << slot.carrier_control_signature << slot.reference_block << slot.expires_at;
 }
 
-constexpr std::string_view INVOICE_SCHEME{"digidollar:"};
-
-std::optional<std::string> DecodeInvoiceParameter(std::string_view encoded)
-{
-    std::string value;
-    value.reserve(encoded.size());
-    for (size_t i{0}; i < encoded.size(); ++i) {
-        char ch{encoded[i]};
-        if (ch == '%') {
-            if (encoded.size() - i < 3) return std::nullopt;
-            const int high{HexDigit(encoded[i + 1])};
-            const int low{HexDigit(encoded[i + 2])};
-            if (high < 0 || low < 0) return std::nullopt;
-            ch = static_cast<char>(high * 16 + low);
-            i += 2;
-        }
-        if (ch == '\0') return std::nullopt;
-        value.push_back(ch);
-    }
-    return value;
-}
-
-std::string EncodeInvoiceParameter(std::string_view value)
-{
-    constexpr std::string_view hex{"0123456789ABCDEF"};
-    std::string encoded;
-    for (const unsigned char ch : value) {
-        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
-            ch == '-' || ch == '_' || ch == '.' || ch == '~') {
-            encoded.push_back(ch);
-        } else {
-            encoded.push_back('%');
-            encoded.push_back(hex[ch >> 4]);
-            encoded.push_back(hex[ch & 15]);
-        }
-    }
-    return encoded;
-}
+static_assert(MAX_DD_OUTPUT_CENTS == MAX_DD_RPC_AMOUNT_CENTS);
 
 bool ValidInvoiceURI(const DigiDollarInvoiceURI& invoice, std::string& error)
 {
-    if (invoice.amount && (invoice.amount->value <= 0 || invoice.amount->value > MAX_DD_OUTPUT_CENTS)) {
+    if (invoice.amount && !IsPaymentAmount(invoice.amount->value)) {
         error = "PAYMASTER_INVOICE_URI_AMOUNT";
         return false;
     }
@@ -79,7 +42,7 @@ bool ValidInvoiceURI(const DigiDollarInvoiceURI& invoice, std::string& error)
     if ((!invoice.batch_commitment.IsNull() && (!invoice.address.empty() || !bound)) ||
         bound != !invoice.invoice_commitment.IsNull() ||
         (invoice.requires_sponsorship && !bound) ||
-        (bound && (invoice.sponsor.IsNull() || !invoice.amount || invoice.amount->value < 100))) {
+        (bound && (invoice.sponsor.IsNull() || !invoice.amount))) {
         error = "PAYMASTER_INVOICE_URI_SPONSOR";
         return false;
     }
@@ -164,9 +127,9 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
     std::string_view uri, const InvoiceAddressValidator& valid_address, std::string& error, bool allow_batch)
 {
     error = "PAYMASTER_INVOICE_URI_ENCODING";
-    if (uri.size() > DigiDollarInvoiceURI::MAX_BYTES || uri.substr(0, INVOICE_SCHEME.size()) != INVOICE_SCHEME ||
+    if (uri.size() > DigiDollarInvoiceURI::MAX_BYTES || uri.substr(0, PAYMENT_SCHEME.size()) != PAYMENT_SCHEME ||
         uri.find('#') != std::string_view::npos || uri.find('\0') != std::string_view::npos) return std::nullopt;
-    uri.remove_prefix(INVOICE_SCHEME.size());
+    uri.remove_prefix(PAYMENT_SCHEME.size());
     const auto query_start{uri.find('?')};
     DigiDollarInvoiceURI invoice;
     invoice.address = uri.substr(0, query_start);
@@ -175,59 +138,47 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
         return std::nullopt;
     }
     std::string_view query{query_start == std::string_view::npos ? std::string_view{} : uri.substr(query_start + 1)};
-    std::set<std::string> seen;
-    while (!query.empty()) {
-        const auto ampersand{query.find('&')};
-        const auto item{query.substr(0, ampersand)};
-        const auto separator{item.find('=')};
-        if (separator == std::string_view::npos || separator == 0) return std::nullopt;
-        auto key{DecodeInvoiceParameter(item.substr(0, separator))};
-        auto value{DecodeInvoiceParameter(item.substr(separator + 1))};
-        if (!key || !value || !seen.insert(*key).second) return std::nullopt;
-        const auto parse_commitment = [&](uint256& output) {
-            if (value->size() != 64 || !IsHex(*value)) return false;
-            output.SetHex(*value);
+    auto fields = DecodePaymentQuery(query);
+    if (!fields) return std::nullopt;
+    const auto payment = ReadPaymentFields(invoice.address, *fields);
+    if (!payment) {
+        error = "PAYMASTER_INVOICE_URI_AMOUNT";
+        return std::nullopt;
+    }
+    if (payment->amount_cents) invoice.amount = DDCents{*payment->amount_cents};
+    invoice.label = payment->label;
+    invoice.message = payment->message;
+
+    for (const auto& [key, value] : *fields) {
+        const auto parse_commitment = [](const std::string& hex, uint256& output) {
+            if (hex.size() != 64 || !IsHex(hex)) return false;
+            output.SetHex(hex);
             return !output.IsNull();
         };
-        if (*key == "amount") {
-            int64_t cents{0};
-            if (!std::all_of(value->begin(), value->end(), [](char ch) { return IsDigit(ch) || ch == '.'; }) ||
-                !ParseFixedPoint(*value, 2, &cents)) {
-                error = "PAYMASTER_INVOICE_URI_AMOUNT";
-                return std::nullopt;
-            }
-            invoice.amount = DDCents{cents};
-        } else if (*key == "label") {
-            invoice.label = std::move(*value);
-        } else if (*key == "message") {
-            invoice.message = std::move(*value);
-        } else if (*key == "pm-provider") {
-            if (!parse_commitment(invoice.sponsor)) return std::nullopt;
-        } else if (*key == "pm-invoice") {
-            if (!parse_commitment(invoice.invoice_commitment)) return std::nullopt;
-        } else if (*key == "pm-voucher") {
-            if (!parse_commitment(invoice.voucher_commitment)) return std::nullopt;
-        } else if (*key == "req-pm-batch" && allow_batch) {
-            if (!parse_commitment(invoice.batch_commitment)) return std::nullopt;
-        } else if (*key == "pm-version" || *key == "req-paymaster") {
-            if (*value != "1") {
+        if (key == "pm-provider") {
+            if (!parse_commitment(value, invoice.sponsor)) return std::nullopt;
+        } else if (key == "pm-invoice") {
+            if (!parse_commitment(value, invoice.invoice_commitment)) return std::nullopt;
+        } else if (key == "pm-voucher") {
+            if (!parse_commitment(value, invoice.voucher_commitment)) return std::nullopt;
+        } else if (key == "req-pm-batch" && allow_batch) {
+            if (!parse_commitment(value, invoice.batch_commitment)) return std::nullopt;
+        } else if (key == "pm-version" || key == "req-paymaster") {
+            if (value != "1") {
                 error = "PAYMASTER_INVOICE_URI_VERSION";
                 return std::nullopt;
             }
-            invoice.requires_sponsorship |= *key == "req-paymaster";
-        } else if (key->compare(0, 4, "req-") == 0) {
-            error = "PAYMASTER_INVOICE_URI_REQUIRED_PARAMETER";
+            invoice.requires_sponsorship |= key == "req-paymaster";
+        } else {
+            if (key.compare(0, 4, "req-") == 0) error = "PAYMASTER_INVOICE_URI_REQUIRED_PARAMETER";
             return std::nullopt;
         }
-        if (ampersand == std::string_view::npos) break;
-        query.remove_prefix(ampersand + 1);
-        if (query.empty()) return std::nullopt;
     }
     if (invoice.address.empty() != !invoice.batch_commitment.IsNull()) {
         error = "PAYMASTER_INVOICE_URI_ADDRESS";
         return std::nullopt;
     }
-    if ((seen.count("pm-version") != 0) == invoice.sponsor.IsNull()) {
+    if ((fields->count("pm-version") != 0) == invoice.sponsor.IsNull()) {
         error = "PAYMASTER_INVOICE_URI_SPONSOR";
         return std::nullopt;
     }
@@ -238,9 +189,7 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
 std::optional<std::string> FormatDigiDollarInvoiceURI(
     const DigiDollarInvoiceURI& invoice, const InvoiceAddressValidator& valid_address, std::string& error)
 {
-    if (invoice.address.size() > DigiDollarInvoiceURI::MAX_BYTES || invoice.label.size() > DigiDollarInvoiceURI::MAX_BYTES ||
-        invoice.message.size() > DigiDollarInvoiceURI::MAX_BYTES || invoice.label.find('\0') != std::string::npos ||
-        invoice.message.find('\0') != std::string::npos) {
+    if (invoice.address.size() > DigiDollarInvoiceURI::MAX_BYTES) {
         error = "PAYMASTER_INVOICE_URI_ENCODING";
         return std::nullopt;
     }
@@ -249,9 +198,17 @@ std::optional<std::string> FormatDigiDollarInvoiceURI(
         return std::nullopt;
     }
     if (!ValidInvoiceURI(invoice, error)) return std::nullopt;
-    std::string uri{INVOICE_SCHEME};
-    uri += invoice.address;
-    char separator{'?'};
+    PaymentLink payment;
+    if (invoice.amount) payment.amount_cents = invoice.amount->value;
+    payment.label = invoice.label;
+    payment.message = invoice.message;
+    const auto query = FormatPaymentQuery(payment);
+    if (!query) {
+        error = "PAYMASTER_INVOICE_URI_ENCODING";
+        return std::nullopt;
+    }
+    std::string uri = std::string{PAYMENT_SCHEME} + invoice.address + *query;
+    char separator = query->empty() ? '?' : '&';
     const auto append = [&](std::string_view key, std::string_view value) {
         uri += separator;
         separator = '&';
@@ -259,12 +216,6 @@ std::optional<std::string> FormatDigiDollarInvoiceURI(
         uri += '=';
         uri += value;
     };
-    if (invoice.amount) {
-        const auto cents{invoice.amount->value};
-        append("amount", std::to_string(cents / 100) + (cents % 100 < 10 ? ".0" : ".") + std::to_string(cents % 100));
-    }
-    if (!invoice.label.empty()) append("label", EncodeInvoiceParameter(invoice.label));
-    if (!invoice.message.empty()) append("message", EncodeInvoiceParameter(invoice.message));
     if (!invoice.sponsor.IsNull()) {
         append("pm-version", "1");
         append("pm-provider", invoice.sponsor.GetHex());

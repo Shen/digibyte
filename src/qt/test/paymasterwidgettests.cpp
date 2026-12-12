@@ -5259,6 +5259,18 @@ void PaymasterWidgetTests::paymasterClientHighPrivacySigningOrder()
     QVERIFY(!client->hasInvoiceLink());
     QCOMPARE(calls, 0);
     privacy->setCurrentIndex(privacy->findData(QStringLiteral("standard")));
+    bool replace{false};
+    form.setDialogHandlerForTesting([&](QMessageBox::Icon icon, const QString&, const QString&,
+                                        QMessageBox::StandardButtons buttons, QMessageBox::StandardButton default_button) {
+        if (icon == QMessageBox::Question && buttons.testFlag(QMessageBox::Yes) && default_button == QMessageBox::Cancel) {
+            return replace ? QMessageBox::Yes : QMessageBox::Cancel;
+        }
+        return QMessageBox::Cancel;
+    });
+    QVERIFY(!form.handleInvoiceLink(link));
+    QCOMPARE(amount->text(), QStringLiteral("1.25"));
+    QVERIFY(!client->hasInvoiceLink());
+    replace = true;
     QVERIFY(form.handleInvoiceLink(link));
     QVERIFY(client->hasInvoiceLink());
     QCOMPARE(amount->text(), QStringLiteral("3.25"));

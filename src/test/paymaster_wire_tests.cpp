@@ -4,6 +4,7 @@
 
 /** \file Canonical Paymaster message decoding and envelope-bound tests. */
 
+#include <digidollar/paymentlink.h>
 #include <boost/test/unit_test.hpp>
 
 #include <base58.h>
@@ -1403,6 +1404,16 @@ BOOST_AUTO_TEST_CASE(digidollar_invoice_uri_preserves_exact_amount_and_requires_
     BOOST_REQUIRE_MESSAGE(old_amount && old_amount->amount, error);
     BOOST_CHECK_EQUAL(old_amount->amount->value, 500);
     BOOST_CHECK(!old_amount->requires_sponsorship);
+    const auto native = DigiDollar::ParsePaymentLink(amount_prefix + "5.00&label=A%26B");
+    BOOST_REQUIRE(native);
+    const auto native_uri = DigiDollar::FormatPaymentLink(*native);
+    BOOST_REQUIRE(native_uri);
+    const auto plain = parse(*native_uri);
+    BOOST_REQUIRE(plain);
+    BOOST_CHECK(FormatDigiDollarInvoiceURI(*plain, valid_address, error) == native_uri);
+    BOOST_CHECK(!DigiDollar::ParsePaymentLink(*serialized));
+    BOOST_CHECK(!parse(amount_prefix + "0.99"));
+    BOOST_CHECK(!parse(amount_prefix + "5.00&unknown=1"));
     BOOST_CHECK(!parse(amount_prefix + "5.00000001" + suffix));
     BOOST_CHECK(!parse(*serialized + "&%61mount=5.00"));
     BOOST_CHECK(!parse(*serialized + "&req-other=1"));

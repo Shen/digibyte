@@ -7,6 +7,7 @@
 #ifndef DIGIBYTE_PAYMASTER_SPONSORSHIP_H
 #define DIGIBYTE_PAYMASTER_SPONSORSHIP_H
 
+#include <digidollar/paymentquery.h>
 #include <netaddress.h>
 #include <paymaster/directory.h>
 #include <paymaster/types.h>
@@ -188,7 +189,7 @@ uint256 GetMerchantTariffId(const uint256& policy_hash, const uint256& offer_id,
 /** Local request metadata. A public URI carries a voucher commitment. The
  * signed redeemable bytes travel separately from the payment request. */
 struct DigiDollarInvoiceURI {
-    static constexpr size_t MAX_BYTES{2048};
+    static constexpr size_t MAX_BYTES{MAX_PAYMENT_LINK_BYTES};
 
     std::string address;
     std::optional<DDCents> amount;

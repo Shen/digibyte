@@ -7,15 +7,11 @@
 
 #include <base58.h>
 #include <paymaster/sponsorship.h>
+#include <qt/paymentlink.h>
 
 #include <QString>
 
 namespace PaymasterQt {
-inline bool IsInvoiceLink(const QString& uri)
-{
-    return uri.startsWith(QLatin1String("digidollar:"), Qt::CaseInsensitive);
-}
-
 inline bool IsInvoiceAddress(const std::string& address)
 {
     return CDigiDollarAddress{address}.IsValidForCurrentNetwork();
@@ -24,7 +20,9 @@ inline bool IsInvoiceAddress(const std::string& address)
 inline std::optional<DigiDollar::Paymaster::DigiDollarInvoiceURI> ParseInvoiceLink(const QString& uri)
 {
     std::string error;
-    return DigiDollar::Paymaster::ParseDigiDollarInvoiceURI(uri.toStdString(), IsInvoiceAddress, error);
+    if (!PaymentLinks::IsDigiDollar(uri)) return std::nullopt;
+    const auto canonical = QStringLiteral("digidollar:") + uri.mid(DigiDollar::PAYMENT_SCHEME.size());
+    return DigiDollar::Paymaster::ParseDigiDollarInvoiceURI(canonical.toStdString(), IsInvoiceAddress, error);
 }
 
 inline QString FormatInvoiceLink(const DigiDollar::Paymaster::DigiDollarInvoiceURI& invoice)
