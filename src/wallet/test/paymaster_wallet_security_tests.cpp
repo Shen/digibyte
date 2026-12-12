@@ -11141,6 +11141,12 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
     const auto& seed = setup.seed;
     const auto& m_coinbase_txns = setup.m_coinbase_txns;
     const auto& coinbaseKey = setup.coinbaseKey;
+    // Hold the only outbound permit before any recovery request. The live
+    // worker must never claim a ticket that the test expires in the queue.
+    auto& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    const auto held_permit = permanent_provider_loss ? connman.HoldPaymasterTestOutboundPermit() : nullptr;
+    if (permanent_provider_loss) BOOST_REQUIRE(held_permit);
+
     // Reuse the real readiness/index/transport fixture. The recovery inputs
     // below are mined and its final transaction passes ordinary mempool
     // validation; no unchecked mempool insertion or synthetic known-final path.
@@ -11774,15 +11780,7 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
     }
     if (permanent_provider_loss) {
         BOOST_REQUIRE(confirmed_before_result);
-        auto& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
-        CConnman::Options transport_options;
-        transport_options.m_msgproc = m_node.peerman.get();
-        transport_options.nLocalServices = ServiceFlags{NODE_NETWORK | NODE_P2P_V2};
-        transport_options.nMaxConnections = 3;
-        transport_options.m_max_outbound_full_relay = 1;
-        transport_options.paymaster_outbound = 1;
-        connman.Init(transport_options);
-        const auto endpoint = LookupNumeric("8.8.8.8", 12025);
+        const auto endpoint = LookupNumeric("127.0.0.1", 12025);
         const auto payment_key = paymaster_app::PaymentChannelKey(client, session, original_attempt.provider_id);
         const auto recovery_key = paymaster_app::RecoveryChannelKey(client, recovery);
         const auto check_expired = [&](const DirectKey& key) {

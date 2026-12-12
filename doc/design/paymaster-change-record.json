@@ -321,10 +321,10 @@
       "regressions": "net_tests/paymaster_disconnect_retains_lease_for_message_readers plus ordinary net tests and TSan."
     },
     "src/test/util/net.h": {
-      "purpose": "Expose existing private disconnect/Direct-claim operations to the network regression through the existing CConnmanTest friend class. AP2: initialize a socket-free listener admission fixture for the encrypted onion-arrival handler regression.",
-      "reused_api": "CConnmanTest, CConnman::DisconnectNodes and DirectQueue::Claim; no production test hook. DirectBudget and DirectPermits supply a real handshake permit; production PromotePaymasterConnection still performs every admission check.",
+      "purpose": "Expose existing private disconnect/Direct-claim operations to the network regression through the existing CConnmanTest friend class. AP2: initialize a socket-free listener admission fixture for the encrypted onion-arrival handler regression. Hold the outbound slot to test queue expiry deterministically while a live worker runs.",
+      "reused_api": "CConnmanTest, CConnman::DisconnectNodes and DirectQueue::Claim; no production test hook. DirectBudget and DirectPermits supply a real handshake permit; production PromotePaymasterConnection still performs every admission check. Use DirectPermits::Acquire on the configured manager without reinitializing it.",
       "ordinary_callers": "Other networking fixtures retain existing helpers and semantics.",
-      "regressions": "Compile net fixtures; run new disconnect/reader/permit regression and existing ordinary network tests. channel_handler_retains_onion_forwarding_origin_after_disconnect; ordinary handler and connection tests remain required."
+      "regressions": "Compile net fixtures; run new disconnect/reader/permit regression and existing ordinary network tests. channel_handler_retains_onion_forwarding_origin_after_disconnect; ordinary handler and connection tests remain required. Run permanent provider loss and background recovery completion through the full safety depth."
     },
     "src/rpc/client.cpp": {
       "purpose": "Stage 3 parses the invoice object for issuemerchantpaymastervoucher when called through digibyte-cli. Decode the optional sixth sendmanydigidollar argument through the existing CLI JSON conversion table.",

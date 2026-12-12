@@ -44,6 +44,13 @@ struct ConnmanTestMsg : public CConnman {
 
     void DisconnectTestNodes() { DisconnectNodes(); }
 
+    /** Keep a live worker from claiming tickets while a test controls queue expiry. */
+    std::shared_ptr<DigiDollar::Paymaster::DirectPermits::Permit> HoldPaymasterTestOutboundPermit()
+    {
+        using namespace DigiDollar::Paymaster;
+        return m_direct_permits.Acquire(DirectPermits::Kind::OUTBOUND);
+    }
+
     std::shared_ptr<DigiDollar::Paymaster::DirectLease> ClaimPaymasterTestConnection(int64_t now)
     {
         return m_direct_queue.Claim(m_direct_permits, now);
