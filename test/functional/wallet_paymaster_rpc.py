@@ -11,6 +11,7 @@ idempotency, redacted reservation output, and atomic release semantics.
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hmac
 import http.client
 import json
@@ -143,7 +144,8 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
             path = node.wallets_path / name / "wallet.dat"
             # Modify only an unloaded disposable test wallet. This is the exact
             # pre-percentage layout, not a v2 record with an omitted JSON field.
-            with sqlite3.connect(path) as database:
+            # SQLite's transaction context does not close the Windows file handle.
+            with closing(sqlite3.connect(path)) as database, database:
                 encoded = database.execute("SELECT value FROM main WHERE key=?", (key,)).fetchone()[0]
                 assert_equal(encoded[:2], b"\x02\x00")
                 assert_equal(len(encoded), 30)
@@ -160,7 +162,7 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
             assert_equal(saved["maximum_service_fee_bps"], 100)
             assert_equal(api.setpaymasterclientsafetypolicy(limits)["maximum_service_fee_bps"], 100)
             node.get_wallet_rpc(name).unloadwallet()
-            with sqlite3.connect(path) as database:
+            with closing(sqlite3.connect(path)) as database:
                 encoded = database.execute("SELECT value FROM main WHERE key=?", (key,)).fetchone()[0]
                 assert_equal(encoded[:2], b"\x02\x00")
                 assert_equal(len(encoded), 30)
