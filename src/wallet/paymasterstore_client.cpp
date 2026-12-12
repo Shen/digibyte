@@ -109,6 +109,16 @@ CreatePaymasterSessionResult PaymasterStore::CreateOrJoinSession(
         return CreatePaymasterSessionResult::DATABASE_ERROR;
     }
 
+    // Creation times are stored in whole seconds. A new session at or before
+    // the restore horizon would be indistinguishable from a backup that
+    // predates a signature. Leave no session, successor link or input hold.
+    int64_t restored_at{0};
+    if (!GetClientRestoredAt(restored_at, error)) return CreatePaymasterSessionResult::DATABASE_ERROR;
+    if (restored_at > 0 && now <= restored_at) {
+        error = "PAYMASTER_CLIENT_RESTORE_CLOCK_NOT_ADVANCED";
+        return CreatePaymasterSessionResult::CONFLICT;
+    }
+
     session = {};
     session.request_id = request_id;
     do {
@@ -652,6 +662,13 @@ bool PaymasterStore::PreparePaymentIntent(const std::string& request_id,
         intent.privacy_profile != attempt.privacy_profile ||
         (!attempt.session_id.IsNull() && attempt.session_id != session.session_id)) {
         error = "PAYMASTER_INTENT_SESSION_CONFLICT";
+        return false;
+    }
+    // A wallet can also have been backed up between creation and reservation.
+    bool uncertain{false};
+    if (!CheckClientRestoreUncertainty(session, uncertain, error)) return false;
+    if (uncertain) {
+        error = "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN";
         return false;
     }
     attempt.session_id = session.session_id;

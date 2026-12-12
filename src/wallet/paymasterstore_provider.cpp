@@ -1256,20 +1256,26 @@ bool PaymasterStore::AcceptClientAuthorization(
             return false;
         }
     }
-    if (already_accepted && attempt.state != AttemptState::QUOTED) {
-        // Once a signature exists, acceptance is immutable and its budget
-        // reservation is checked by the signed-state transition itself.
-        return true;
-    }
-    if (!already_accepted && attempt.state != AttemptState::QUOTED) {
+    if (attempt.state != AttemptState::QUOTED) {
+        // Signed work retains immutable acceptance. An unsigned cancellation
+        // also retains the manifest, but must never resend its approval.
+        if (already_accepted && (!attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty())) return true;
         error = "PAYMASTER_CLIENT_AUTHORIZATION_NOT_AWAITING_ACCEPTANCE";
+        return false;
+    }
+    // A restored QUOTED record can predate a later signature. Reject both
+    // first acceptance and resubmission before touching the fee reservation.
+    bool restore_uncertain{false};
+    if (!CheckClientRestoreUncertainty(session, restore_uncertain, error)) return false;
+    if (restore_uncertain) {
+        error = "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN";
         return false;
     }
     if (attempt.version != (approval ? ProviderAttempt::PROVIDER_FIRST_VERSION : ProviderAttempt::CURRENT_VERSION)) {
         error = "PAYMASTER_CLIENT_AUTHORIZATION_NOT_AWAITING_ACCEPTANCE";
         return false;
     }
-    if (approval && (IsTerminal(session.state) || attempt.state != AttemptState::QUOTED ||
+    if (approval && (IsTerminal(session.state) ||
                      !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() ||
                      !attempt.final_txid.IsNull())) {
         error = "PAYMASTER_CLIENT_AUTHORIZATION_NOT_AWAITING_ACCEPTANCE";

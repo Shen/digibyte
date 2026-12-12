@@ -1548,6 +1548,41 @@ BOOST_AUTO_TEST_CASE(session_absence_is_provable_only_without_a_restore)
     absent(false);
 }
 
+BOOST_AUTO_TEST_CASE(restored_wallet_requires_unambiguous_new_session_time)
+{
+    SyncWithValidationInterfaceQueue();
+    wallet::CWallet wallet{m_node.chain.get(), "restore-clock", std::make_unique<SessionIndexDatabase>()};
+    LOCK(wallet.cs_wallet);
+    PaymasterStore store{wallet};
+    bool marked{true};
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(wallet.GetDatabase(), 150, marked, error), error);
+    BOOST_CHECK(!marked);
+    constexpr auto id{"550e8400-e29b-41d4-a716-446655440033"};
+    PaymentSession session;
+    for (const int64_t now : {149, 150}) {
+        BOOST_CHECK(store.CreateOrJoinSession(id, uint256::ONE, FeeMode::AUTO, now, session, error) ==
+                    CreatePaymasterSessionResult::CONFLICT);
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_RESTORE_CLOCK_NOT_ADVANCED");
+        BOOST_CHECK(WalletBatch{wallet.GetDatabase()}.ReadPaymasterSessionWithStatus(id, session) == DatabaseReadStatus::NOT_FOUND);
+    }
+    BOOST_REQUIRE(store.CreateOrJoinSession(id, uint256::ONE, FeeMode::AUTO, 151, session, error) ==
+                  CreatePaymasterSessionResult::CREATED);
+    bool uncertain{true};
+    BOOST_REQUIRE(store.CheckClientRestoreUncertainty(session, uncertain, error));
+    BOOST_CHECK(!uncertain);
+    // A later restore still fences this session. Even with clock rollback an
+    // exact lookup must return the old record and must never create a new one.
+    BOOST_REQUIRE_MESSAGE(MarkPaymasterClientRestored(wallet.GetDatabase(), 149, marked, error), error);
+    BOOST_CHECK(marked);
+    PaymentSession retry;
+    BOOST_REQUIRE(store.CreateOrJoinSession(id, uint256::ONE, FeeMode::AUTO, 149, retry, error) ==
+                  CreatePaymasterSessionResult::JOINED);
+    BOOST_CHECK_EQUAL(retry.session_id, session.session_id);
+    BOOST_REQUIRE(store.CheckClientRestoreUncertainty(retry, uncertain, error));
+    BOOST_CHECK(uncertain);
+}
+
 BOOST_AUTO_TEST_CASE(provider_capacity_pages_bound_scanned_rows_and_bytes)
 {
     SessionIndexDatabase database;

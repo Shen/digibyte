@@ -1746,6 +1746,15 @@ PaymentResult ExchangeProviderFirstAuthorization(
             if (attempt.client_manifest.manifest_id != manifest_id) {
                 throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH");
             }
+            // Check before signing control proofs. The store checks the
+            // current session again before persisting or relaying approval.
+            bool restore_uncertain{false};
+            if (!store.CheckClientRestoreUncertainty(session, restore_uncertain, error)) {
+                throw ApplicationError(ErrorKind::WALLET, error);
+            }
+            if (restore_uncertain) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN");
+            }
             if (wallet.IsLocked()) return CaptureClientPaymentOutcome(wallet, session.request_id);
             approval.version = ProviderFirstQuoteVersion(intent);
             approval.genesis_hash = intent.genesis_hash;
