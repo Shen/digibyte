@@ -149,7 +149,7 @@ static ProviderStartResult StartPaymasterImpl(WalletContext& context, CWallet& t
     }
     bool running{false};
     bool drain_work{false};
-    if (!readiness.identity.provider_id.IsNull()) {
+    if (readiness.have_settings && readiness.settings.enabled && !readiness.identity.provider_id.IsNull()) {
         std::string drain_error;
         PaymasterStore store{*wallet};
         if (!store.HasProviderDrainWork(

@@ -184,6 +184,17 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
             if attempt == 0:
                 started = self.provider_rpc(provider.startpaymaster)
                 assert_equal(started["service_state"], "drain_only")
+                # The outstanding quote survives a pause. It must not bypass
+                # the saved enable switch on an immediate manual start.
+                self.provider_rpc(provider.stoppaymaster, {"persistent": True, "pause_setup": True})
+                paused = self.provider_rpc(provider.startpaymaster)
+                assert_equal(paused["running"], False)
+                assert_equal(paused["start_requested"], False)
+                assert_equal(paused["drain_only"], False)
+                assert_equal(paused["service_state"], "stopped")
+                assert "PAYMASTER_PROVIDER_NOT_ENABLED" in paused["readiness_errors"]
+                self.provider_rpc(provider.setpaymasterenabled, True)
+                assert_equal(self.provider_rpc(provider.startpaymaster)["service_state"], "drain_only")
 
             self.log.info("Abandon unsigned request and let its provider reservation expire")
             canceled = client.resolvepaymastersession(
