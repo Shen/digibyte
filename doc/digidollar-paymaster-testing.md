@@ -309,6 +309,25 @@ negative path and ordinary DGB/DD callers when changing a shared API.
 | Ordinary wallets | `digidollar_wave17_spendability_tests`, `paymaster_wallet_identity_tests/unreadable_paymaster_locks_fail_closed_for_coin_selection`, `wallet_paymaster_locks.py` | Manual lock ownership, known zero vs. unavailable, existing DGB/DD selection, disabled mode and ordinary Qt balance/send paths. |
 | Frontends and headless lifecycle | Qt `paymasterSendControllerSnapshotBinding`, `paymasterSendControllerClockAndEffects`, `paymasterManualActivityUsesExpectedRpcAndReadableStates`, `paymasterGuidedSetupBoundsSafetyAndRetriesFailedStep`, `wallet_paymaster_operator.py` | Exact confirmation, timeout observation, shared CLI/Qt approvals, restart, encryption, status freshness and disabled actions on incomplete evidence. |
 
+For maintenance, run `wallet_paymaster_pool_setup.py --descriptors` and
+`paymaster_wallet_identity_tests`. Compare internal descriptor indices and
+wallet transaction counts across rejection and reload. Check both partial
+cancellations, the whole plan, disabled and manual service, and queued work
+after a stale automatic tick. Run `wallet_paymaster_failover.py --descriptors
+--merchant-batch --estimate-network-fee --fee-replacement=latest` to disconnect
+the original before the first increase and again with a signed alternative.
+Check rolling exposure in `paymaster_provider_tests` and retained signatures
+in `paymaster_wallet_store_tests/*after_spent_fee_pruning`.
+
+Use `checkpoint_sqlite_backup_preserves_committed_reminder_intent` for
+a backup between checkpoint and native commit. Qt cases
+`paymasterTimedUnlockRelocks`, `paymasterClientDelayedOfferIgnoresWalletSwitch`,
+`paymasterClientRestoredObservationKeepsReservation`,
+`paymasterClientHighPrivacySigningOrder` and `paymasterMaintenanceCancellation`
+cover timer registration failure, wallet selection, restored funds, draft
+preservation and matching cancellation receipts. Rebuild Qt consumers of
+changed class layouts and verify the linked executables before testing.
+
 Fixture failures belong at the intended boundary. A failed final DB commit may
 leave an independent checkpoint and the exact wallet-side journal for startup
 recovery. Assert both the retained journal and unchanged prior financial rows.

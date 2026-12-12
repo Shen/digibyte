@@ -44,7 +44,9 @@ to approve. Counts and the per-step fee ceiling are examples, not universal
 requirements. Setup can create one DD carrier transaction and one DGB
 transaction; combined authorized fees depend on the missing asset classes.
 Core defaults and CLI proposed ceilings need not match. A ceiling is not an
-expected fee.
+expected fee. Before signing each transaction, Core checks the fee against
+the approved limit and wallet maximum. A rejected candidate keeps its
+funding approval pending and returns the unused change address to the wallet.
 
 `accepted=true` means durably accepted, not necessarily `executed=true`,
 broadcast or confirmed. A disabled provider can retain an accepted command
@@ -152,6 +154,13 @@ For CLI/RPC, select `operation_id` values from
 ```json
 {"method":"cancelpaymastermaintenance","params":[{"operation_ids":["<operation_id>"]}]}
 ```
+
+For a finite setup, include **all uncreated steps of that plan** in one
+selection. They share an approval. Selecting only one of two pending steps
+returns `PAYMASTER_INCOMPLETE_SETUP_CANCELLATION` and releases neither.
+If one step has already funded reserves, select only the remaining uncreated
+step. The same selection rule lets you close a step left by a partial
+cancellation in an older wallet.
 
 Inspect `operation_ids`, `plan_id` and `released_fee_budget_satoshis`. Submit the
 same selection with `execute:true` and that exact `plan_id` to confirm. A changed

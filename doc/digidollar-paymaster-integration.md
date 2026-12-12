@@ -92,6 +92,12 @@ form available. A missing flag gives no proof of the original order type.
 
 ### Provider-first signing
 
+High privacy requires `user_first` and a Tor endpoint. A provider-first order,
+including one required by a merchant invoice, uses local publication. Core
+rejects this combination with `PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE`
+before a new reservation or provider exchange. It never silently lowers
+privacy. For an existing order, refresh and check the available actions.
+
 Select `signing_order="provider_first"` in the intent passed to
 `requestpaymasterquote`. Supply the exact selected DD inputs.
 Once the wallet returns a validated quote, pass its original unsigned
@@ -205,6 +211,16 @@ signed witnesses to the new approval without reserving the fee twice.
 Use only the response for that approval. A pending approval leaves the
 last fully signed replacement available for publication. While replacement
 history exists, `cancel_to_self` is unavailable.
+
+If a confirmation is disconnected before the first increase, both wallets
+must observe the original in their mempools again. The provider verifies its
+saved transaction including witnesses and checks current spending limits.
+An older wallet can restore the source bindings for this increase only if
+the complete original input set remains in its pool. Missing or reassigned
+entries block the increase. The original can still confirm.
+While signed alternatives remain live, admission budgets cover the highest
+possible fee even when a cheaper transaction confirms. The spending totals
+charge only the observed winner.
 
 Send the approval and reply over a private channel. All variants keep the
 same recipient outputs, DD service fee and original voucher. The current

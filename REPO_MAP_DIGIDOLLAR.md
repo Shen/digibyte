@@ -621,8 +621,8 @@ API: [RPC groups](doc/digidollar-paymaster.md) and [client contract](doc/digidol
 |---|---|
 | `src/paymaster/types.*`, `protocol.*`, `wire.*` | Records, commitments and bounded serialization. `IsPaymasterAuthorizationCurrent` owns the exclusive fresh-authorization expiry; historical artifact verification remains separate. |
 | `src/paymaster/txbuilder.*`, `psbt.*` | Collaborative transfer, exact manifest checks and the shared persisted provider-signature envelope decoder. `protocol.*` shares input/output arrangement and quote binding/resource/signature phases between provider and client trust boundaries. |
-| `src/paymaster/provider.*`, `provider_policy.*`, `reservation.*`, `sponsorship.*` | Admission, policies, slots and budgets. |
-| `src/paymaster/directory.*`, `validation.*`, `client.*`, `reputation.*`, `recovery.*` | Verified discovery, selection, retries and recovery. |
+| `src/paymaster/provider.*`, `provider_policy.*`, `reservation.*`, `sponsorship.*` | Admission, policies, slots and budgets. Retained alternatives count once at their highest signed fee for admission. |
+| `src/paymaster/directory.*`, `validation.*`, `client.*`, `reputation.*`, `recovery.*` | Verified discovery, selection, retries and recovery. `CheckPaymentRelayProfile` in `client.*` checks the privacy and signing combination. |
 | `src/paymaster/manager.*`, `transport.h` | Dedicated Direct channels, authenticated admission, shared connection quotas. |
 | `Manager::LeaseResults`, `LeaseRecoveryResults` | Client result leases protect received artifacts until durable acceptance and explicit acknowledgement. |
 | `src/paymaster/help.h` | Informational node/GUI RPC and terminal-assistant help, separate from argument registration. |
@@ -887,6 +887,11 @@ work guard and fair lease across separate intake, replay, signing/commit and
 post-commit broadcast helpers. The provider loop calls services without fabricated
 RPC requests. Finance caching and persistence are described in the
 [implementation guide](doc/digidollar-paymaster-implementation.md#derived-indexes-and-finance-storage).
+`paymasterstore_provider.cpp` binds a first post-disconnect fee increase to the
+live original, its retained inputs and current budget. The client final and
+recovery paths share `ValidatePrunedClientFinalFee` in
+`paymasterstore_reconciliation.cpp` for expired fee history.
+
 `paymasterapplication.cpp` owns bounded maintenance-history observation;
 `paymastermaintenancecache.h` exposes only wallet-lifetime cache teardown.
 `paymaster/conflict.h` and `conflict_merkle.cpp` define bounded exact input-conflict
@@ -946,6 +951,9 @@ interfaces for existing callers; it owns no implementation.
 `ExecuteProviderMaintenanceTransactions` in `paymasterapplication.cpp` owns the
 typed finite/refill/withdrawal/retirement execution contract, including current
 authority, source locks, fees, checkpoint, commits and accounting.
+`CheckProviderProcessingMode` gates recurring refill and guarded inbox work.
+`PreparePaymasterMaintenanceRelease` in `paymasterprovider.cpp` checks that
+cancellation covers all uncreated steps sharing one setup approval.
 `PaymasterMaintenanceExecution` in `walletdb.h` is the immutable native execution
 record, encoded by `paymasterdb.cpp`. `ResumeProviderMaintenanceTransactions`
 replays its exact signed legs and atomic before/after accounting; checkpoint
@@ -1277,6 +1285,8 @@ is in `paymasterproviderview.h` (re-exported by `paymasterwidget.h`).
 coalescing, structured failures and shutdown joins. `paymastersendcontroller.*`
 validates session snapshots and makes failure decisions from structured backend
 facts. Diagnostic text is not authority to discard an ambiguous payment.
+Wallet selection invalidates old approval callbacks. `leaveObservation`
+clears a refresh-only selection without closing the session or releasing funds.
 The controller owns the active-send deadline for polling and direct retries,
 and the age threshold for suggesting recovery. After timeout it observes saved
 work without continuing execution.

@@ -341,7 +341,13 @@ wallet; Paymaster budgets and safety limits restrict only Paymaster work. Run
 the provider in a dedicated wallet that holds only its reserve capital.
 It ends on manual locking, wallet unload or shutdown. The passphrase is not
 persisted for restart: encrypted wallets need fresh unlocking afterwards.
-Timed unlock is also supported.
+A timed unlock expires even when the Qt worker that requested it has finished.
+If the wallet cannot schedule the timeout, it locks again. Check
+`getwalletinfo.unlocked_until` before restarting service.
+
+If a backup fails during checkpoint recovery, reload the wallet with its
+original checkpoint and retry the backup after reconciliation. Keep the
+previous backup until the new copy succeeds.
 
 | Control | Meaning |
 |---|---|
@@ -379,6 +385,10 @@ capacity; listings do not. An open offer is not a completed payment. Activity
 counters overlap stages and must not be summed into a payment count.
 
 ### Manual Activity results
+
+Manual mode pauses recurring refill and automatic payment processing, including
+on autostart. A separately approved finite setup can still progress. Use
+**Pause** to prevent new setup signatures too.
 
 In manual mode, **Activity** reports the outcome of the selected processing call.
 Inspect its technical result when the outcome is unclear; the status refresh is

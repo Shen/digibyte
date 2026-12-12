@@ -1448,6 +1448,7 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 - `digibyteunits.cpp` → DGB unit conversion (DGB, mDGB, µDGB, sat)
 - `digibyteaddressvalidator.cpp` → validates DigiByte addresses in input fields
 - `digibytestrings.cpp` → translation strings registered with Qt's translation system
+- `walletframe.cpp` and `walletmodel.h` signal active wallet changes to the DD views. `rpcconsole.cpp` owns the Qt RPC timer thread. `wallet/rpc/encrypt.cpp` handles both timed relock and timer registration failure.
 - `walletmodel.cpp` → bridges CWallet to Qt model for display/interaction; observes existing canonical DD history workers across wallets on the node for Paymaster GUI scheduling, without changing ownership or authorization checks. DGB Max/Send queries current eligible inputs; a shared background balance snapshot supplies Overview, Send and Coin Control with available, Paymaster-reserved and other unavailable amounts, preserving ownership totals. A five-second refresh detects reservations without new blocks, with single-flight reads and stale-result rejection; covered by `qt/test/wallettests.cpp`.
 - `clientmodel.cpp` → bridges node state (peers, blocks, sync progress) to Qt model; cold tip reads and GUI IBD polling use nonblocking snapshots, treating contention as unknown/syncing. Owns queued node-status RPC reads and drains started workers before model destruction permits Core teardown.
 - `modaloverlay.cpp` → synchronization display distinguishes waiting for headers, processed header counts, and block verification; unavailable estimates never imply completion
@@ -1924,7 +1925,7 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 
 ### src/wallet/spend.cpp / .h
 - `CreateTransaction()`, `FundTransaction()`, `SignTransaction()` → coin selection + signing orchestration; integrates BnB/Knapsack/SRD via `coinselection.cpp`
-  - The `TransactionCreationError` overload distinguishes ordinary selection shortfalls from other failures for Paymaster refill planning.
+  - The `TransactionCreationError` overload distinguishes funding shortfalls, caller fee limits and other failures. Each candidate passes the fee limits before signing. `GetWalletFundedFee` measures wallet-only transfers for DD construction and provider accounting.
 
 ### src/wallet/sqlite.cpp / .h
 - `SQLiteDatabase` / `SQLiteBatch` → SQLite wallet backend (default for descriptor wallets)
@@ -1950,6 +1951,8 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 - Non-blocking backup reminders do not advance financial generations or grant authority.
 
 ### src/wallet/paymastercheckpoint.cpp / .h
+
+- `CWallet::BackupWallet` checks journal absence before copying. `paymasterdb_finance.cpp` protects the captured reminder while recovery is outstanding.
 - Provider/network-bound wallet generation and independent node-local checkpoint outside wallet backups. Strict bounded file parsing, atomic replacement before DB commit, transaction/file locks and native reserve-operation fences. File readers share the writer mutex for their full handle lifetime so Windows readers cannot block replacement. WalletBatch only supplies lifecycle/transaction notifications; ordinary wallet commit semantics are preserved.
 - Version 2 retains version 1 read compatibility and adds permanent identity retirement for reviewed capital recovery from a matching restored wallet. The independent revision is rechecked under the checkpoint lock before the atomic release.
 

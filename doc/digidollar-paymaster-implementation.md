@@ -260,6 +260,16 @@ Authorization-bearing transitions share
 `WalletBatch` transaction, then published to memory only after commit. This
 includes the first alternative-provider recovery signature and exact final
 replay repair. Existing checkpoint preparation/commit ordering remains intact.
+Backup refuses to copy a wallet with a pending or unreadable journal. Standalone reminder writes preserve a
+possibly committed intent's exact prior rows, including an absent reminder.
+
+After rolling fee history expires, client reconciliation validates retained
+complete signatures against the original transaction and authorization.
+A recovery transaction has its own identity and fee. Its presence does not
+turn a completed provider-first PSBT into a user-only signature. Replaying a
+saved final result without a fee row requires the original binding and a
+ledger clock more than one day beyond client authorization. Only the original fee row
+records the actual spending time, which can be later for user-first payments.
 Client unsigned cancellation and recovery expiry/pruning require readable, absent
 independent authority records before releasing financial bindings; unknown
 versions and read failures cannot substitute for absence.

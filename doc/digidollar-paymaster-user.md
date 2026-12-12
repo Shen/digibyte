@@ -104,6 +104,12 @@ An unavailable observation removes the cached completion permission.
 **Start a new transfer** checks the current Core result before clearing the old
 session; this status read does not sign or submit a payment or recovery.
 
+Switching wallets ends the current approval dialog. Return to the original
+wallet to check the latest result. If a restored payment only allows a status
+check, **Back to transfers** returns to the form. You can reopen the saved
+payment later. Funds remain reserved and the original payment may still
+confirm. Check it before paying the same recipient again.
+
 Closing the window or restarting does not undo signed work. An unsigned local
 preparation resumes with its saved original amount and selection settings.
 For a merchant payment, keep the original invoice link and private voucher
