@@ -18,8 +18,10 @@ from io import BytesIO
 from pathlib import Path
 
 from test_framework.paymaster import (
+    PaymasterFunctionalHarness,
     confirm_pool_preparation,
     default_liquidity_policy,
+    default_provider_policy,
     paymaster_node_args,
     provider_safety_policy,
 )
@@ -103,18 +105,6 @@ class PaymasterV9BridgeTest(DigiByteTestFramework):
         )
         self.start_nodes()
 
-    @staticmethod
-    def provider_policy():
-        return {
-            "funding_models": ["user_paid"],
-            "sponsorship_scope": "public",
-            "fee_rate_bps": 50,
-            "min_amount_cents": 100,
-            "max_amount_cents": 100_000,
-            "quote_ttl": 60,
-            "maximum_network_fee_dgb_satoshis": 20_000_000,
-        }
-
     def run_test(self):
         provider_node, old_node, client_node = self.nodes
         assert_reference(self, old_node)
@@ -184,7 +174,7 @@ class PaymasterV9BridgeTest(DigiByteTestFramework):
 
         self.log.info("Configure and announce the current provider")
         identity = provider.createpaymasteridentity("Provider behind v9 bridge")
-        provider_cli.setpaymasterpolicy(self.provider_policy())
+        provider_cli.setpaymasterpolicy(default_provider_policy())
         provider_cli.setpaymastersafetypolicy(
             provider_safety_policy(["user_paid"]))
         provider_cli.setpaymasterenabled(True)
@@ -274,10 +264,23 @@ class PaymasterV9BridgeTest(DigiByteTestFramework):
         assert_equal(pending["reserved_user_inputs"], [])
         self.wait_until(lambda: bool(prepare_direct()["reserved_user_inputs"]))
         pending = prepare_direct()
-        assert_equal(pending["provider_id"], provider_id)
         assert_equal(pending["status"], "pending")
         direct_inputs = pending["reserved_user_inputs"]
         assert direct_inputs
+
+        # A reservation alone does not bind provider terms. Obtain the
+        # signed quote through the direct link, stopping before approval.
+        harness = PaymasterFunctionalHarness(self, "bridge-provider", "bridge-paymaster-client")
+        harness.client_node = client_node
+        harness.client = client
+        harness.provider = provider
+        options, quote, resume = harness.wait_for_quote(direct_request_id, direct_recipient, 1_000)
+        assert_equal(options, direct_options)
+        assert_equal(quote["provider_id"], provider_id)
+        pending = resume()
+        assert_equal(pending["provider_id"], provider_id)
+        assert_equal(pending["authorization_required"], True)
+        assert_equal(pending["reserved_user_inputs"], direct_inputs)
         abandoned = client.resolvepaymastersession(
             {"request_id": direct_request_id}, "abandon_unsigned")
         assert_equal(abandoned["session"]["session_state"], "FAILED")

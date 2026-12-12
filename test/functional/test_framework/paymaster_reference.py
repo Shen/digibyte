@@ -48,7 +48,12 @@ def locate_reference(test):
         if override:
             raise AssertionError(f"{variable} does not name a file: {binary}")
         raise SkipTest(f"Official {tag} required at {binary}; set {REFERENCES[tag][1]}")
-    version = subprocess.check_output([str(binary), "-version"], text=True, timeout=15).splitlines()[0]
+    # Older releases initialize settings even for -version. Keep the probe
+    # inside the same isolated directory as the test nodes.
+    version = subprocess.check_output(
+        [str(binary), f"-datadir={test.options.tmpdir}", "-nosettings", "-version"],
+        text=True, timeout=15,
+    ).splitlines()[0]
     assert version.endswith("version " + tag), version
     test.log.info("Reference release %s: %s", tag, binary)
     return str(binary)

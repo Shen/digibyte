@@ -1285,7 +1285,7 @@ is in `paymasterproviderview.h` (re-exported by `paymasterwidget.h`).
 coalescing, structured failures and shutdown joins. `paymastersendcontroller.*`
 validates session snapshots and makes failure decisions from structured backend
 facts. Diagnostic text is not authority to discard an ambiguous payment.
-Wallet selection invalidates old approval callbacks. `leaveObservation`
+Wallet selection invalidates old approval callbacks and reapplies wallet name masking. `leaveObservation`
 clears a refresh-only selection without closing the session or releasing funds.
 The controller owns the active-send deadline for polling and direct retries,
 and the age threshold for suggesting recovery. After timeout it observes saved
@@ -1669,7 +1669,7 @@ remote provider identity locally.
 | `paymaster_wallet_identity_tests.cpp` | Descriptor/local-key eligibility and BIP86 identity persistence; legacy, watch-only, and external-signer rejection; fail-closed coin selection for unreadable reservation/pool safety records; prioritized bounded provider stop, timeout/write-failure cleanup, stopped automation and atomic, reviewed cancellation of uncreated reserve funding during retirement |
 | `paymaster_wallet_psbt_tests.cpp` | Wallet ownership proofs, role-limited signing, mutations before either party signs, and correctly signed malicious DD quotes rejected by independent client reconstruction |
 | `paymaster_wallet_store_tests.cpp` | Durable session/attempt state, derived index, exact replay, recovery, reorg and transactional failure handling. |
-| `paymaster_wallet_security_tests.cpp` | Manifest/budget binding, crash windows, final validation, restore quarantine and real SQLite failure/reopen. |
+| `paymaster_wallet_security_tests.cpp` | Manifest/budget binding, crash windows, final validation, restore quarantine and real SQLite failure/reopen. Recovery expiry holds the sole outbound permit via `test/util/net.h`. |
 | `wallet/test/paymaster_checkpoint.h`, `wallet/test/paymaster_chain.h`, `wallet/test/paymaster_legacy_fixture.cpp` | Commit-boundary fault injection and historical wallet states for native and Qt tests. The legacy fixture implementation lives in the test utility library. |
 | `digidollar_persistence_wallet_tests.cpp` | Full wallet DD persistence: balances, positions, transactions, keys across restart |
 | `digidollar_wallet_security_tests.cpp` | Wallet-level DD security: key protection, unauthorized access, encryption boundaries; full history ownership checks, descriptor-only missing-address-key recovery/persistence, self-send/receive/redemption-change rows and locked/reloaded key recognition; HD descriptor probe counts private expansions and rejects public-only/leaf-key ownership; unresolved locked descriptor matches recover after unlock instead of entering the foreign cache |
@@ -1722,8 +1722,8 @@ oracle P2P proof is `digidollar_wave20_oracle_p2p.py`.
 | `wallet_paymaster_offer_selection.py` | Two-provider price selection, expiry/replacement and unselected-provider isolation. |
 | `wallet_paymaster_failover.py` | Contended capacity, fallback and restart, batch signing order, Regtest replacement renewal, reorgs and final settlement. |
 | `wallet_paymaster_reorg.py` | Client, finance and pool rollback/reconfirmation without duplicate accounting. |
-| `test_framework/paymaster_reference.py` | Shared official-reference selection, binary/version checks, absent-Paymaster RPC check, and RC2 Thaw Day configuration/assertions for the three historical compatibility scripts; twelve runner variants cover v9.26.5 and RC2 before/after activation |
-| `p2p_paymaster_v9_26_5_bridge.py` | Current provider and client separated only by an official v9.26.5 node; proves ordinary DGB/DD relay and old-node mining, no Paymaster-gossip relay or eligible offer across the old bridge, fail-closed selection, and discovery restoration after a direct current-current link |
+| `test_framework/paymaster_reference.py` | Reference selection, isolated version probe, absent Paymaster RPC check and RC2 Thaw Day assertions across twelve variants for v9.26.5 and v9.26.6rc2. |
+| `p2p_paymaster_v9_26_5_bridge.py` | DGB/DD relay and mining through an official reference node. Paymaster gossip stops there. A direct link between current nodes restores discovery and a signed quote before unsigned cancellation. |
 | `wallet_v9_26_5_compatibility.py --legacy-wallet/--descriptors` | Bidirectional official-reference/current DGB wallet transfers (v9.26.5 or RC2), descriptor-only bidirectional DD transfers, relay to both mempools, identical raw transactions, confirmation by the receiving version, exact wallet accounting/history, raw reference wallet-directory loading by the current daemon, preserved encryption/active-DD state, post-upgrade signing and spending, restart persistence, and a non-Paymaster round trip back to the reference release |
 | `wallet_v9_26_5_inplace_upgrade.py` | Official-v9.26.5 or RC2 descriptor wallets upgraded by replacing the daemon on the unchanged datadir; verifies blocks/Chainstate/txindex, wallet-independent `mempool.dat` loading, encrypted multi-wallet pending DGB/DD state, exact raw transactions and histories, current-version confirmation, active-position redemption, and final restart persistence |
 | `digidollar_activation.py` | Basic activation of DD features at the buried height on regtest (BIP9 signaling lifecycle removed in the v9.26.5 burial) |

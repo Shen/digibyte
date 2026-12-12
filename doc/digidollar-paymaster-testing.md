@@ -324,7 +324,7 @@ a backup between checkpoint and native commit. Qt cases
 `paymasterTimedUnlockRelocks`, `paymasterClientDelayedOfferIgnoresWalletSwitch`,
 `paymasterClientRestoredObservationKeepsReservation`,
 `paymasterClientHighPrivacySigningOrder` and `paymasterMaintenanceCancellation`
-cover timer registration failure, wallet selection, restored funds, draft
+cover timer registration failure, wallet switching with masking, restored funds, draft
 preservation and matching cancellation receipts. Rebuild Qt consumers of
 changed class layouts and verify the linked executables before testing.
 
@@ -388,7 +388,13 @@ V9_26_6RC2_DIGIBYTED=/path/to/v9.26.6rc2/bin/digibyted \
 
 Cover ordinary DGB/DD relay and receiving-version confirmation, unchanged-datadir
 upgrade, wallet/history continuity, and fail-closed Paymaster discovery through
-an old bridge. A direct current-current link should restore discovery.
+an old bridge. A direct link between current nodes must restore discovery.
+Drive manual processing until the client authenticates the provider's quote,
+compare the reserved inputs, then abandon the unsigned payment. The reference
+version probe uses the test directory with settings disabled.
+For legacy DD locks, distinguish total holdings from available inputs and
+verify [lock ownership](digidollar-paymaster-implementation.md) before and
+after removing a manual lock on a specific test output.
 
 
 ## Security and acceptance checks
