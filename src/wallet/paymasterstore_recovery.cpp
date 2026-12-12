@@ -132,6 +132,20 @@ int64_t ClientRecoveryDeadline(const AlternativeRecoveryRecord& recovery)
         : recovery.capacity_request.expires_at;
 }
 
+// A restored draft may have been signed after the backup. Keep its locator
+// and any fee reservation until the parent payment can be reconciled.
+bool CheckRecoveryRestoreUncertainty(const PaymasterStore& store, WalletBatch& batch,
+    const AlternativeRecoveryRecord& recovery, bool& uncertain, std::string& error)
+{
+    PaymentSession session;
+    if (batch.ReadPaymasterSessionWithStatus(recovery.request_id, session) != DatabaseReadStatus::FOUND ||
+        session.provider_side || session.session_id != recovery.session_id) {
+        error = "PAYMASTER_RECOVERY_SESSION_CONFLICT";
+        return false;
+    }
+    return store.CheckClientRestoreUncertainty(session, uncertain, error);
+}
+
 // An expiring client recovery with an accepted authorization holds exactly
 // one RESERVED fee entry for its own commit key and amount. Release it.
 bool ReleaseExpiredClientRecoveryFee(ClientFeeLedger& ledger,
@@ -1086,6 +1100,11 @@ bool PaymasterStore::ExpireAlternativeRecoveries(
                 ? std::min(recovery.recovery_response.expires_at, recovery.capacity_snapshot.expires_at)
                 : ClientRecoveryDeadline(recovery);
         if (expires_at > now) continue;
+        if (!recovery.provider_side) {
+            bool restore_uncertain{false};
+            if (!CheckRecoveryRestoreUncertainty(*this, batch, recovery, restore_uncertain, error)) return false;
+            if (restore_uncertain) continue;
+        }
         if (recovery.provider_side &&
             recovery.phase != AlternativeRecoveryPhase::RESPONSE_VALIDATED &&
             recovery.phase != AlternativeRecoveryPhase::USER_SIGNED) {
@@ -1305,6 +1324,10 @@ bool PaymasterStore::ExpireDueClientAlternativeRecovery(
         ClientRecoveryDeadline(recovery) > now) {
         return true;
     }
+    WalletBatch batch{m_wallet.GetDatabase()};
+    bool restore_uncertain{false};
+    if (!CheckRecoveryRestoreUncertainty(*this, batch, recovery, restore_uncertain, error)) return false;
+    if (restore_uncertain) return true;
     recovery.expired = true;
     recovery.updated_at = std::max(recovery.updated_at, now);
     if (!ValidateAlternativeRecoveryRecordShape(recovery, error)) {
@@ -1312,7 +1335,6 @@ bool PaymasterStore::ExpireDueClientAlternativeRecovery(
         return false;
     }
 
-    WalletBatch batch{m_wallet.GetDatabase()};
     if (recovery.phase == AlternativeRecoveryPhase::RESPONSE_VALIDATED &&
         !RequireNoAuthorizationEvidence(batch, recovery.recovery_response.recovery_commit_key, error)) {
         return false;

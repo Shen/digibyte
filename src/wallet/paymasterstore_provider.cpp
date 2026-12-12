@@ -2210,6 +2210,13 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
                 !session.recovery_txid.IsNull()) {
                 continue;
             }
+            // Both a quoted attempt and an unanswered order can predate a
+            // later signature missing from this backup. Keep the whole order
+            // intact, including its fee reservation, just as on manual close.
+            bool restore_uncertain{false};
+            if (!CheckClientRestoreUncertainty(session, restore_uncertain, error)) return false;
+            if (restore_uncertain) continue;
+
             for (const uint256& attempt_id : session.attempt_ids) {
                 ProviderAttempt attempt;
                 if (!batch.ReadPaymasterAttempt(attempt_id, attempt) ||
