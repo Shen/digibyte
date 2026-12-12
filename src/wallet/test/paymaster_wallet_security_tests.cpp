@@ -5098,6 +5098,29 @@ BOOST_FIXTURE_TEST_CASE(provider_first_confirmation_books_exact_payment_once, Te
     BOOST_CHECK(reservation->state == BudgetReservationState::SPENT);
     BOOST_CHECK(pool.front().state == PoolEntryState::COMMITTED);
 
+    // A pre-upgrade confirmation could have saved SPENT without the
+    // reservation ID. Only the exact original can restore those bindings.
+    auto previous_pool = pool;
+    for (auto& source : previous_pool) {
+        if (source.reservation_id != commit.commit_key || source.origin_commit_key == commit.commit_key) continue;
+        source.state = PoolEntryState::SPENT;
+        source.reservation_id.SetNull();
+    }
+    bool repaired{false};
+    using paymaster_store::internal::PrepareOriginalReplacementSources;
+    BOOST_CHECK(!PrepareOriginalReplacementSources(commit, {}, previous_pool, repaired, error));
+    auto other_witness = CMutableTransaction{*tx};
+    other_witness.vin.front().scriptWitness.stack.clear();
+    BOOST_CHECK(!PrepareOriginalReplacementSources(commit, MakeTransactionRef(other_witness), previous_pool, repaired, error));
+    auto released = previous_pool;
+    released.front().state = PoolEntryState::RELEASED;
+    BOOST_CHECK(!PrepareOriginalReplacementSources(commit, tx, released, repaired, error));
+    BOOST_CHECK(!repaired);
+    BOOST_REQUIRE_MESSAGE(PrepareOriginalReplacementSources(commit, tx, previous_pool, repaired, error), error);
+    BOOST_CHECK(repaired);
+    BOOST_CHECK(SerializePaymasterSecurityObject(previous_pool) == SerializePaymasterSecurityObject(pool));
+    BOOST_REQUIRE(PrepareOriginalReplacementSources(commit, tx, previous_pool, repaired, error));
+    BOOST_CHECK(!repaired);
     // Exercise the first-bump budget step with the real retained commit.
     // A later wall clock cannot excuse a missing charge inside the window.
     ProviderAttempt committed;

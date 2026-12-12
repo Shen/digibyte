@@ -1892,6 +1892,40 @@ bool paymaster_store::internal::CheckFeeReplacementRelay(CTxMemPool& pool, const
     return true;
 }
 
+bool paymaster_store::internal::PrepareOriginalReplacementSources(
+    const ProviderCommitRecord& commit, const CTransactionRef& live_original,
+    std::vector<ProviderPoolEntry>& pool, bool& repaired, std::string& error)
+{
+    repaired = false;
+    if (!live_original || live_original->GetHash() != commit.final_txid ||
+        live_original->GetWitnessHash() != commit.raw_transaction_hash || commit.HasReplacementAuthorization()) {
+        error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
+        return false;
+    }
+    // Older wallets marked the exact original's sources SPENT on the
+    // first confirmation. Restore protection only for that complete set.
+    // Missing, released, invalidated or reassigned rows remain ineligible.
+    auto candidate = pool;
+    size_t rebound{0};
+    for (auto& entry : candidate) {
+        if (entry.state != PoolEntryState::SPENT || !entry.reservation_id.IsNull() ||
+            std::find(commit.provider_inputs.begin(), commit.provider_inputs.end(), entry.outpoint) == commit.provider_inputs.end()) continue;
+        entry.state = PoolEntryState::COMMITTED;
+        entry.reservation_id = commit.commit_key;
+        ++rebound;
+    }
+    if (rebound && rebound != commit.provider_inputs.size()) {
+        error = "PAYMASTER_PROVIDER_POOL_COMMIT_MISMATCH";
+        return false;
+    }
+    if (!ValidateProviderPoolSources(candidate, commit.commit_key, commit.provider_inputs, PoolEntryState::COMMITTED, error)) return false;
+    if (rebound) {
+        pool = std::move(candidate);
+        repaired = true;
+    }
+    return true;
+}
+
 bool paymaster_store::internal::PrepareProviderReplacementBudget(
     WalletBatch& batch, const ProviderAttempt& attempt, const PaymentIntent& intent,
     const ProviderSafetyPolicy& policy, ProviderBudgetLedger& ledger,
@@ -1958,12 +1992,13 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
     }
     node::NodeContext* node = m_wallet.chain().context();
     BudgetReservationState expected_budget{BudgetReservationState::RESERVED};
+    std::vector<ProviderPoolEntry> pool;
+    bool repaired_sources{false};
     if (!session.final_txid.IsNull()) {
         // A shallow reorg leaves the exact first confirmation on disk. Resume
         // only with that commit authenticated and its sources still protected.
         ProviderCommitRecord commit;
         ProviderCommitArtifacts artifacts;
-        std::vector<ProviderPoolEntry> pool;
         // The persisted state follows the former winner. A different
         // authenticated family member may now be the live predecessor.
         // CheckFeeReplacementRelay checks its exact ID and fee before signing.
@@ -1978,8 +2013,7 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
             !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
             !PaymasterConflictClosureIsAbsent(batch, commit.final_txid, error) ||
             (commit.HasReplacementAuthorization() && std::find(variants.begin(), variants.end(), commit.final_txid) == variants.end()) ||
-            !batch.ReadPaymasterProviderPool(pool) || !ValidateProviderPoolEntries(pool, error) ||
-            !ValidateProviderPoolSources(pool, commit.commit_key, commit.provider_inputs, PoolEntryState::COMMITTED, error)) {
+            !batch.ReadPaymasterProviderPool(pool) || !ValidateProviderPoolEntries(pool, error)) {
             if (error.empty()) error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
             return false;
         }
@@ -1987,11 +2021,10 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
             // Before the first bump there is no replacement family to
             // reconcile. Reopen the original charge only in the same commit
             // as the new budget and signature, with its exact witnesses live.
-            if (!live_original || live_original->GetWitnessHash() != commit.raw_transaction_hash) {
-                error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
-                return false;
-            }
+            if (!PrepareOriginalReplacementSources(commit, live_original, pool, repaired_sources, error)) return false;
             expected_budget = BudgetReservationState::SPENT;
+        } else if (!ValidateProviderPoolSources(pool, commit.commit_key, commit.provider_inputs, PoolEntryState::COMMITTED, error)) {
+            return false;
         }
     }
     const uint256 approval_id = GetPaymasterFeeReplacementApprovalId(approval);
@@ -2080,7 +2113,8 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
     if (!ValidatePaymasterFeeReplacementHistory(history, request.intent, quote.quote, original,
             attempt.provider_identity_key, candidate.signed_at, variants, error)) return false;
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
-    if (!batch.WritePaymasterFeeReplacementHistory(history) || !batch.WritePaymasterProviderBudgetLedger(ledger)) {
+    if ((repaired_sources && !batch.WritePaymasterProviderPool(pool)) ||
+        !batch.WritePaymasterFeeReplacementHistory(history) || !batch.WritePaymasterProviderBudgetLedger(ledger)) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     }
     if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, /*authorization_may_exist=*/true, error)) return false;

@@ -141,6 +141,10 @@ DatabaseReadStatus ReadProviderPoolDisposition(WalletBatch& batch,
     const std::vector<ProviderPoolEntry>& original, const COutPoint& outpoint, ProviderPoolEntry& entry);
 bool ValidateProviderPoolSources(const std::vector<ProviderPoolEntry>& pool,
     const uint256& commit_key, const std::vector<COutPoint>& inputs, PoolEntryState state, std::string& error);
+/** Prepare the original's sources for the first bump after a disconnect.
+ * Requires an authenticated provider commit. Persist only alongside the new signature. */
+bool PrepareOriginalReplacementSources(const ProviderCommitRecord& commit, const CTransactionRef& live_original,
+    std::vector<ProviderPoolEntry>& pool, bool& repaired, std::string& error);
 bool ValidateProviderPoolReservation(const std::vector<ProviderPoolEntry>& pool,
     const uint256& commit_key, const std::vector<COutPoint>& inputs, std::string& error);
 /** Output locations derived only from a fully authenticated exact final.
