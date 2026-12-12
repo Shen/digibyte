@@ -1233,6 +1233,21 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
                 break;
             }
         }
+        // Check a successor before opening transport and again after the
+        // asynchronous acquisition. A concurrent caller may have closed the
+        // last attempt in the meantime. An exact live retry needs no new slot.
+        if (!resume_attempt && !session.attempt_ids.empty()) {
+            if (session.state != SessionState::INPUTS_RESERVED) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_FALLBACK_REQUIRES_EXPLICIT_ABANDON");
+            }
+            if (session.attempt_ids.size() >= static_cast<size_t>(maximum_attempts)) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_MAXIMUM_PROVIDER_ATTEMPTS_REACHED");
+            }
+            const auto order = LoadClientPaymentOrder(store, session, error);
+            if (!order || !CanSelectAnotherProvider(*order, session, now)) {
+                throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_CLIENT_SELECTION_REVIEW_REQUIRED");
+            }
+        }
     };
     {
         LOCK(wallet->cs_wallet);
@@ -1269,15 +1284,6 @@ std::optional<PaymentResult> PrepareClientQuoteAttempt(ClientQuoteOperation& ope
             return result;
         }
         reservation_lease = transport.lease;
-        if (session.attempt_ids.size() >= static_cast<size_t>(maximum_attempts)) {
-            throw ApplicationError(ErrorKind::WALLET,
-                               "PAYMASTER_MAXIMUM_PROVIDER_ATTEMPTS_REACHED");
-        }
-        if (!session.attempt_ids.empty() &&
-            session.state != SessionState::INPUTS_RESERVED) {
-            throw ApplicationError(ErrorKind::WALLET,
-                               "PAYMASTER_FALLBACK_REQUIRES_EXPLICIT_ABANDON");
-        }
         DigiDollarWallet* dd_wallet = wallet->GetDDWallet();
         if (!dd_wallet) throw ApplicationError(ErrorKind::WALLET, "DigiDollar wallet not initialized");
         std::vector<COutPoint> selected_inputs;

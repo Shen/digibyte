@@ -2186,9 +2186,8 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
     // its own attempt limit and order window; only an explicit resume does so.
     const auto order_may_resume = [&](const PaymentSession& current) {
         ClientPaymentOrder order;
-        return current.created_at > 0 && now < current.created_at + DEFAULT_RETRY_SECONDS &&
-               batch.ReadPaymasterClientOrderWithStatus(current.request_id, order) == DatabaseReadStatus::FOUND &&
-               current.attempt_ids.size() < order.maximum_attempts;
+        return batch.ReadPaymasterClientOrderWithStatus(current.request_id, order) == DatabaseReadStatus::FOUND &&
+               CanSelectAnotherProvider(order, current, now);
     };
     const auto erase_input_reservations = [&](const PaymentSession& expired) {
         for (const COutPoint& outpoint : expired.user_inputs) {
@@ -2359,7 +2358,7 @@ bool PaymasterStore::ExpireProviderQuotes(int64_t now,
             // crash before the reply) has no authorization; the client may
             // close it (CanCloseUnsigned), so it does not keep the order alive.
             if (session.state == SessionState::INPUTS_RESERVED && session.created_at > 0 &&
-                now >= session.created_at + DEFAULT_RETRY_SECONDS) {
+                TimeDeltaExceeds(now, session.created_at, DEFAULT_RETRY_SECONDS - 1)) {
                 bool live_attempt{false};
                 std::vector<ProviderAttempt> unquoted;
                 for (const uint256& attempt_id : session.attempt_ids) {

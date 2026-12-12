@@ -51,6 +51,10 @@ bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const PaymentSession& session, const PaymentIntent* intent,
     const uint256& expected_genesis, std::string& error);
 
+/** Limits on selecting a successor after a provider attempt. This does not
+ * authorize closing a live attempt, releasing inputs or signing. */
+bool CanSelectAnotherProvider(const ClientPaymentOrder& order, const PaymentSession& session, int64_t now);
+
 struct OfferCandidate {
     PaymasterId provider_id;
     XOnlyPubKey identity_key;

@@ -702,6 +702,10 @@ bool PaymasterStore::PreparePaymentIntent(const std::string& request_id,
                              session.user_inputs == intent.user_dd_inputs &&
                              session.fee_mode_used == FeeMode::PAYMASTER;
     if (reuse_reservation && !session.attempt_ids.empty()) {
+        if (status == DatabaseReadStatus::FOUND && !CanSelectAnotherProvider(order, session, now)) {
+            error = "PAYMASTER_CLIENT_SELECTION_REVIEW_REQUIRED";
+            return false;
+        }
         ProviderAttempt previous;
         reuse_reservation = batch.ReadPaymasterAttempt(session.attempt_ids.back(), previous) &&
                             (previous.state == AttemptState::REJECTED ||

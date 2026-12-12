@@ -4,6 +4,7 @@
 #include <wallet/paymasterapplication_internal.h>
 #include <wallet/paymasterclient.h>
 #include <wallet/paymasterfinance.h>
+#include <wallet/paymasterrecoveryservice.h>
 #include <wallet/paymasterservice.h>
 #include <wallet/paymasterstore_internal.h>
 #include <wallet/paymastersessionindex.h>
@@ -269,6 +270,94 @@ BOOST_FIXTURE_TEST_CASE(provider_lifecycle_observation_matches_runtime_intent_wi
     BOOST_CHECK(CaptureProviderLifecycleStatus(observed_wallet, context, readiness, true).service.state == ProviderServiceState::ACTIVE);
     context.paymaster = nullptr;
     BOOST_CHECK(CaptureProviderLifecycleStatus(observed_wallet, context, readiness, true).service.state == ProviderServiceState::STOPPED);
+}
+
+BOOST_FIXTURE_TEST_CASE(client_fallback_requires_an_available_successor, WalletTestingSetup)
+{
+    CKey recipient, provider;
+    recipient.MakeNewKey(true);
+    provider.MakeNewKey(true);
+    const XOnlyPubKey identity{provider.GetPubKey()};
+    const int64_t now{GetTime()};
+    WalletContext context;
+    PaymasterStore store{m_wallet};
+    const auto allows = [](const ClientSessionView& view, const char* action) {
+        return std::find(view.allowed_actions.begin(), view.allowed_actions.end(), action) != view.allowed_actions.end();
+    };
+    for (const auto& [limit, pinned] : {std::pair{3, false}, std::pair{1, false}, std::pair{3, true}}) {
+        BOOST_TEST_CONTEXT("attempts " << limit << ", pinned " << pinned) {
+            ClientPaymentOptions options;
+            options.request_id = pinned ? "550e8400-e29b-41d4-a716-446655449501" :
+                limit == 1 ? "550e8400-e29b-41d4-a716-446655449502" : "550e8400-e29b-41d4-a716-446655449503";
+            options.maximum_attempts = limit;
+            options.address = EncodeDigiDollarAddress(WitnessV1Taproot{XOnlyPubKey{recipient.GetPubKey()}});
+            PaymentIntent intent;
+            intent.request_id = options.request_id;
+            intent.provider_id = GetPaymasterId(identity);
+            intent.offer_id = GetRandHash();
+            if (pinned) {
+                options.preferred_provider = intent.provider_id;
+                options.preferred_offer = intent.offer_id;
+            }
+            const COutPoint input{GetRandHash(), 0};
+            const auto order = BuildClientPaymentOrder(options, DDCents{500}, {input});
+            BOOST_REQUIRE(order);
+            PaymentSession session;
+            std::string error;
+            BOOST_REQUIRE_MESSAGE(store.CreateOrJoinSession(options.request_id, order->canonical_request_hash,
+                options.mode, now, session, error, &*order) == CreatePaymasterSessionResult::CREATED, error);
+            intent.genesis_hash = order->genesis_hash;
+            intent.session_id = session.session_id;
+            intent.canonical_request_hash = session.canonical_request_hash;
+            intent.client_nonce = GetRandHash();
+            intent.user_dd_inputs = order->user_inputs;
+            intent.recipient_script = order->recipient_script;
+            intent.recipient_amount = order->requested_amount;
+            intent.funding_model = FundingModel::SPONSORED;
+            intent.sponsorship_scope = SponsorshipScope::PUBLIC;
+            intent.policy_hash = GetRandHash();
+            intent.expires_at = now + 30;
+            ProviderAttempt attempt;
+            attempt.attempt_id = GetRandHash();
+            attempt.provider_id = intent.provider_id;
+            attempt.provider_identity_key = identity;
+            attempt.client_nonce = intent.client_nonce;
+            attempt.unsigned_intent = SerializePaymentIntent(intent);
+            attempt.created_at = attempt.updated_at = now;
+            BOOST_REQUIRE_MESSAGE(store.PreparePaymentIntent(options.request_id, attempt, now, error), error);
+            BOOST_REQUIRE(store.GetSessionByRequestId(options.request_id, session));
+            const auto view = CaptureClientSession(store, session, "refresh").view;
+            const bool eligible = !pinned && limit > 1;
+            BOOST_CHECK_EQUAL(allows(view, "fallback"), eligible);
+            BOOST_CHECK(allows(view, "resume"));
+            BOOST_CHECK(allows(view, "abandon_unsigned"));
+            ClientSessionView expired;
+            BOOST_REQUIRE_MESSAGE(LoadClientSessionView(store, session, now + DEFAULT_RETRY_SECONDS, expired, error), error);
+            BOOST_CHECK(!allows(expired, "fallback"));
+            if (eligible) {
+                const auto closed = ResolvePaymasterSession(context, m_wallet, options.request_id, "fallback", {});
+                BOOST_CHECK(allows(closed.view, "resume"));
+                BOOST_CHECK(!allows(closed.view, "fallback"));
+            } else {
+                BOOST_CHECK_EXCEPTION(ResolvePaymasterSession(context, m_wallet, options.request_id, "fallback", {}),
+                    ApplicationError, [](const ApplicationError& failure) {
+                        return failure.code == "PAYMASTER_SESSION_ACTION_NOT_ALLOWED";
+                    });
+            }
+            ProviderAttempt saved;
+            BOOST_REQUIRE(store.GetAttempt(attempt.attempt_id, saved));
+            BOOST_CHECK(saved.state == (eligible ? AttemptState::REJECTED : AttemptState::CANDIDATE));
+            BOOST_CHECK(saved.user_signed_psbt.empty() && saved.final_transaction.empty());
+            BOOST_REQUIRE(store.GetSessionByRequestId(options.request_id, session));
+            BOOST_CHECK(session.state == SessionState::INPUTS_RESERVED);
+            BOOST_CHECK(session.attempt_ids == std::vector<uint256>{attempt.attempt_id});
+            BOOST_CHECK(session.user_inputs == order->user_inputs);
+            BOOST_CHECK(IsPaymasterInputReserved(m_wallet, input));
+            const auto canceled = ResolvePaymasterSession(context, m_wallet, options.request_id, "abandon_unsigned", {});
+            BOOST_CHECK(canceled.view.unsigned_closed);
+            BOOST_CHECK(!IsPaymasterInputReserved(m_wallet, input));
+        }
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(client_order_replay_uses_persisted_terms_and_existing_hash, WalletTestingSetup)

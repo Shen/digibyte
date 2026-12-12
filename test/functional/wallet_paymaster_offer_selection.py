@@ -597,8 +597,17 @@ class PaymasterOfferSelectionTest(DigiByteTestFramework):
         assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT",
                                 client.senddigidollar, recipient_address, chosen_amount,
                                 "", 0, None, "cents", changed_options)
-        client.resolvepaymastersession({"request_id": chosen_options["request_id"]},
-                                      "abandon_unsigned")
+        # A second attempt is within the numerical limit, but the pinned
+        # provider and offer cannot be replaced. Reject without losing the quote.
+        lookup = {"request_id": chosen_options["request_id"]}
+        pinned = client.resolvepaymastersession(lookup, "refresh")
+        assert "fallback" not in pinned["allowed_actions"], pinned
+        assert "abandon_unsigned" in pinned["allowed_actions"], pinned
+        assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
+                                client.resolvepaymastersession, lookup, "fallback")
+        assert_equal(client.resolvepaymastersession(lookup, "refresh"), pinned)
+        assert_equal(send_chosen()["authorization_required"], True)
+        client.resolvepaymastersession(lookup, "abandon_unsigned")
         wait_for_paymaster_idle(self, lambda: expensive.cancelpaymasterquote(chosen_quote["attempt_id"]))
         assert_equal(expensive.getpaymasterfinancestatus()["successful_transfers"], 0)
 

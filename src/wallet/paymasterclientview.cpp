@@ -513,20 +513,26 @@ bool LoadClientSessionView(PaymasterStore& store,
             }
         }
         if (view.artifact == "none" && early_session && !restore_uncertain) {
-            // Resume is deliberately a capability token for the idempotent
-            // send RPC, not a new resolvepaymastersession mutation.
-            view.allowed_actions.push_back("resume");
-        }
-        if (view.attempt && view.attempt->SigningOrder() == CollaborativeSigningOrder::USER_FIRST &&
-            view.artifact == "none" && !restore_uncertain &&
-            (view.attempt->state == AttemptState::CANDIDATE ||
-             view.attempt->state == AttemptState::QUOTED ||
-             view.attempt->state == AttemptState::QUOTE_EXPIRED) &&
-            (session.state == SessionState::INPUTS_RESERVED ||
-             session.state == SessionState::AWAITING_WALLET_UNLOCK ||
-             session.state == SessionState::AWAITING_USER_SIGNATURE ||
-             session.state == SessionState::AUTHORIZED)) {
-            view.allowed_actions.push_back("fallback");
+            // A closed attempt can only resume by selecting a successor.
+            // Missing selection metadata must not hide a live exact retry
+            // or prevent safe cancellation of a historical order.
+            // Until the expiry worker runs, the quote can still say QUOTED.
+            // Its longer signed retry window cannot extend unsigned work.
+            const bool closed = authorization == ClientAuthorizationState::CLOSED_UNSIGNED ||
+                (view.attempt && view.attempt->state == AttemptState::QUOTED &&
+                 !IsPaymasterAuthorizationCurrent(std::min(view.attempt->quote_expires_at,
+                                                           view.attempt->capacity_snapshot.expires_at), now));
+            const bool can_close = view.attempt && session.state != SessionState::CREATED &&
+                view.attempt->SigningOrder() == CollaborativeSigningOrder::USER_FIRST &&
+                (view.attempt->state == AttemptState::CANDIDATE || view.attempt->state == AttemptState::QUOTED);
+            bool another_provider{false};
+            if (closed || can_close) {
+                std::string order_error;
+                const auto order = LoadClientPaymentOrder(store, session, order_error);
+                another_provider = order && CanSelectAnotherProvider(*order, session, now);
+            }
+            if (!closed || another_provider) view.allowed_actions.push_back("resume");
+            if (can_close && another_provider) view.allowed_actions.push_back("fallback");
         }
         if (local_cancelable ||
             (view.artifact == "none" && early_session && !restore_uncertain &&

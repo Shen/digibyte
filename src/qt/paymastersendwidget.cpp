@@ -958,7 +958,7 @@ void PaymasterSendWidget::setupFeeSection()
     m_fallbackSessionButton = new QPushButton(DigiDollarSendWidget::tr("Try another Paymaster"), m_paymasterSecondaryActions);
     m_fallbackSessionButton->setObjectName("fallbackPaymasterSession");
     m_fallbackSessionButton->setToolTip(
-        DigiDollarSendWidget::tr("Available only before a user payment signature exists; keeps the exact reserved inputs"));
+        DigiDollarSendWidget::tr("Try another provider with the same reserved inputs if this unsigned order allows a switch."));
     m_recoverSessionButton = new QPushButton(DigiDollarSendWidget::tr("Cancel payment…"), m_paymasterSessionFrame);
     m_recoverSessionButton->setObjectName("recoverPaymasterSession");
     m_recoverSessionButton->setToolTip(DigiDollarSendWidget::tr(

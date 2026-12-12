@@ -97,6 +97,16 @@ uint256 SponsoredBatchClientRequestHash(const uint256& public_request_hash,
     return hasher.GetSHA256();
 }
 
+bool CanSelectAnotherProvider(const ClientPaymentOrder& order, const PaymentSession& session, int64_t now)
+{
+    // Provider-first switches require a new order. V1 did not record
+    // whether the user had pinned an offer.
+    return order.SigningOrder() == CollaborativeSigningOrder::USER_FIRST && order.BaseVersion() >= 2 &&
+           order.preferred_provider.IsNull() && order.preferred_offer.IsNull() &&
+           session.attempt_ids.size() < order.maximum_attempts && session.created_at > 0 && now > 0 &&
+           !TimeDeltaExceeds(now, session.created_at, DEFAULT_RETRY_SECONDS - 1);
+}
+
 bool ValidateClientPaymentOrder(const ClientPaymentOrder& order,
     const PaymentSession& session, const PaymentIntent* intent,
     const uint256& expected_genesis, std::string& error)

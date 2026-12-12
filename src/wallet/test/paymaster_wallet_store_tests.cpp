@@ -10884,11 +10884,19 @@ BOOST_AUTO_TEST_CASE(expired_client_quote_keeps_a_resumable_order_within_its_win
     // Quote expiry ends only the attempt while the order may still try
     // another provider. The bounded order window then fails it and frees its
     // inputs; an order without attempts left fails at once, as before.
-    for (const uint8_t maximum_attempts : {uint8_t{3}, uint8_t{1}}) {
-        BOOST_TEST_CONTEXT("maximum attempts " << int{maximum_attempts}) {
+    struct Case {
+        uint8_t maximum_attempts;
+        bool pinned;
+        bool provider_first;
+        std::string request_id;
+    };
+    for (const auto& [maximum_attempts, pinned, provider_first, request_id] : {
+             Case{3, false, false, "550e8400-e29b-41d4-a716-446655449301"},
+             Case{1, false, false, "550e8400-e29b-41d4-a716-446655449302"},
+             Case{3, true, false, "550e8400-e29b-41d4-a716-446655449303"},
+             Case{3, false, true, "550e8400-e29b-41d4-a716-446655449304"}}) {
+        BOOST_TEST_CONTEXT("request " << request_id) {
             const int64_t now{GetTime()};
-            const std::string request_id{maximum_attempts == 3
-                ? "550e8400-e29b-41d4-a716-446655449301" : "550e8400-e29b-41d4-a716-446655449302"};
             const COutPoint input{GetRandHash(), 0};
             PaymentSession session;
             session.request_id = request_id;
@@ -10917,6 +10925,14 @@ BOOST_AUTO_TEST_CASE(expired_client_quote_keeps_a_resumable_order_within_its_win
             order.genesis_hash = Params().GenesisBlock().GetHash();
             order.canonical_request_hash = session.canonical_request_hash;
             order.maximum_attempts = maximum_attempts;
+            if (provider_first) {
+                attempt.version = ProviderAttempt::PROVIDER_FIRST_VERSION;
+                order.version = ClientPaymentOrder::PROVIDER_FIRST_VERSION;
+            }
+            if (pinned) {
+                attempt.provider_id = order.preferred_provider = GetRandHash();
+                order.preferred_offer = GetRandHash();
+            }
             {
                 LOCK(m_wallet.cs_wallet);
                 WalletBatch batch{m_wallet.GetDatabase()};
@@ -10937,7 +10953,7 @@ BOOST_AUTO_TEST_CASE(expired_client_quote_keeps_a_resumable_order_within_its_win
             BOOST_CHECK(closed.state == AttemptState::QUOTE_EXPIRED);
             PaymentSession after;
             BOOST_REQUIRE(store.GetSessionByRequestId(request_id, after));
-            if (maximum_attempts == 1) {
+            if (maximum_attempts == 1 || pinned || provider_first) {
                 BOOST_CHECK(after.state == SessionState::FAILED);
                 BOOST_CHECK(!IsPaymasterInputReserved(m_wallet, input));
             } else {
