@@ -278,6 +278,22 @@ bool RequireNoProviderPaymentSignature(WalletBatch& batch, const uint256& key,
 }
 } // namespace
 
+bool ReadMerchantRedemption(WalletBatch& batch, const ProviderAttempt& attempt, int64_t quote_expiry,
+                            SponsorshipAuthorizationRecord& redemption, std::string& error)
+{
+    const bool retained{attempt.provider_signed_at != 0 || !attempt.provider_signed_result.empty()};
+    if (attempt.sponsorship_capability_hash.IsNull() ||
+        batch.ReadPaymasterSponsorshipAuthorizationWithStatus(attempt.sponsorship_capability_hash, redemption) != DatabaseReadStatus::FOUND ||
+        redemption.payment_binding_hash != attempt.intent_hash || redemption.reservation_id != attempt.commit_key ||
+        redemption.reserved_at != attempt.created_at || redemption.expires_at < quote_expiry ||
+        redemption.state != (retained ? SponsorshipAuthorizationState::CONSUMED : SponsorshipAuthorizationState::RESERVED) ||
+        redemption.consumed_at != attempt.provider_signed_at) {
+        error = "PAYMASTER_MERCHANT_VOUCHER_REDEMPTION_CONFLICT";
+        return false;
+    }
+    return true;
+}
+
 bool ValidateProviderUnsignedAttempt(WalletBatch& batch, const PaymentSession& session,
     const ProviderAttempt& attempt, std::string& error)
 {
@@ -303,6 +319,22 @@ bool ValidateProviderUnsignedAttempt(WalletBatch& batch, const PaymentSession& s
         request.intent.session_id != session.session_id ||
         Hash(CanonicalBytes(request)) != session.canonical_request_hash ||
         !ValidateProviderAuthorizationManifest(attempt.provider_manifest, request.intent, response.quote, trusted, error)) return false;
+    if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        ProviderFirstSignatureRequest approval;
+        ProviderFirstSignatureResponse reply;
+        if (batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, approval) != DatabaseReadStatus::NOT_FOUND ||
+            batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, reply) != DatabaseReadStatus::NOT_FOUND) {
+            error = "PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST";
+            return false;
+        }
+        if (IsMerchantVoucherDirectProtocolVersion(request.version)) {
+            SponsorshipAuthorizationRecord redemption;
+            if (!ReadMerchantRedemption(batch, attempt, response.quote.expires_at, redemption, error)) return false;
+        } else if (!attempt.sponsorship_capability_hash.IsNull()) {
+            error = "PAYMASTER_MERCHANT_VOUCHER_BINDING";
+            return false;
+        }
+    }
     if (!attempt.user_signed_psbt.empty()) {
         PartiallySignedTransaction user_psbt;
         if (!DecodeRawPSBT(user_psbt, MakeByteSpan(attempt.user_signed_psbt), error) ||

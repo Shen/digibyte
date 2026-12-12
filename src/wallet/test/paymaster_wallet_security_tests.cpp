@@ -4266,6 +4266,64 @@ BOOST_AUTO_TEST_CASE(provider_first_signature_commit_replays_exact_bytes_and_hol
     BOOST_CHECK(GetMockableDatabase(restarted).m_records == signed_state);
 }
 
+BOOST_AUTO_TEST_CASE(expired_unsigned_merchant_quotes_free_history_but_keep_redemption)
+{
+    const int64_t now{GetTime()};
+    const uint256 genesis{Params().GenesisBlock().GetHash()};
+    auto environment = MakeProviderEnvironment(now, 2000);
+    environment.policy.version = ProviderPolicy::MERCHANT_VOUCHER_VERSION;
+    environment.policy.sponsorship_scope = SponsorshipScope::RESTRICTED;
+    environment.settings.policy_hash = GetProviderPolicyHash(environment.policy);
+    environment.safety.restricted_sponsored = environment.safety.public_sponsored;
+    environment.safety.public_sponsored = {};
+    MerchantVoucher voucher;
+    ProviderQuoteFixture fixture;
+    std::string error;
+    constexpr auto id{"550e8400-e29b-41d4-a716-446655441208"};
+    BOOST_REQUIRE_MESSAGE(BuildProviderQuoteFixture(environment, id, uint256S("1331"), now, fixture,
+        error, nullptr, {}, DGBSatoshis{500}, 5500, genesis, 60, 60, 60,
+        /*provider_first=*/true, nullptr, {}, &voucher), error);
+    BOOST_REQUIRE(PersistProviderQuoteEnvironment(m_wallet, environment, {fixture.pool_entry}));
+    PaymasterStore store{m_wallet};
+    BOOST_REQUIRE_MESSAGE(store.CommitProviderQuote(fixture.attempt, voucher, genesis, now, error), error);
+    size_t expired{0};
+    BOOST_REQUIRE_MESSAGE(store.ExpireProviderQuotes(now + 61, expired, error), error);
+    BOOST_REQUIRE_EQUAL(expired, 1U);
+    PaymentSession session;
+    ProviderAttempt attempt;
+    BOOST_REQUIRE(store.GetSessionByRequestId(id, session));
+    BOOST_REQUIRE(store.GetAttempt(fixture.attempt.attempt_id, attempt));
+    const auto boundary = std::max({session.updated_at, attempt.retry_until, attempt.capacity_snapshot.expires_at}) +
+                          paymaster_store::internal::CAPACITY_REPLAY_RETENTION_SECONDS;
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalSessionsAtTip(boundary, error), error);
+    BOOST_CHECK(store.GetAttempt(fixture.attempt.attempt_id, attempt));
+    auto& database = GetMockableDatabase(m_wallet);
+    const auto before = database.m_records;
+    database.FailCommit();
+    BOOST_CHECK(!store.ReconcileFinalSessionsAtTip(boundary + 1, error));
+    database.ClearFailureInjection();
+    BOOST_CHECK(database.m_records == before);
+    AlignSecurityFixtureCheckpoint(database);
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalSessionsAtTip(boundary + 1, error), error);
+    BOOST_CHECK(!store.GetSessionByRequestId(id, session));
+    BOOST_CHECK(!store.GetAttempt(fixture.attempt.attempt_id, attempt));
+    SponsorshipAuthorizationRecord redemption;
+    BOOST_REQUIRE(store.GetSponsorshipAuthorization(GetMerchantVoucherRedemptionKey(voucher), redemption));
+    BOOST_CHECK(redemption.state == SponsorshipAuthorizationState::RESERVED);
+    BOOST_CHECK(redemption.reservation_id == fixture.attempt.commit_key);
+    BOOST_CHECK(redemption.payment_binding_hash == fixture.attempt.intent_hash);
+    CompleteProviderHistoryObservation(m_wallet);
+    {
+        LOCK(m_wallet.cs_wallet);
+        WalletBatch batch{m_wallet.GetDatabase()};
+        PaymasterProviderHistory history;
+        BOOST_REQUIRE_MESSAGE(ObservePaymasterProviderHistory(batch, m_wallet.GetDatabase(),
+            paymaster_store::internal::MAX_RETAINED_PROVIDER_SESSIONS, history, error), error);
+        BOOST_CHECK(history.complete);
+        BOOST_CHECK_EQUAL(history.retained, 0U);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(merchant_voucher_redemption_commits_with_quote_and_provider_signature)
 {
     const int64_t now{GetTime()};

@@ -79,6 +79,8 @@ bool CommitWithPaymasterAuthorizationProtection(CWallet& wallet, WalletBatch& ba
  * signature evidence, including unknown and unreadable records. */
 bool RequireNoProviderSignatureEvidence(WalletBatch& batch, const uint256& commit_key,
                                        std::string& error);
+bool ReadMerchantRedemption(WalletBatch& batch, const ProviderAttempt& attempt, int64_t quote_expiry,
+                            SponsorshipAuthorizationRecord& redemption, std::string& error);
 /** Provider-local closure authenticates any retained negative response; a
  * response carrying final bytes, unknown records or a commit always veto it. */
 bool ValidateProviderUnsignedAttempt(WalletBatch& batch, const PaymentSession& session,

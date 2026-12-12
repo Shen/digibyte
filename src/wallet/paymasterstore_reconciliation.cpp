@@ -1617,10 +1617,12 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         if (prune_unsigned && !TimeDeltaExceeds(unsigned_expiry_time,
                 std::max(records.attempt.retry_until, records.attempt.capacity_snapshot.expires_at),
                 CAPACITY_REPLAY_RETENTION_SECONDS)) return true; // A longer replay window is still open.
-        // Historical restricted offers have a separate capability lifecycle.
-        // Retain them without blocking ordinary expiry/reconciliation or
-        // consuming this pass's cleanup quota. New restricted offers are disabled.
-        if (prune_unsigned && !records.attempt.sponsorship_capability_hash.IsNull()) return true;
+        // Old restricted offers have a separate capability lifecycle. Merchant
+        // quotes use provider-first and have their redemption checked below by
+        // ValidateProviderUnsignedAttempt. Preserve that compact replay barrier
+        // even after removing the expired session and its bulky artifacts.
+        if (prune_unsigned && !records.attempt.sponsorship_capability_hash.IsNull() &&
+            records.attempt.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST) return true;
 
         if (!records.attempt.template_commitment.IsNull()) {
             uint256 indexed_attempt;

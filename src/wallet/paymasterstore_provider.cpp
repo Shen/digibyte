@@ -1758,17 +1758,7 @@ bool PaymasterStore::CommitProviderFirstSignature(
 
     const bool merchant{IsMerchantVoucherDirectProtocolVersion(request.version)};
     SponsorshipAuthorizationRecord redemption;
-    if (merchant && (batch.ReadPaymasterSponsorshipAuthorizationWithStatus(
-                         attempt.sponsorship_capability_hash, redemption) != DatabaseReadStatus::FOUND ||
-                     redemption.payment_binding_hash != attempt.intent_hash ||
-                     redemption.reservation_id != attempt.commit_key ||
-                     redemption.reserved_at != attempt.created_at || redemption.expires_at < quote.quote.expires_at ||
-                     redemption.state != (retained ? SponsorshipAuthorizationState::CONSUMED
-                                                   : SponsorshipAuthorizationState::RESERVED) ||
-                     (retained && redemption.consumed_at != attempt.provider_signed_at))) {
-        error = "PAYMASTER_MERCHANT_VOUCHER_REDEMPTION_CONFLICT";
-        return false;
-    }
+    if (merchant && !ReadMerchantRedemption(batch, attempt, quote.quote.expires_at, redemption, error)) return false;
 
     if (retained) {
         ProviderFirstSignatureResponse saved;
