@@ -82,6 +82,7 @@
     "src/Makefile.test.include",
     "src/Makefile.test_util.include",
     "test/functional/test_runner.py",
+    "test/functional/wallet_v9_26_5_inplace_upgrade.py",
     "src/wallet/db.h",
     "src/wallet/sqlite.h",
     "src/wallet/sqlite.cpp",
