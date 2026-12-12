@@ -639,6 +639,7 @@ RPCHelpMan cancelpaymastermaintenance()
     return RPCHelpMan{
         "cancelpaymastermaintenance",
         "Preview cancellation of selected uncreated DGB/DD reserve-funding operations. Execution requires the unchanged plan_id. "
+        "Include all uncreated operations from each selected finite setup plan. "
         "Core rejects signed, ambiguous or withdrawal work and disables automatic refill in the same transaction to prevent replacement. "
         "Provider enablement, autostart, existing reserves, payments and other operations are unchanged. No transaction is signed or sent.\n",
         {{"options", RPCArg::Type::OBJ, RPCArg::Optional::NO, "Exact cancellation selection", {

@@ -160,6 +160,29 @@ class PaymasterPoolSetupTest(DigiByteTestFramework):
         assert_equal(updated["dgb"]["capital_shortfall_satoshis"], shortage_preview["total_output_satoshis"] - 10_000_000)
         assert_equal(updated["dd_carrier"]["error"], "PAYMASTER_PROVIDER_DISABLED")
         assert all("txid" not in step for step in updated.values())
+        self.log.info("Cancellation must cover both uncreated legs sharing one setup approval")
+        ids = [step["operation_id"] for step in self.setup_steps(shortage)]
+        assert_equal(len(ids), 2)
+        review = shortage.cancelpaymastermaintenance({"operation_ids": ids})
+        for operation in ids:
+            partial = {"operation_ids": [operation]}
+            assert_raises_rpc_error(-4, "PAYMASTER_INCOMPLETE_SETUP_CANCELLATION",
+                                    shortage.cancelpaymastermaintenance, partial)
+            assert_raises_rpc_error(-4, "PAYMASTER_INCOMPLETE_SETUP_CANCELLATION",
+                                    shortage.cancelpaymastermaintenance,
+                                    dict(partial, execute=True, plan_id=review["plan_id"]))
+        node.unloadwallet("funding-diagnostics")
+        node.loadwallet("funding-diagnostics")
+        shortage = node.get_wallet_rpc("funding-diagnostics")
+        assert_equal(sorted(step["operation_id"] for step in self.setup_steps(shortage)), sorted(ids))
+        assert_equal(shortage.cancelpaymastermaintenance({"operation_ids": ids})["plan_id"], review["plan_id"])
+        cancelled = shortage.cancelpaymastermaintenance(dict(operation_ids=ids, execute=True, plan_id=review["plan_id"]))
+        assert_equal(cancelled["executed"], True)
+        assert_equal(cancelled["released_fee_budget_satoshis"], shortage_preview["maximum_total_fee_satoshis"])
+        fresh = shortage.preparepaymasterpool(shortage_targets)
+        assert fresh["plan_id"] != shortage_preview["plan_id"]
+        shortage_request = dict(shortage_targets, execute=True, plan_id=fresh["plan_id"])
+        shortage.preparepaymasterpool(shortage_request)
         shortage.preparepaymasterpool(dict(shortage_request, cancel=True))
         assert all("capital_shortfall_satoshis" not in step for step in self.setup_steps(shortage))
         if self.options.funding_diagnostics_only:

@@ -1184,6 +1184,7 @@ bool PreparePaymasterMaintenanceRelease(
         return fail("PAYMASTER_MAINTENANCE_SIGNED_OR_AMBIGUOUS");
     PaymasterMaintenanceRelease next{current, pool, 0};
     const auto& ledger = current;
+    std::set<uint256> setup_plans;
     std::set<CScript> scripts;
     std::set<COutPoint> sources;
     size_t found{0};
@@ -1194,6 +1195,7 @@ bool PreparePaymasterMaintenanceRelease(
             record.actual_fee.value != 0 || record.outputs.empty())
             return fail("PAYMASTER_MAINTENANCE_NOT_CANCELLABLE");
         if (kind == PaymasterMaintenanceReleaseKind::RESERVE_FUNDING) {
+            if (record.IsPreparation()) setup_plans.insert(record.plan_id);
             if (!record.source_inputs.empty() ||
                 (!record.IsPreparation() && record.kind != ProviderMaintenanceKind::REPLENISH_DGB &&
                  record.kind != ProviderMaintenanceKind::REPLENISH_CARRIER))
@@ -1229,7 +1231,13 @@ bool PreparePaymasterMaintenanceRelease(
     // A retained signed sibling using one of the same scripts is ambiguous
     // even if its wallet transaction is currently unavailable.
     for (const auto& record : ledger.records) {
-        if (selected.count(record.operation_id) || record.transaction_id.IsNull()) continue;
+        if (selected.count(record.operation_id)) continue;
+        // Releasing either leg revokes the shared setup authorization. Never
+        // strand its unsigned sibling or silently expand the reviewed selection.
+        if (record.IsPreparation() && setup_plans.count(record.plan_id) &&
+            record.state == ProviderMaintenanceState::PLANNED && record.transaction_id.IsNull())
+            return fail("PAYMASTER_INCOMPLETE_SETUP_CANCELLATION");
+        if (record.transaction_id.IsNull()) continue;
         for (const auto& output : record.outputs)
             if (scripts.count(output.script_pub_key)) return fail("PAYMASTER_MAINTENANCE_SIGNED_OR_AMBIGUOUS");
         if (scripts.count(record.withdrawal_excess_script_pub_key))
