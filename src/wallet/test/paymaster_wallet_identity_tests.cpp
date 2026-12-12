@@ -4922,6 +4922,18 @@ BOOST_AUTO_TEST_CASE(pool_setup_journal_survives_abort_and_rejects_unknown_recor
 }
 
 
+BOOST_AUTO_TEST_CASE(carrier_funding_waits_require_an_explicit_planner_shortfall)
+{
+    using paymaster_app::CarrierFundingShortage;
+    BOOST_CHECK_EQUAL(CarrierFundingShortage(DDTransferPlanError::INSUFFICIENT_DD_INPUTS).value(), "PAYMASTER_POOL_WAITING_FUNDS");
+    BOOST_CHECK_EQUAL(CarrierFundingShortage(DDTransferPlanError::INSUFFICIENT_DGB_FEE_INPUTS).value(), "PAYMASTER_POOL_WAITING_DGB");
+    for (const auto code : {DDTransferPlanError::NONE, DDTransferPlanError::INVALID_REQUEST,
+                            DDTransferPlanError::INVALID_DD_INPUTS, DDTransferPlanError::CAPACITY,
+                            DDTransferPlanError::DD_AVAILABILITY_UNKNOWN}) {
+        BOOST_CHECK(!CarrierFundingShortage(code));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(empty_wallet_refill_waits_for_funds_without_duplicate_plans)
 {
     ScopedRefillTxIndex txindex{m_node};
@@ -5248,8 +5260,11 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     funding.vin.emplace_back(COutPoint{uint256::ONE, 0});
     funding.vout.emplace_back(30000000, script);
     for (int i = 0; i < 3; ++i) funding.vout.emplace_back(MIN_ADMISSION_DGB_SATOSHIS, script);
+    funding.vout.emplace_back(20000000, script);
+    funding.vout.emplace_back(20000001, script);
     BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding),
         TxStateConfirmed{Params().GenesisBlock().GetHash(), 0, 0}));
+    for (uint32_t i : {4U, 5U}) BOOST_REQUIRE(wallet.LockCoin({funding.GetHash(), i}));
     std::vector<ProviderPoolEntry> pool;
     for (uint32_t i = 1; i < 4; ++i) {
         ProviderPoolEntry entry;
@@ -5310,6 +5325,40 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, low_fee, 0, 3, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_MAINTENANCE_FEE_EXCEEDED");
     BOOST_CHECK_EQUAL(wallet.mapWallet.size(), 1U);
+
+    // Both the exact slot principal and one satoshi above it fall short
+    // after fees. Retry must keep the original reservation until
+    // at least one whole slot can be funded.
+    ProviderMaintenanceLedger ledger;
+    uint256 waiting_id;
+    BOOST_REQUIRE(wallet.LockCoin({funding.GetHash(), 0}));
+    for (uint32_t i : {4U, 5U}) {
+        BOOST_REQUIRE(wallet.UnlockCoin({funding.GetHash(), i}));
+        BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, policy, 0, 3, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_POOL_WAITING_DGB");
+        BOOST_REQUIRE(batch.ReadPaymasterMaintenanceLedger(ledger));
+        BOOST_REQUIRE(!ledger.records.empty());
+        const auto& waiting = ledger.records.back();
+        if (waiting_id.IsNull()) waiting_id = waiting.operation_id;
+        BOOST_CHECK(waiting.operation_id == waiting_id);
+        BOOST_CHECK(waiting.state == ProviderMaintenanceState::PLANNED);
+        BOOST_CHECK_EQUAL(waiting.outputs.size(), 3U);
+        BOOST_CHECK_EQUAL(waiting.actual_fee.value, 0);
+        BOOST_CHECK(waiting.transaction_id.IsNull());
+        BOOST_CHECK(broadcast_chain.submissions.empty());
+        BOOST_CHECK_EQUAL(wallet.mapWallet.size(), 1U);
+        BOOST_REQUIRE(wallet.LockCoin({funding.GetHash(), i}));
+    }
+    BOOST_REQUIRE(wallet.UnlockCoin({funding.GetHash(), 0}));
+    // The final one-slot probe now reaches the wallet's hard fee limit.
+    // A specific construction failure must replace the initial shortfall.
+    const auto fee_limit = wallet.m_default_max_tx_fee;
+    wallet.m_default_max_tx_fee = 1;
+    BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, policy, 0, 3, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_LIQUIDITY_REPLENISHMENT_FAILED");
+    BOOST_CHECK(broadcast_chain.submissions.empty());
+    BOOST_CHECK_EQUAL(wallet.mapWallet.size(), 1U);
+    wallet.m_default_max_tx_fee = fee_limit;
     wallet.SetLastBlockProcessed(100, Params().GenesisBlock().GetHash());
     const auto before_stale_refill = GetMockableDatabase(wallet).m_records;
     BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, policy, 0, 3, error));
@@ -5330,9 +5379,9 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     BOOST_CHECK_EQUAL(pool.back().dgb_value.value, 20000000); // A whole slot, never 0.10 DGB fragments.
     for (uint32_t i = 1; i < 4; ++i) BOOST_CHECK(!wallet.IsSpent(COutPoint{funding.GetHash(), i}));
 
-    ProviderMaintenanceLedger ledger;
     BOOST_REQUIRE(batch.ReadPaymasterMaintenanceLedger(ledger));
     auto& partial = ledger.records.back();
+    BOOST_CHECK(partial.operation_id != waiting_id); // Reduced plan replaces the full reservation.
     BOOST_REQUIRE(partial.state == ProviderMaintenanceState::BROADCAST);
     BOOST_REQUIRE_EQUAL(partial.outputs.size(), 1U);
     BOOST_CHECK_EQUAL(partial.outputs.front().dgb_value.value, 20000000);
@@ -7106,6 +7155,30 @@ BOOST_AUTO_TEST_CASE(accepted_legacy_finite_setup_executes_across_journal_migrat
         Manager manager{true};
         paymaster_app::ProviderWorkGuard guard{manager, wallet.GetName(), identity.provider_id, false};
         BOOST_REQUIRE(guard.Acquired());
+        if (migrate_first) {
+            // A setup retry keeps its approved reservation across a true
+            // shortfall and a later, unrelated wallet construction error.
+            BOOST_REQUIRE(wallet.LockCoin({funding.GetHash(), 0}));
+            paymaster_app::ContinuePoolPreparation(wallet);
+            BOOST_REQUIRE(batch.ReadPaymasterMaintenanceLedger(saved));
+            BOOST_REQUIRE_EQUAL(saved.records.size(), 1U);
+            BOOST_CHECK(saved.records.front().preparation_error.rfind("PAYMASTER_POOL_WAITING_DGB:", 0) == 0);
+            BOOST_REQUIRE(wallet.UnlockCoin({funding.GetHash(), 0}));
+            const auto fee_limit = wallet.m_default_max_tx_fee;
+            wallet.m_default_max_tx_fee = 1;
+            paymaster_app::ContinuePoolPreparation(wallet);
+            wallet.m_default_max_tx_fee = fee_limit;
+            BOOST_REQUIRE(batch.ReadPaymasterMaintenanceLedger(saved));
+            BOOST_REQUIRE_EQUAL(saved.records.size(), 1U);
+            const auto& pending = saved.records.front();
+            BOOST_CHECK(pending.preparation_error.rfind("PAYMASTER_DGB_TRANSACTION_FAILED:", 0) == 0);
+            BOOST_CHECK(pending.operation_id == operation.operation_id);
+            BOOST_CHECK(pending.state == ProviderMaintenanceState::PLANNED);
+            BOOST_CHECK(pending.transaction_id.IsNull());
+            BOOST_CHECK_EQUAL(pending.actual_fee.value, 0);
+            BOOST_CHECK_EQUAL(wallet.mapWallet.size(), 1U);
+            BOOST_CHECK(broadcast_chain.submissions.empty());
+        }
         paymaster_app::ContinuePoolPreparation(wallet);
         BOOST_REQUIRE(batch.ReadPaymasterMaintenanceLedgerWithStatus(saved) == DatabaseReadStatus::FOUND);
         BOOST_CHECK_EQUAL(saved.version, ProviderMaintenanceLedger::CURRENT_VERSION);

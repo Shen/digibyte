@@ -292,6 +292,8 @@ bool RunAutomaticDGBReplenishment(
     size_t missing_admission,
     size_t missing_operational,
     std::string& error);
+/** Only explicit shortages from the ordinary DD planner are funding waits. */
+std::optional<std::string> CarrierFundingShortage(DDTransferPlanError code);
 bool RunAutomaticCarrierReplenishment(
     CWallet& wallet,
     const DigiDollar::Paymaster::ProviderLiquidityPolicy& policy,

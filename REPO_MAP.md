@@ -1924,6 +1924,7 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 
 ### src/wallet/spend.cpp / .h
 - `CreateTransaction()`, `FundTransaction()`, `SignTransaction()` → coin selection + signing orchestration; integrates BnB/Knapsack/SRD via `coinselection.cpp`
+  - The `TransactionCreationError` overload distinguishes ordinary selection shortfalls from other failures for Paymaster refill planning.
 
 ### src/wallet/sqlite.cpp / .h
 - `SQLiteDatabase` / `SQLiteBatch` → SQLite wallet backend (default for descriptor wallets)

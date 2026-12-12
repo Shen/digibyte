@@ -1773,12 +1773,18 @@ namespace {
 using namespace DigiDollar::Paymaster;
 
 std::string MaintenanceBuildFailure(const ProviderMaintenanceAuthority& authority,
-                                    bool digidollar, const std::string& detail)
+                                    bool digidollar, const std::string& detail,
+                                    TransactionCreationError creation_error = TransactionCreationError::OTHER)
 {
-    if (std::holds_alternative<FiniteSetupMaintenanceAuthority>(authority))
-        return std::string{digidollar ? "PAYMASTER_CARRIER_TRANSACTION_FAILED: " : "PAYMASTER_POOL_WAITING_DGB: "} + detail;
-    if (std::holds_alternative<RecurringRefillMaintenanceAuthority>(authority))
+    const bool shortfall = !digidollar && creation_error == TransactionCreationError::INSUFFICIENT_FUNDS;
+    if (std::holds_alternative<FiniteSetupMaintenanceAuthority>(authority)) {
+        if (shortfall) return "PAYMASTER_POOL_WAITING_DGB: " + detail;
+        return std::string{digidollar ? "PAYMASTER_CARRIER_TRANSACTION_FAILED: " : "PAYMASTER_DGB_TRANSACTION_FAILED: "} + detail;
+    }
+    if (std::holds_alternative<RecurringRefillMaintenanceAuthority>(authority)) {
+        if (shortfall) return "PAYMASTER_POOL_WAITING_DGB";
         return digidollar ? "PAYMASTER_CARRIER_REPLENISHMENT_FAILED: " + detail : "PAYMASTER_LIQUIDITY_REPLENISHMENT_FAILED";
+    }
     if (std::holds_alternative<PoolRetirementMaintenanceAuthority>(authority))
         return std::string{digidollar ? "PAYMASTER_CARRIER_REBALANCE_FAILED: " : "PAYMASTER_DGB_REBALANCE_FAILED: "} + detail;
     return detail;
@@ -2219,8 +2225,12 @@ bool ExecuteProviderMaintenanceTransactions(
             const auto selected = dgb->coin_control.ListSelected();
             if (!CheckPaymasterNewSignatureInputs(wallet, {selected.begin(), selected.end()}, error)) return false;
             if (dgb->coin_control.m_allow_paymaster_pool_inputs && !pool_inputs) { error = "PAYMASTER_INVALID_MAINTENANCE_TRANSACTION"; return false; }
-            auto created = CreateTransaction(wallet, dgb->recipients, -1, dgb->coin_control, true);
-            if (!created) { error = MaintenanceBuildFailure(authority, false, util::ErrorString(created).original); return false; }
+            TransactionCreationError creation_error;
+            auto created = CreateTransaction(wallet, dgb->recipients, -1, dgb->coin_control, /*sign=*/true, creation_error);
+            if (!created) {
+                error = MaintenanceBuildFailure(authority, false, util::ErrorString(created).original, creation_error);
+                return false;
+            }
             result.transaction = created->tx;
             result.fee = DGBSatoshis{created->fee};
         } else {
@@ -2520,31 +2530,35 @@ bool RunAutomaticDGBReplenishment(
     // As with finite setup, stem-only change is invisible to the ordinary
     // broadcast fee precheck. Wait for confirmed funding before signing.
     coin_control.m_min_depth = 1;
+    TransactionCreationError creation_error;
     auto created = CreateTransaction(wallet, recipients, /*change_pos=*/-1,
-                                     coin_control, /*sign=*/false);
-    if (!created) {
+                                     coin_control, /*sign=*/false, creation_error);
+    if (!created && creation_error == TransactionCreationError::INSUFFICIENT_FUNDS && recipients.size() > 1) {
         CAmount available;
         {
             LOCK(wallet.cs_wallet);
-            available = AvailableCoins(wallet, &coin_control).GetTotalAmount();
+            auto coins = AvailableCoins(wallet, &coin_control);
+            if (coins.paymaster_safety_unavailable) {
+                error = "PAYMASTER_LIQUIDITY_REPLENISHMENT_FAILED";
+                return false;
+            }
+            available = coins.GetTotalAmount();
         }
         // Admission outputs come first. Keep their priority, then create as
         // many operational outputs as ordinary funding (including fees) permits.
         // Never change a reserve's value or use the protected pool as funding.
-        while (!created && recipients.size() > 1) {
+        while (creation_error == TransactionCreationError::INSUFFICIENT_FUNDS && recipients.size() > 1) {
             required_dgb -= recipients.back().nAmount;
             recipients.pop_back();
             if (required_dgb >= available) continue; // A positive fee is also needed.
             created = CreateTransaction(wallet, recipients, /*change_pos=*/-1,
-                                        coin_control, /*sign=*/false);
+                                        coin_control, /*sign=*/false, creation_error);
         }
     }
     if (!created) {
-        // Diagnose a definite capital shortfall using ordinary coin selection:
-        // protected reserves, locked coins and unconfirmed change stay excluded.
-        // Other construction failures must not masquerade as missing capital.
-        LOCK(wallet.cs_wallet);
-        error = AvailableCoins(wallet, &coin_control).GetTotalAmount() <= required_dgb
+        // Coin selection includes the input and output fees in its funding
+        // decision. A gross balance cannot distinguish this shortfall.
+        error = creation_error == TransactionCreationError::INSUFFICIENT_FUNDS
             ? "PAYMASTER_POOL_WAITING_DGB"
             : "PAYMASTER_LIQUIDITY_REPLENISHMENT_FAILED";
         return false;
@@ -2558,6 +2572,13 @@ bool RunAutomaticDGBReplenishment(
     const DGBMaintenanceTransfer transfer{recipients, coin_control};
     return ExecuteProviderMaintenanceTransactions(wallet,
         RecurringRefillMaintenanceAuthority{*operation, policy}, {transfer}, transactions, error);
+}
+
+std::optional<std::string> CarrierFundingShortage(DDTransferPlanError code)
+{
+    if (code == DDTransferPlanError::INSUFFICIENT_DD_INPUTS) return "PAYMASTER_POOL_WAITING_FUNDS";
+    if (code == DDTransferPlanError::INSUFFICIENT_DGB_FEE_INPUTS) return "PAYMASTER_POOL_WAITING_DGB";
+    return std::nullopt;
 }
 
 bool RunAutomaticCarrierReplenishment(
@@ -2734,27 +2755,15 @@ bool RunAutomaticCarrierReplenishment(
 
     DDTransferPlan plan;
     std::string plan_error;
-    bool funded = dd_wallet->PlanFundedDigiDollarTransfer(
-            recipients, plan, plan_error,
-            /*preset_dd_inputs=*/nullptr,
-            /*allow_paymaster_pool_inputs=*/false);
-    while (!funded && recipients.size() > 1 &&
-           (plan.error_code == DDTransferPlanError::INSUFFICIENT_DD_INPUTS ||
-            plan.error_code == DDTransferPlanError::INSUFFICIENT_DGB_FEE_INPUTS)) {
+    while (!dd_wallet->PlanFundedDigiDollarTransfer(
+               recipients, plan, plan_error, /*preset_dd_inputs=*/nullptr,
+               /*allow_paymaster_pool_inputs=*/false)) {
+        const auto shortage = CarrierFundingShortage(plan.error_code);
+        if (!shortage || recipients.size() <= 1) {
+            error = shortage ? *shortage : "PAYMASTER_CARRIER_REPLENISHMENT_FAILED: " + plan_error;
+            return false;
+        }
         recipients.pop_back();
-        funded = dd_wallet->PlanFundedDigiDollarTransfer(
-            recipients, plan, plan_error, /*preset_dd_inputs=*/nullptr,
-            /*allow_paymaster_pool_inputs=*/false);
-    }
-    if (!funded) {
-        // Preserve the ordinary planner's funding diagnosis without parsing
-        // display text or changing its protected-pool selection rules.
-        error = plan.error_code == DDTransferPlanError::INSUFFICIENT_DD_INPUTS
-            ? "PAYMASTER_POOL_WAITING_FUNDS"
-            : plan.error_code == DDTransferPlanError::INSUFFICIENT_DGB_FEE_INPUTS
-                ? "PAYMASTER_POOL_WAITING_DGB"
-                : "PAYMASTER_CARRIER_REPLENISHMENT_FAILED: " + plan_error;
-        return false;
     }
     if (plan.estimated_fee <= 0 ||
         plan.estimated_fee > operation->maximum_fee.value) {

@@ -203,7 +203,10 @@ std::string ExecutePreparationStep(CWallet& wallet, const ProviderMaintenanceRec
         }
         DDTransferPlan plan;
         std::string error;
-        if (!dd_wallet->PlanFundedDigiDollarTransfer(recipients, plan, error)) return "PAYMASTER_POOL_WAITING_FUNDS: " + error;
+        if (!dd_wallet->PlanFundedDigiDollarTransfer(recipients, plan, error)) {
+            const auto shortage = CarrierFundingShortage(plan.error_code);
+            return shortage.value_or("PAYMASTER_CARRIER_TRANSACTION_FAILED") + ": " + error;
+        }
         if (plan.estimated_fee <= 0) return "PAYMASTER_POOL_FEE_INVALID";
         if (plan.estimated_fee > record.maximum_fee.value) return PreparationFeeLimit("estimated", plan.estimated_fee, record.maximum_fee.value);
         CMutableTransaction inputs;

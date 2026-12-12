@@ -228,6 +228,11 @@ struct CreatedTransactionResult
  */
 util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const std::vector<CRecipient>& vecSend, int change_pos, const CCoinControl& coin_control, bool sign = true);
 
+/** Only the general shortfall reported by SelectCoins is INSUFFICIENT_FUNDS.
+ * Specific selection errors and all other failures remain OTHER. */
+enum class TransactionCreationError { NONE, INSUFFICIENT_FUNDS, OTHER };
+util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const std::vector<CRecipient>& vecSend, int change_pos, const CCoinControl& coin_control, bool sign, TransactionCreationError& error);
+
 /**
  * Insert additional inputs into the transaction by
  * calling CreateTransaction();

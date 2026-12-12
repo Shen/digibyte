@@ -5,6 +5,7 @@
 """Confirmed payment capacity remains usable below the automatic refill target."""
 
 import time
+from decimal import Decimal
 
 from test_framework.paymaster import (
     PaymasterFunctionalHarness,
@@ -44,6 +45,14 @@ class PaymasterPartialCapacityTest(DigiByteTestFramework):
         confirm_pool_preparation(self, node, provider, targets, prepared)
         harness.fund_client_dd(300)
 
+        # A confirmed input covers the slot principal, but cannot also pay
+        # the ordinary transaction fee. Keep it locked for the zero-funds case.
+        fee_short = harness.policy["maximum_network_fee_dgb_satoshis"] + 1
+        address = provider.getnewaddress(address_type="bech32m")
+        provider.sendtoaddress(address, Decimal(fee_short) / 100_000_000)
+        self.generatetoaddress(node, 1, provider.getnewaddress())
+        coin, = provider.listunspent(1, 9999999, [address])
+
         # Make ordinary funding unavailable without touching any protected
         # reserve. The two confirmed operational slots must remain usable.
         protected = {(entry["txid"], entry["vout"])
@@ -73,41 +82,50 @@ class PaymasterPartialCapacityTest(DigiByteTestFramework):
         assert_equal(info["liquidity"]["refill_funding"]["available_dgb_satoshis"], 0)
         self.wait_until(lambda: bool(client.getpaymasteroffers(100)))
 
-        # Expire the initial advertisement: success must come from the worker's
-        # renewal, not from the announcement published by startpaymaster.
-        announcements = client_node.listpaymasters()
-        sequence = info["announcement_sequence"]
-        expiry = max(entry["expires_at"] for entry in announcements) + 1
-        for test_node in self.nodes:
-            test_node.setmocktime(expiry)
-        self.wait_until(lambda: provider.getpaymasterinfo()["announcement_sequence"] > sequence, timeout=20)
-        self.wait_until(lambda: bool(client.getpaymasteroffers(100)), timeout=20)
-        assert_equal(provider.getpaymasterliquiditystatus()["policy"], saved)
+        def exercise_capacity(request_id):
+            # Expire the initial advertisement: success must come from the worker's
+            # renewal, not from the announcement published by startpaymaster.
+            announcements = client_node.listpaymasters()
+            sequence = provider.getpaymasterinfo()["announcement_sequence"]
+            expiry = max(entry["expires_at"] for entry in announcements) + 1
+            for test_node in self.nodes:
+                test_node.setmocktime(expiry)
+            self.wait_until(lambda: provider.getpaymasterinfo()["announcement_sequence"] > sequence, timeout=20)
+            self.wait_until(lambda: bool(client.getpaymasteroffers(100)), timeout=20)
+            self.wait_until(accepting_with_shortfall, timeout=20)
+            assert_equal(provider.getpaymasterliquiditystatus()["policy"], saved)
 
-        # Exercise fresh capacity and the exact unsigned offer over Direct P2P.
-        # No payment signature or broadcast is needed for this regression.
-        request_id = "550e8400-e29b-41d4-a716-446655447001"
-        options = {"fee_mode": "paymaster", "request_id": request_id,
-                   "maximum_paymaster_fee_cents": 1, "privacy": "standard",
-                   "selection": "lowest_total_cost", "maximum_provider_attempts": 1}
-        recipient = provider.getdigidollaraddress()
-        poll_at = 0
-        authorization = {}
-        mempool = set(node.getrawmempool())
+            # Exercise fresh capacity and the exact unsigned offer over Direct P2P.
+            # No payment signature or broadcast is needed for this regression.
+            options = {"fee_mode": "paymaster", "request_id": request_id,
+                       "maximum_paymaster_fee_cents": 1, "privacy": "standard",
+                       "selection": "lowest_total_cost", "maximum_provider_attempts": 1}
+            recipient = provider.getdigidollaraddress()
+            poll_at = 0
+            authorization = {}
+            mempool = set(node.getrawmempool())
 
-        def prepare():
-            nonlocal poll_at, authorization
-            if time.monotonic() - poll_at < 0.5:
-                return False
-            poll_at = time.monotonic()
-            authorization = client.senddigidollar(recipient, 100, "", 0, None, "cents", options)
-            return authorization.get("authorization_required", False)
+            def prepare():
+                nonlocal poll_at, authorization
+                if time.monotonic() - poll_at < 0.5:
+                    return False
+                poll_at = time.monotonic()
+                authorization = client.senddigidollar(recipient, 100, "", 0, None, "cents", options)
+                return authorization.get("authorization_required", False)
 
-        self.wait_until(prepare, timeout=30)
-        assert_equal(authorization["authorization_accepted"], False)
-        client.resolvepaymastersession({"request_id": request_id}, "abandon_unsigned")
-        assert_equal(set(node.getrawmempool()), mempool)
-        assert_equal(provider.getpaymasterliquiditystatus()["policy"], saved)
+            self.wait_until(prepare, timeout=30)
+            assert_equal(authorization["authorization_accepted"], False)
+            client.resolvepaymastersession({"request_id": request_id}, "abandon_unsigned")
+            assert_equal(set(node.getrawmempool()), mempool)
+            assert_equal(provider.getpaymasterliquiditystatus()["policy"], saved)
+
+        exercise_capacity("550e8400-e29b-41d4-a716-446655447001")
+
+        assert_equal(provider.lockunspent(True, [{"txid": coin["txid"], "vout": coin["vout"]}]), True)
+        funding = provider.getpaymasterliquiditystatus()["refill_funding"]
+        assert_equal(funding["available_dgb_satoshis"], fee_short)
+        assert_equal(funding["required_dgb_satoshis"], fee_short - 1)
+        exercise_capacity("550e8400-e29b-41d4-a716-446655447002")
 
         # Explicit stop still prevents renewal, despite the remaining capacity.
         provider.stoppaymaster()
