@@ -979,6 +979,49 @@ const char* PoolEntryReleaseBlocker(const CWallet& wallet, WalletBatch& batch,
     return nullptr;
 }
 
+bool CollectOrdinaryProviderChange(const CWallet& wallet, WalletBatch& batch,
+    const ProviderCommitRecord& commit, const CTransaction& transaction,
+    const std::vector<ProviderPoolEntry>& pool, std::optional<DGBSatoshis> threshold,
+    std::vector<ProviderPoolEntry>& ordinary_change, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (transaction.GetHash() != commit.final_txid ||
+        std::count_if(transaction.vout.begin(), transaction.vout.end(), [](const auto& output) { return output.nValue > 0; }) > 1) {
+        error = "PAYMASTER_INVALID_PROVIDER_COMMIT";
+        return false;
+    }
+    // Payments and recoveries have only one positive-value output, the
+    // provider's optional DGB change. DD outputs and metadata have zero DGB.
+    // This records only a negative decision, never new payment capacity.
+    for (uint32_t index{0}; index < transaction.vout.size(); ++index) {
+        const auto& output = transaction.vout[index];
+        // Only a reviewed full release may cover any amount. An otherwise
+        // eligible successor can be missing because a later spend is visible.
+        if (output.nValue <= 0 || (threshold && output.nValue >= threshold->value) ||
+            !(wallet.IsMine(output.scriptPubKey) & ISMINE_SPENDABLE)) continue;
+        const COutPoint outpoint{commit.final_txid, index};
+        if (std::any_of(pool.begin(), pool.end(), [&](const auto& entry) { return entry.outpoint == outpoint; })) continue;
+        ProviderPoolEntry change;
+        const auto status = batch.ReadPaymasterPoolHistoryWithStatus(outpoint, change);
+        if (status == DatabaseReadStatus::FOUND) continue;
+        if (status != DatabaseReadStatus::NOT_FOUND) {
+            error = "PAYMASTER_POOL_HISTORY_READ";
+            return false;
+        }
+        change.outpoint = outpoint;
+        change.purpose = PoolPurpose::OPERATIONAL;
+        change.asset = PoolAsset::DGB;
+        change.state = PoolEntryState::RELEASED;
+        change.script_pub_key = output.scriptPubKey;
+        change.dgb_value = DGBSatoshis{output.nValue};
+        change.origin_commit_key = commit.commit_key;
+        change.updated_at = commit.committed_at;
+        if (!ValidateProviderPoolEntries({change}, error)) return false;
+        ordinary_change.push_back(std::move(change));
+    }
+    return true;
+}
+
 bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expected_plan,
                             int64_t now, PaymasterCapitalRelease& result, std::string& error,
                             bool recovery, bool cancel_uncreated, bool checkpoint_lost)
@@ -1043,9 +1086,29 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
         return tx && wallet.GetTxDepthInMainChain(*tx) > 0;
     };
     std::vector<ProviderCommitRecord> commits;
+    std::vector<ProviderPoolEntry> ordinary_change;
     if (!batch.ListPaymasterProviderCommits(commits)) return fail("PAYMASTER_CAPITAL_DATABASE_READ");
     for (const auto& commit : commits) {
-        if (commit.provider_id != identity.provider_id || confirmed(commit.final_txid)) continue;
+        if (commit.provider_id != identity.provider_id) continue;
+        if (confirmed(commit.final_txid)) {
+            // Older wallets did not record change below the then-current cap.
+            // Freeze that decision in the reviewed release even if the current
+            // policy would accept it on a later restart.
+            // Confirmations identify the non-witness transaction. Validate
+            // the stored bytes independently of the observed witness.
+            CMutableTransaction transaction;
+            try {
+                SpanReader stream{::PROTOCOL_VERSION, commit.final_transaction};
+                stream >> transaction;
+                if (!stream.empty() || Hash(commit.final_transaction) != commit.raw_transaction_hash)
+                    return fail("PAYMASTER_INVALID_PROVIDER_COMMIT");
+            } catch (const std::ios_base::failure&) {
+                return fail("PAYMASTER_INVALID_PROVIDER_COMMIT");
+            }
+            if (!CollectOrdinaryProviderChange(wallet, batch, commit, CTransaction{transaction}, pool,
+                                               /*threshold=*/std::nullopt, ordinary_change, error)) return false;
+            continue;
+        }
         bool settled{false};
         std::optional<PaymasterInputConflictProof> snapshot;
         if (!ReadSettledPaymasterConflict(wallet, batch, commit.final_txid, identity.provider_id,
@@ -1105,9 +1168,9 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
     // record or authorization is written; all prerequisites are rechecked above.
     result.uncreated_maintenance = uncreated_maintenance.size();
     HashWriter plan_hasher;
-    plan_hasher << std::string{"DigiByte Paymaster capital release v3"}
+    plan_hasher << std::string{"DigiByte Paymaster capital release v4"}
         << Params().GenesisBlock().GetHash() << wallet.GetName() << identity.provider_id
-        << settings << liquidity << pool << maintenance << budgets
+        << settings << liquidity << pool << ordinary_change << maintenance << budgets
         << recovery << checkpoint_revision << cancel_uncreated;
     if (unfunded) plan_hasher << std::string{"initial funding without pool"};
     // A release without a usable checkpoint is a separately reviewed action.
@@ -1146,7 +1209,7 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
         batch.TxnAbort();
         return fail("PAYMASTER_CAPITAL_RECOVERY_CHECKPOINT_CHANGED");
     }
-    if (!batch.WritePaymasterProviderPool(pool) ||
+    if (!batch.WritePaymasterProviderPool(pool, /*overwrite=*/true, ordinary_change) ||
         (!uncreated_maintenance.empty() && !batch.WritePaymasterMaintenanceLedger(maintenance)) ||
         (liquidity_status == DatabaseReadStatus::FOUND && !batch.WritePaymasterLiquidityPolicy(liquidity)) ||
         !WritePaymasterProviderBackupReminder(batch, identity, now, error)) {

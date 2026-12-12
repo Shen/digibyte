@@ -1859,7 +1859,7 @@ bool WalletBatch::ReadPaymasterSponsorshipAuthorization(
 
 bool WalletBatch::WritePaymasterProviderPool(
     const std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& entries,
-    bool overwrite)
+    bool overwrite, Span<const DigiDollar::Paymaster::ProviderPoolEntry> ordinary_change)
 {
     using namespace DigiDollar::Paymaster;
     std::string error;
@@ -1891,6 +1891,19 @@ bool WalletBatch::WritePaymasterProviderPool(
         const auto read = ReadPaymasterPoolHistoryWithStatus(outpoint, archived);
         return read == DatabaseReadStatus::FOUND || read == DatabaseReadStatus::NOT_FOUND;
     };
+    // Keep an ordinary change disposition outside the bounded inventory. This
+    // insert-only path can never free a previously protected or archived coin.
+    for (const auto& change : ordinary_change) {
+        const auto matches = [&](const auto& entry) { return entry.outpoint == change.outpoint; };
+        ProviderPoolEntry archived;
+        if (change.state != PoolEntryState::RELEASED || change.purpose != PoolPurpose::OPERATIONAL ||
+            change.asset != PoolAsset::DGB || change.origin_commit_key.IsNull() ||
+            !ValidateProviderPoolEntries({change}, error) ||
+            std::any_of(previous.begin(), previous.end(), matches) || std::any_of(entries.begin(), entries.end(), matches) ||
+            ReadPaymasterPoolHistoryWithStatus(change.outpoint, archived) != DatabaseReadStatus::NOT_FOUND ||
+            !WritePaymasterIC(std::make_pair(std::string{"pmpoolhistory"}, change.outpoint), change, false) ||
+            !WritePaymasterIC(std::string{"pmpoolhistoryversion"}, uint16_t{1}, true)) return fail();
+    }
     for (const auto& old : previous) {
         if (std::any_of(entries.begin(), entries.end(), [&](const auto& entry) { return entry.outpoint == old.outpoint; })) continue;
         // A source can become SPENT and be pruned in the same working copy.

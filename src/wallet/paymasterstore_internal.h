@@ -156,6 +156,12 @@ struct ProviderPoolSuccessorPlan {
     DDCents service_fee;
     DGBSatoshis maximum_network_fee;
 };
+/** Keep change that covers the advertised cap in the pool, even when
+ * temporarily unusable. Older records can lack an advertised policy. */
+inline DGBSatoshis ProviderChangeThreshold(const std::optional<ProviderPolicy>& policy, DGBSatoshis reserved_fee)
+{
+    return policy ? policy->maximum_network_fee : reserved_fee;
+}
 bool RegisterProviderPoolSuccessors(CWallet& wallet, const ProviderPoolSuccessorPlan& plan,
                                     const ProviderCommitRecord& commit,
                                     const CTransaction& transaction,

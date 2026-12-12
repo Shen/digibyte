@@ -400,6 +400,13 @@ struct PaymasterCapitalRelease {
     bool recovery_release{false};
     bool checkpoint_lost{false};
 };
+/** Preserve ordinary wallet change from an exact provider final after
+ * successor selection. Existing inventory and history always take priority. */
+bool CollectOrdinaryProviderChange(const CWallet& wallet, WalletBatch& batch,
+    const DigiDollar::Paymaster::ProviderCommitRecord& commit, const CTransaction& transaction,
+    const std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& pool,
+    std::optional<DigiDollar::Paymaster::DGBSatoshis> threshold,
+    std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& ordinary_change, std::string& error);
 bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expected_plan,
                             int64_t now, PaymasterCapitalRelease& result, std::string& error,
                             bool recovery = false, bool cancel_uncreated = false,

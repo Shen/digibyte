@@ -1893,16 +1893,18 @@ bool PaymasterStore::CommitProviderAlternativeRecoveryFinal(
         error = "PAYMASTER_INVALID_PROVIDER_POLICY";
         return false;
     }
+    const auto successor_policy = policy_status == DatabaseReadStatus::FOUND ? std::optional<ProviderPolicy>{policy} : std::nullopt;
     bool pool_changed{false};
-    if (!RegisterProviderRecoveryPoolSuccessors(m_wallet, recovery, commit,
-            policy_status == DatabaseReadStatus::FOUND ? std::optional<ProviderPolicy>{policy} : std::nullopt,
-            pool, pool_changed, error)) return false;
+    if (!RegisterProviderRecoveryPoolSuccessors(m_wallet, recovery, commit, successor_policy, pool, pool_changed, error)) return false;
+    std::vector<ProviderPoolEntry> ordinary_change;
+    if (!CollectOrdinaryProviderChange(m_wallet, batch, commit, CTransaction{transaction}, pool,
+            ProviderChangeThreshold(successor_policy, recovery.provider_maximum_network_fee), ordinary_change, error)) return false;
 
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
     if (!batch.WritePaymasterAlternativeRecovery(recovery, true) ||
         !batch.WritePaymasterProviderCommit(commit, false) ||
         !batch.WritePaymasterResult(result, false) ||
-        !batch.WritePaymasterProviderPool(pool) ||
+        !batch.WritePaymasterProviderPool(pool, /*overwrite=*/true, ordinary_change) ||
         !batch.WritePaymasterProviderBudgetLedger(budget_ledger) ||
         (finance_changed && !batch.WritePaymasterFinanceEvents(finance, {finance_event}, error))) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");

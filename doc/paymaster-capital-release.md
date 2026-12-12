@@ -70,6 +70,13 @@ eligible entries atomically. Manual coin locks remain respected. Automatic
 refill is disabled and paid maintenance approval revoked; configured targets,
 budgets and history remain. A backup reminder records the material change.
 
+Provider DGB change below the original pool threshold stays ordinary even if
+a later policy would admit it. A reviewed release also records previously
+unassigned change from confirmed commitments in older wallets. These coins
+were already outside the pool and do not increase the release totals. A
+past release without this history cannot be inferred. For such wallets,
+preview and confirm a fresh release before lowering the threshold.
+
 If the reply is lost, inspect actual state. Replaying an obsolete plan can fail
 with `PAYMASTER_CAPITAL_PLAN_CHANGED`; it does not justify creating another
 operation blindly. Review a fresh preview if further release is needed.

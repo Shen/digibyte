@@ -3215,6 +3215,90 @@ BOOST_AUTO_TEST_CASE(capital_release_cancels_only_reviewed_uncreated_funding)
     BOOST_CHECK(m_wallet.mapWallet.empty());
 }
 
+BOOST_AUTO_TEST_CASE(capital_release_records_legacy_ordinary_change_atomically)
+{
+    ScopedPaymasterMockTime clock{2000};
+    SyncWithValidationInterfaceQueue();
+    LOCK(m_wallet.cs_wallet);
+    m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    m_wallet.SetupDescriptorScriptPubKeyMans();
+    m_wallet.SetLastBlockProcessed(1, Params().GenesisBlock().GetHash());
+    ProviderIdentityRecord identity;
+    std::string error;
+    BOOST_REQUIRE(CreatePaymasterIdentity(m_wallet, "Legacy change", 100, identity, error));
+    ProviderPolicy policy;
+    policy.funding_models = FUNDING_MODEL_SPONSORED;
+    policy.fee_rate_bps = 0;
+    policy.min_payment = DDCents{100};
+    policy.max_payment = DDCents{100000};
+    policy.maximum_network_fee = DGBSatoshis{10000000};
+    BOOST_REQUIRE(SetPaymasterProviderPolicy(m_wallet, policy, 101, error));
+
+    // Simulate the old disposition gap for an already confirmed payment.
+    // The operator owns the change and never assigned it to a new slot.
+    CMutableTransaction payment;
+    payment.SetDigiDollarType(::DD_TX_TRANSFER);
+    payment.vin.emplace_back(COutPoint{uint256S("a5"), 0});
+    payment.vout.emplace_back(0, identity.identity_script);
+    payment.vout.emplace_back(10000000, identity.identity_script);
+    payment.vout.emplace_back(0, CScript{} << OP_RETURN << std::vector<unsigned char>{'D', 'D'}
+        << CScriptNum(::DD_TX_TRANSFER) << CScriptNum(100));
+    const auto tx = MakeTransactionRef(payment);
+    BOOST_REQUIRE(m_wallet.AddToWallet(tx, TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
+    const COutPoint change{tx->GetHash(), 1};
+    ProviderCommitRecord commit;
+    commit.commit_key = uint256S("c1");
+    commit.provider_id = identity.provider_id;
+    commit.quote_id = uint256S("c2");
+    commit.template_commitment = uint256S("c3");
+    commit.final_txid = tx->GetHash();
+    CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+    stream << *tx;
+    const auto bytes = MakeUCharSpan(stream);
+    commit.final_transaction.assign(bytes.begin(), bytes.end());
+    commit.raw_transaction_hash = Hash(commit.final_transaction);
+    commit.provider_inputs = {payment.vin.front().prevout};
+    commit.committed_at = 110;
+    commit.retry_until = 210;
+    WalletBatch batch{m_wallet.GetDatabase()};
+    BOOST_REQUIRE(batch.WritePaymasterProviderPool({}));
+    BOOST_REQUIRE(batch.WritePaymasterProviderCommit(commit));
+
+    auto& database = GetMockableDatabase(m_wallet);
+    const auto before = database.m_records;
+    std::vector<ProviderPoolEntry> ordinary;
+    // At the lower cap the exact-fee change is a slot. Its absence from a
+    // pool snapshot alone cannot authorize an implicit release.
+    BOOST_REQUIRE(CollectOrdinaryProviderChange(m_wallet, batch, commit, *tx, {}, policy.maximum_network_fee, ordinary, error));
+    BOOST_CHECK(ordinary.empty());
+    BOOST_REQUIRE(CollectOrdinaryProviderChange(m_wallet, batch, commit, *tx, {}, DGBSatoshis{20000000}, ordinary, error));
+    BOOST_REQUIRE_EQUAL(ordinary.size(), 1U);
+    BOOST_CHECK(ordinary.front().outpoint == change);
+    BOOST_CHECK(ordinary.front().state == PoolEntryState::RELEASED);
+    PaymasterCapitalRelease plan;
+    BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(m_wallet, false, {}, 2000, plan, error), error);
+    const auto reviewed = plan.plan_id;
+    BOOST_CHECK_EQUAL(plan.entries, 0U);
+    BOOST_CHECK_EQUAL(plan.dgb_satoshis, 0);
+    BOOST_CHECK(database.m_records == before);
+    database.FailWriteAt(1);
+    BOOST_CHECK(!ReleasePaymasterCapital(m_wallet, true, reviewed, 2000, plan, error));
+    database.ClearFailureInjection();
+    BOOST_CHECK(database.m_records == before);
+    ProviderPoolEntry disposition;
+    BOOST_CHECK(batch.ReadPaymasterPoolHistoryWithStatus(change, disposition) == DatabaseReadStatus::NOT_FOUND);
+    BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(m_wallet, true, reviewed, 2000, plan, error), error);
+    BOOST_REQUIRE(batch.ReadPaymasterPoolHistoryWithStatus(change, disposition) == DatabaseReadStatus::FOUND);
+    BOOST_CHECK(disposition.state == PoolEntryState::RELEASED);
+    BOOST_CHECK(disposition.origin_commit_key == commit.commit_key);
+    BOOST_CHECK_EQUAL(disposition.dgb_value.value, 10000000);
+    BOOST_CHECK(!IsPaymasterInputReserved(m_wallet, change));
+    BOOST_CHECK(batch.ReadPaymasterPoolHistoryWithStatus(COutPoint{tx->GetHash(), 0}, disposition) == DatabaseReadStatus::NOT_FOUND);
+    BOOST_REQUIRE(ReleasePaymasterCapital(m_wallet, false, {}, 2000, plan, error));
+    BOOST_CHECK(plan.plan_id != reviewed);
+    BOOST_CHECK_EQUAL(plan.entries, 0U);
+}
+
 BOOST_AUTO_TEST_CASE(capital_release_is_reviewed_atomic_and_fail_closed)
 {
     ScopedPaymasterMockTime clock{2000};

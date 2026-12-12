@@ -798,9 +798,7 @@ bool RegisterProviderPoolSuccessors(CWallet& wallet, const ProviderPoolSuccessor
             return false;
         }
         const CAmount output_value = transaction.vout[*output_index].nValue;
-        const CAmount minimum_capacity = policy
-            ? policy->maximum_network_fee.value
-            : plan.maximum_network_fee.value;
+        const CAmount minimum_capacity = ProviderChangeThreshold(policy, plan.maximum_network_fee).value;
         if (output_value >= minimum_capacity && output_value > 0) {
             ProviderPoolEntry successor;
             successor.outpoint = COutPoint{commit.final_txid, *output_index};

@@ -756,7 +756,8 @@ public:
         DigiDollar::Paymaster::SponsorshipAuthorizationRecord& authorization);
     bool WritePaymasterProviderPool(
         const std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& entries,
-        bool overwrite = true);
+        bool overwrite = true,
+        Span<const DigiDollar::Paymaster::ProviderPoolEntry> ordinary_change = {});
     bool ReadPaymasterProviderPool(
         std::vector<DigiDollar::Paymaster::ProviderPoolEntry>& entries);
     DatabaseReadStatus ReadPaymasterProviderPoolWithStatus(

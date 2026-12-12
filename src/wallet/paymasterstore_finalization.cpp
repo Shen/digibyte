@@ -970,6 +970,9 @@ bool PaymasterStore::CommitProviderFinalTransaction(
             pool_entries, pool_changed, error)) {
         return false;
     }
+    std::vector<ProviderPoolEntry> ordinary_change;
+    if (!CollectOrdinaryProviderChange(m_wallet, batch, commit, transaction, pool_entries,
+            ProviderChangeThreshold(successor_policy, attempt.provider_manifest.maximum_network_fee), ordinary_change, error)) return false;
 
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
     if (!batch.WritePaymasterProviderCommit(commit, false) ||
@@ -992,7 +995,8 @@ bool PaymasterStore::CommitProviderFinalTransaction(
                 pool_changed = true;
             }
         }
-        if (pool_changed && !batch.WritePaymasterProviderPool(pool_entries)) {
+        if ((pool_changed || !ordinary_change.empty()) &&
+            !batch.WritePaymasterProviderPool(pool_entries, /*overwrite=*/true, ordinary_change)) {
             return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
         }
     }
@@ -1180,6 +1184,9 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
 
     bool pool_changed{false};
     if (!RegisterProviderPoolSuccessors(m_wallet, attempt, commit, *transaction, policy, pool, pool_changed, error)) return false;
+    std::vector<ProviderPoolEntry> ordinary_change;
+    if (!CollectOrdinaryProviderChange(m_wallet, batch, commit, *transaction, pool,
+            policy.maximum_network_fee, ordinary_change, error)) return false;
     for (ProviderPoolEntry& entry : pool) {
         if (entry.reservation_id != commit.commit_key || entry.origin_commit_key == commit.commit_key) continue;
         entry.state = PoolEntryState::COMMITTED;
@@ -1195,7 +1202,8 @@ bool PaymasterStore::RecordConfirmedProviderFirstPayment(const uint256& attempt_
     session.updated_at = std::max(session.updated_at, now);
     if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
     if (!batch.WritePaymasterAttempt(attempt) || !batch.WritePaymasterSession(session) ||
-        !batch.WritePaymasterProviderCommit(commit, switching) || !batch.WritePaymasterProviderPool(pool) ||
+        !batch.WritePaymasterProviderCommit(commit, switching) ||
+        !batch.WritePaymasterProviderPool(pool, /*overwrite=*/true, ordinary_change) ||
         !batch.WritePaymasterProviderBudgetLedger(budget) ||
         (finance_changed && !batch.WritePaymasterFinanceEvents(finance_ledger, {finance_event}, error))) {
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
