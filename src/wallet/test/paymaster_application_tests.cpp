@@ -1818,6 +1818,22 @@ BOOST_FIXTURE_TEST_CASE(concurrent_replenishment_retains_one_current_budget_plan
     initial.accounting_time_high_water = GetTime();
     BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterLiquidityPolicy(policy));
     BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterMaintenanceLedger(initial));
+
+    std::string mode_error;
+    BOOST_CHECK(!RunAutomaticDGBReplenishment(m_wallet, policy, 0, 1, mode_error));
+    BOOST_CHECK_EQUAL(mode_error, "PAYMASTER_PROVIDER_SETTINGS_NOT_FOUND");
+    ProviderMaintenanceLedger unchanged;
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.ReadPaymasterMaintenanceLedger(unchanged));
+    BOOST_CHECK(unchanged.records.empty());
+    ProviderPolicy saved_offer;
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.ReadPaymasterPolicy(saved_offer));
+    ProviderSettings settings;
+    settings.enabled = true;
+    settings.operation_mode = ProviderOperationMode::AUTOMATIC;
+    settings.policy_hash = GetProviderPolicyHash(saved_offer);
+    settings.updated_at = GetTime();
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterSettings(settings));
+
     std::array<bool, 2> results{};
     std::array<std::string, 2> errors;
     std::array<std::thread, 2> workers;
