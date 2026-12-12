@@ -470,7 +470,7 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
             proof_lease.Messages(), recovery.recovery_provider_id,
             recovery.capacity_request.request_id,
             recovery.capacity_request.session_id, recovery.client_nonce);
-        if (proofs.empty()) {
+        if (proofs.empty() && recovery.capacity_proof_claim_candidate.empty()) {
             RecoveryQueueState queue;
             if (!QueueRecoveryMessage(
                     context, wallet, recovery, recovery.capacity_request, now,
@@ -493,8 +493,16 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
             throw ApplicationError(ErrorKind::WALLET,
                                "PAYMASTER_CAPACITY_EQUIVOCATION");
         }
-        std::optional<PaymasterCapacityProof> accepted_proof;
+        std::optional<ValidatedClientCapacity> accepted;
         std::string rejected_proof_error;
+        const auto validate = [&](const std::vector<unsigned char>& encoded) {
+            return ValidateClientCapacityCandidate(encoded, recovery.capacity_request,
+                                                   recovery.recovery_provider_identity_key,
+                                                   *node->chainman, now, rejected_proof_error);
+        };
+        // Acknowledge only live messages. Maintenance may already have saved
+        // and acknowledged the sole proof while this recovery was pending.
+        if (proofs.empty()) accepted = validate(recovery.capacity_proof_claim_candidate);
         for (const DirectMessage& direct : proofs) {
             const auto* proof =
                 std::get_if<PaymasterCapacityProof>(&direct.payload);
@@ -538,46 +546,23 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
                                    "PAYMASTER_ALTERNATIVE_RECOVERY_NOT_FOUND");
             }
 
-            std::string proof_error;
-            if (!ValidateCapacityProofAgainstChainstate(
-                    *proof, recovery.capacity_request,
-                    recovery.recovery_provider_identity_key, *node->chainman,
-                    now, proof_error)) {
+            accepted = validate(encoded_proof);
+            if (!accepted) {
                 if (!AcknowledgeRejectedDirectMessage(
                         *context.paymaster, direct, error)) {
                     throw ApplicationError(ErrorKind::WALLET, error);
                 }
-                rejected_proof_error =
-                    proof_error.empty() ? "PAYMASTER_INVALID_CAPACITY_PROOF" : std::move(proof_error);
                 continue;
             }
-            accepted_proof = *proof;
             break;
         }
-        if (!accepted_proof) {
-            throw ApplicationError(
-                ErrorKind::INVALID_INPUT,
-                rejected_proof_error.empty() ? "PAYMASTER_INVALID_CAPACITY_PROOF" : rejected_proof_error);
+        if (!accepted) {
+            throw ApplicationError(ErrorKind::INVALID_INPUT, rejected_proof_error);
         }
-        const PaymasterCapacityProof& proof = *accepted_proof;
-        const std::vector<unsigned char> first_capacity_proof =
-            SerializeCapacityProof(proof);
-        recovery.capacity_snapshot.snapshot_id = proof.snapshot_id;
-        recovery.capacity_snapshot.resource_commitment =
-            GetCapacityResourceCommitment(proof);
+        const PaymasterCapacityProof& proof = accepted->proof;
+        recovery.capacity_snapshot = std::move(accepted->snapshot);
         recovery.capacity_snapshot.session_id = recovery.session_id;
         recovery.capacity_snapshot.attempt_id = recovery.recovery_id;
-        recovery.capacity_snapshot.provider_id = proof.provider_id;
-        recovery.capacity_snapshot.client_nonce = proof.client_nonce;
-        recovery.capacity_snapshot.funding_model = proof.funding_model;
-        recovery.capacity_snapshot.requires_carrier =
-            proof.requires_carrier;
-        recovery.capacity_snapshot.request_hash =
-            Hash(SerializeCapacityRequest(recovery.capacity_request));
-        recovery.capacity_snapshot.capacity_proof = first_capacity_proof;
-        recovery.capacity_snapshot.created_at = proof.created_at;
-        recovery.capacity_snapshot.expires_at = proof.expires_at;
-        recovery.capacity_snapshot.validated_at = now;
 
         DigiDollarWallet* dd_wallet = wallet.GetDDWallet();
         CAmount total_dd{0};
@@ -663,7 +648,7 @@ ClientRecoveryResult ResolveAlternativePaymasterRecovery(
                 "Wallet unlock is required for alternative recovery");
         }
         if (!DrainPendingAlternativeRecoveryCapacityEquivocations(
-                *context.paymaster, store, recovery, first_capacity_proof,
+                *context.paymaster, store, recovery, recovery.capacity_snapshot.capacity_proof,
                 error)) {
             throw ApplicationError(ErrorKind::WALLET, error);
         }

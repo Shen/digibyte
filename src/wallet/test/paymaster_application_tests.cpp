@@ -181,6 +181,76 @@ BOOST_FIXTURE_TEST_CASE(client_fee_observation_and_rpc_reject_free_offer_above_d
     BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == corrupt_records);
 }
 
+BOOST_FIXTURE_TEST_CASE(client_capacity_candidate_requires_current_chain_and_exact_request, WalletTestingSetup)
+{
+    const int64_t now = GetTime();
+    CKey key;
+    key.MakeNewKey(true);
+    const XOnlyPubKey identity{key.GetPubKey()};
+    CMutableTransaction funding;
+    funding.vin.emplace_back(COutPoint{uint256S("ab11"), 0});
+    funding.vout.emplace_back(COIN, GetScriptForDestination(WitnessV1Taproot{identity}));
+    const COutPoint outpoint{CTransaction{funding}.GetHash(), 0};
+    auto& chainman = *m_node.chainman;
+    const auto* tip = WITH_LOCK(cs_main, return chainman.ActiveChain().Tip());
+    BOOST_REQUIRE(tip);
+
+    PaymasterCapacityRequest request;
+    request.genesis_hash = Params().GenesisBlock().GetHash();
+    request.request_id = "550e8400-e29b-41d4-a716-446655447001";
+    request.session_id = uint256S("ab12");
+    request.client_nonce = uint256S("ab13");
+    request.provider_id = GetPaymasterId(identity);
+    request.created_at = now;
+    request.expires_at = now + 60;
+    PaymasterCapacityProof proof;
+    proof.genesis_hash = request.genesis_hash;
+    proof.request_id = request.request_id;
+    proof.session_id = request.session_id;
+    proof.client_nonce = request.client_nonce;
+    proof.provider_id = request.provider_id;
+    proof.funding_model = request.funding_model;
+    proof.snapshot_id = uint256S("ab14");
+    proof.created_at = now;
+    proof.expires_at = now + 30;
+    proof.liquidity_slots.resize(1);
+    auto& input = proof.liquidity_slots.front().dgb_inputs.emplace_back();
+    input.input = {outpoint, funding, DGBSatoshis{COIN}};
+    input.control_proof.reference_block = tip->GetBlockHash();
+    input.control_proof.expires_at = proof.expires_at;
+    input.control_proof.signature.resize(64);
+    BOOST_REQUIRE(key.SignSchnorr(GetCapacityControlHash(proof, outpoint, proof.expires_at),
+                                  input.control_proof.signature, nullptr, uint256{}));
+    proof.identity_signature.resize(64);
+    BOOST_REQUIRE(key.SignSchnorr(GetCapacityProofSignatureHash(proof), proof.identity_signature, nullptr, uint256{}));
+    const auto encoded = SerializeCapacityProof(proof);
+    std::string error;
+    // A genuine signed claim alone cannot establish that its slot is unspent.
+    BOOST_CHECK(!ValidateClientCapacityCandidate(encoded, request, identity, chainman, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_CAPACITY_DGB_CHAINSTATE");
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().CoinsTip().AddCoin(outpoint, Coin{funding.vout.front(), tip->nHeight, false}, false);
+    }
+    const auto live = ValidateClientCapacityCandidate(encoded, request, identity, chainman, now + 1, error);
+    BOOST_REQUIRE_MESSAGE(live, error);
+    BOOST_CHECK(live->snapshot.capacity_proof == encoded);
+    BOOST_CHECK(live->snapshot.request_hash == Hash(SerializeCapacityRequest(request)));
+    BOOST_CHECK_EQUAL(live->snapshot.validated_at, now + 1);
+    BOOST_CHECK(!ValidateClientCapacityCandidate(encoded, request, identity, chainman, proof.expires_at, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_CAPACITY_LIMITS");
+    auto changed = request;
+    changed.client_nonce = uint256S("ab15");
+    BOOST_CHECK(!ValidateClientCapacityCandidate(encoded, changed, identity, chainman, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPACITY_BINDING_MISMATCH");
+    auto corrupt = encoded;
+    corrupt.push_back(0);
+    BOOST_CHECK(!ValidateClientCapacityCandidate(corrupt, request, identity, chainman, now, error));
+    proof.identity_signature[0] ^= 1;
+    BOOST_CHECK(!ValidateClientCapacityCandidate(SerializeCapacityProof(proof), request, identity, chainman, now, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_CAPACITY_IDENTITY_SIGNATURE");
+}
+
 BOOST_AUTO_TEST_CASE(provider_announcement_refresh_preserves_admitted_work_only)
 {
     ProviderReadiness readiness;

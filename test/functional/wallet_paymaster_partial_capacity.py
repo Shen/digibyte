@@ -83,7 +83,7 @@ class PaymasterPartialCapacityTest(DigiByteTestFramework):
         assert_equal(info["liquidity"]["refill_funding"]["available_dgb_satoshis"], 0)
         self.wait_until(lambda: bool(client.getpaymasteroffers(100)))
 
-        def exercise_capacity(request_id):
+        def exercise_capacity(request_id, *, run_maintenance=False):
             # Expire the initial advertisement: success must come from the worker's
             # renewal, not from the announcement published by startpaymaster.
             announcements = client_node.listpaymasters()
@@ -106,21 +106,41 @@ class PaymasterPartialCapacityTest(DigiByteTestFramework):
             authorization = {}
             mempool = set(node.getrawmempool())
 
+            def send():
+                return client.senddigidollar(recipient, 100, "", 0, None, "cents", options)
+
+            if run_maintenance:
+                # Pause the client after the capacity request, before accepting
+                # its proof. Maintenance may persist the evidence and remove
+                # the inbox copy. It must neither sign nor strand the order.
+                self.log.info("Run client maintenance between capacity delivery and acceptance")
+                self.wait_until(lambda: send().get("queued", False), timeout=30)
+                self.wait_until(lambda: provider.getpaymasterinfo()["pool"]["activity"]["capacity_requests"] == 1)
+                client_node.mockscheduler(31)
+                client_node.syncwithvalidationinterfacequeue()
+                pending = client.getdigidollarsendsession({"request_id": request_id})
+                assert_equal(pending["session_state"], "INPUTS_RESERVED")
+                assert_equal(pending["authorization_required"], False)
+                assert "authorization_commitment" not in pending and "psbt" not in pending
+                assert_equal(pending["provider_attempts"], 1)
+
             def prepare():
                 nonlocal poll_at, authorization
                 if time.monotonic() - poll_at < 0.5:
                     return False
                 poll_at = time.monotonic()
-                authorization = client.senddigidollar(recipient, 100, "", 0, None, "cents", options)
+                authorization = send()
                 return authorization.get("authorization_required", False)
 
             self.wait_until(prepare, timeout=30)
             assert_equal(authorization["authorization_accepted"], False)
+            assert_equal(authorization["provider_attempts"], 1)
+            assert authorization["capacity_snapshot_id"]
             client.resolvepaymastersession({"request_id": request_id}, "abandon_unsigned")
             assert_equal(set(node.getrawmempool()), mempool)
             assert_equal(provider.getpaymasterliquiditystatus()["policy"], saved)
 
-        exercise_capacity("550e8400-e29b-41d4-a716-446655447001")
+        exercise_capacity("550e8400-e29b-41d4-a716-446655447001", run_maintenance=True)
 
         assert_equal(provider.lockunspent(True, [{"txid": coin["txid"], "vout": coin["vout"]}]), True)
         funding = provider.getpaymasterliquiditystatus()["refill_funding"]

@@ -171,6 +171,17 @@ std::vector<unsigned char> SerializeCapacityRequest(
     const DigiDollar::Paymaster::PaymasterCapacityRequest& request);
 std::vector<unsigned char> SerializeCapacityProof(
     const DigiDollar::Paymaster::PaymasterCapacityProof& proof);
+struct ValidatedClientCapacity {
+    DigiDollar::Paymaster::PaymasterCapacityProof proof;
+    DigiDollar::Paymaster::ValidatedCapacitySnapshot snapshot;
+};
+/** Live and staged proofs require the same current chain and request checks.
+ * The wallet store still binds the snapshot to its payment or recovery. */
+std::optional<ValidatedClientCapacity> ValidateClientCapacityCandidate(
+    const std::vector<unsigned char>& encoded,
+    const DigiDollar::Paymaster::PaymasterCapacityRequest& request,
+    const XOnlyPubKey& identity, const ChainstateManager& chainman,
+    int64_t now, std::string& error);
 std::vector<DigiDollar::Paymaster::DirectMessage> SelectCapacityProofMessages(
     const std::vector<DigiDollar::Paymaster::DirectMessage>& messages,
     const DigiDollar::Paymaster::PaymasterId& provider_id,

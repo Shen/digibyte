@@ -431,6 +431,36 @@ std::vector<unsigned char> SerializeCapacityProof(
     return {bytes.begin(), bytes.end()};
 }
 
+std::optional<ValidatedClientCapacity> ValidateClientCapacityCandidate(
+    const std::vector<unsigned char>& encoded, const PaymasterCapacityRequest& request,
+    const XOnlyPubKey& identity, const ChainstateManager& chainman,
+    int64_t now, std::string& error)
+{
+    error.clear();
+    ValidatedClientCapacity result;
+    auto& proof = result.proof;
+    if (request.genesis_hash != Params().GenesisBlock().GetHash() ||
+        !paymaster_store::internal::DecodeCanonicalCapacityProof(encoded, proof) ||
+        !ValidateCapacityProofAgainstChainstate(proof, request, identity, chainman, now, error)) {
+        if (error.empty()) error = "PAYMASTER_INVALID_CAPACITY_PROOF";
+        return std::nullopt;
+    }
+
+    auto& snapshot = result.snapshot;
+    snapshot.snapshot_id = proof.snapshot_id;
+    snapshot.resource_commitment = GetCapacityResourceCommitment(proof);
+    snapshot.provider_id = proof.provider_id;
+    snapshot.client_nonce = proof.client_nonce;
+    snapshot.funding_model = proof.funding_model;
+    snapshot.requires_carrier = proof.requires_carrier;
+    snapshot.request_hash = Hash(SerializeCapacityRequest(request));
+    snapshot.capacity_proof = encoded;
+    snapshot.created_at = proof.created_at;
+    snapshot.expires_at = proof.expires_at;
+    snapshot.validated_at = now;
+    return result;
+}
+
 std::vector<DigiDollar::Paymaster::DirectMessage>
 SelectCapacityProofMessages(
     const std::vector<DigiDollar::Paymaster::DirectMessage>& messages,

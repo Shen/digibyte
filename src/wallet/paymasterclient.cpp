@@ -368,8 +368,6 @@ bool TryCommitClientCapacityProof(
 {
     const auto& provider_id = input.provider_id;
     const auto& request_id = input.request_id;
-    PaymasterCapacityProof capacity_proof;
-    bool capacity_ready{false};
     // Persist a simultaneously queued signed conflict before the
     // acceptance loop can discard either locally invalid proof.
     if (!DrainClientAttemptEquivocations(
@@ -396,7 +394,18 @@ bool TryCommitClientCapacityProof(
         throw ApplicationError(ErrorKind::WALLET,
                            "PAYMASTER_CAPACITY_EQUIVOCATION");
     }
+    std::optional<ValidatedClientCapacity> accepted;
     std::string rejected_proof_error;
+    const auto validate = [&](const std::vector<unsigned char>& encoded) {
+        return ValidateClientCapacityCandidate(encoded, capacity_request, attempt.provider_identity_key,
+                                               chainman, now, rejected_proof_error);
+    };
+    // Periodic maintenance can persist the signed claim and retire the inbox
+    // copy before this RPC. A staged proof is still subject to fresh checks.
+    if (proofs.empty()) {
+        if (attempt.capacity_proof_claim_candidate.empty()) return false;
+        accepted = validate(attempt.capacity_proof_claim_candidate);
+    }
     for (const DirectMessage& direct : proofs) {
         const auto* received =
             std::get_if<PaymasterCapacityProof>(&direct.payload);
@@ -441,46 +450,25 @@ bool TryCommitClientCapacityProof(
                                "PAYMASTER_ATTEMPT_NOT_FOUND");
         }
 
-        std::string proof_error;
-        if (!ValidateCapacityProofAgainstChainstate(
-                *received, capacity_request,
-                attempt.provider_identity_key, chainman,
-                now, proof_error)) {
+        accepted = validate(encoded_proof);
+        if (!accepted) {
             if (!AcknowledgeRejectedDirectMessage(
                     manager, direct, error)) {
                 throw ApplicationError(ErrorKind::WALLET, error);
             }
-            rejected_proof_error =
-                proof_error.empty() ? "PAYMASTER_INVALID_CAPACITY_PROOF" : std::move(proof_error);
             continue;
         }
-        capacity_proof = *received;
-        ValidatedCapacitySnapshot snapshot;
-        snapshot.snapshot_id = capacity_proof.snapshot_id;
-        snapshot.resource_commitment =
-            GetCapacityResourceCommitment(capacity_proof);
-        snapshot.provider_id = capacity_proof.provider_id;
-        snapshot.client_nonce = capacity_proof.client_nonce;
-        snapshot.funding_model = capacity_proof.funding_model;
-        snapshot.requires_carrier = capacity_proof.requires_carrier;
-        snapshot.request_hash = Hash(attempt.capacity_request);
-        snapshot.capacity_proof = SerializeCapacityProof(capacity_proof);
-        snapshot.created_at = capacity_proof.created_at;
-        snapshot.expires_at = capacity_proof.expires_at;
-        snapshot.validated_at = now;
-        if (!store.CommitValidatedCapacitySnapshot(
-                request_id, attempt.attempt_id, snapshot, now, error) ||
-            !store.GetAttempt(attempt.attempt_id, attempt)) {
-            throw ApplicationError(ErrorKind::WALLET, error);
-        }
-        capacity_ready = true;
         break;
     }
-    if (!capacity_ready && !rejected_proof_error.empty()) {
-        throw ApplicationError(ErrorKind::INVALID_INPUT,
-                           rejected_proof_error);
+    if (!accepted) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, rejected_proof_error);
     }
-    return capacity_ready;
+    if (!store.CommitValidatedCapacitySnapshot(
+            request_id, attempt.attempt_id, std::move(accepted->snapshot), now, error) ||
+        !store.GetAttempt(attempt.attempt_id, attempt)) {
+        throw ApplicationError(ErrorKind::WALLET, error);
+    }
+    return true;
 }
 
 bool TryCommitClientQuoteResponse(

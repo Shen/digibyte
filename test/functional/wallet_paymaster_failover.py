@@ -290,7 +290,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                 prepared = recovery
                 return True
             assert recovery["phase"] in ("capacity_pending", "request_ready"), recovery
-            wait_for_paymaster_idle(self, alternate.processpaymasterrequests)
+            handled = wait_for_paymaster_idle(self, alternate.processpaymasterrequests)
+            if handled.get("message_type") == "capacity":
+                # A maintenance pass may consume the only live proof before
+                # the next recovery poll. The return still needs fresh approval.
+                client_node.mockscheduler(31)
+                client_node.syncwithvalidationinterfacequeue()
             return False
 
         self.wait_until(recovery_prepared)
