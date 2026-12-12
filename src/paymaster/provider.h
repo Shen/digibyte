@@ -1108,6 +1108,10 @@ bool IsActiveProviderPoolState(PoolEntryState state);
  * full 99-cent headroom. This is eligibility for new work, never a reason to
  * release a protected carrier or change an already bound Capacity snapshot. */
 bool IsProviderCarrierUsable(DDCents carrier, const ProviderPolicy* policy = nullptr);
+/** Readiness of one validated pool entry for new work, including wallet vetoes. */
+bool IsProviderPoolEntryReady(const ProviderPoolEntry& entry, const ProviderPolicy& policy,
+                              int32_t tip_height, int32_t minimum_confirmations,
+                              const std::set<COutPoint>& unavailable_inputs);
 ProviderPoolTargets ProviderLiquidityTargets(const ProviderLiquidityPolicy& policy);
 bool ValidateProviderLiquidityPolicy(const ProviderLiquidityPolicy& policy,
                                      std::string& error);

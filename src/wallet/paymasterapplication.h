@@ -12,6 +12,7 @@
 #include <wallet/digidollarwallet.h>
 #include <wallet/spend.h>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -50,6 +51,8 @@ struct PoolRetirementMaintenanceAuthority {
     uint256 provider_policy_hash;
     std::optional<int64_t> liquidity_revision;
     std::vector<DigiDollar::Paymaster::ProviderPoolEntry> sources;
+    /** Confirmed usable slots retained by the reviewed reduction. */
+    std::map<COutPoint, DigiDollar::Paymaster::ProviderMaintenanceOutput> retained_ready;
     DigiDollar::Paymaster::DGBSatoshis maximum_fee;
 };
 using ProviderMaintenanceAuthority = std::variant<FiniteSetupMaintenanceAuthority,

@@ -2877,8 +2877,13 @@ BOOST_AUTO_TEST_CASE(rebalance_saved_targets_preserve_underfilled_categories)
     // Empty, all underfilled, DGB excess with DD missing, DD excess with DGB
     // missing, and excess in both admission categories with no operating slots.
     for (const auto& counts : {std::vector<int>{0, 0, 0, 0}, {1, 1, 1, 1},
-                              {4, 0, 0, 0}, {0, 0, 4, 0}, {4, 0, 4, 0}}) {
+                              {4, 0, 0, 0}, {0, 0, 4, 0}, {4, 0, 4, 0}, {0, 0, 0, 4}}) {
         std::vector<ProviderPoolEntry> entries;
+        if (counts[3] > 3) {
+            // The largest carrier cannot receive even the first fee cent.
+            policy.fee_rate_bps = 50;
+            BOOST_REQUIRE(SetPaymasterProviderPolicy(provider_wallet, policy, 103, error));
+        }
         {
             LOCK(provider_wallet.cs_wallet);
             const auto destination = provider_wallet.GetNewDestination(OutputType::BECH32M, "pool bookkeeping fixture");
@@ -2892,6 +2897,7 @@ BOOST_AUTO_TEST_CASE(rebalance_saved_targets_preserve_underfilled_categories)
                     entry.asset = category < 2 ? PoolAsset::DGB : PoolAsset::DD_CARRIER;
                     entry.dgb_value = DGBSatoshis{category < 2 ? 20000000 : 0};
                     entry.carrier_value = DDCents{category < 2 ? 0 : 100};
+                    if (category == 3 && i == 3) entry.carrier_value = DDCents{MAX_DD_OUTPUT_CENTS};
                     entry.script_pub_key = GetScriptForDestination(*destination);
                     entry.outpoint.n = funding.vout.size();
                     entry.confirmation_height = 1;
@@ -2925,13 +2931,14 @@ BOOST_AUTO_TEST_CASE(rebalance_saved_targets_preserve_underfilled_categories)
             const auto preview = invoke(options);
             const int dgb = std::max(0, counts[0] - 3);
             const int dd = dgb_only ? 0 : std::max(0, counts[2] - 3);
+            const int full = dgb_only ? 0 : std::max(0, counts[3] - 3);
             BOOST_CHECK_EQUAL(preview.find_value("retired_admission_dgb_slots").getInt<int>(), dgb);
             BOOST_CHECK_EQUAL(preview.find_value("retired_admission_carrier_slots").getInt<int>(), dd);
             BOOST_CHECK_EQUAL(preview.find_value("retired_operational_dgb_slots").getInt<int>(), 0);
-            BOOST_CHECK_EQUAL(preview.find_value("retired_operational_carrier_slots").getInt<int>(), 0);
+            BOOST_CHECK_EQUAL(preview.find_value("retired_operational_carrier_slots").getInt<int>(), full);
             BOOST_CHECK_EQUAL(preview.find_value("retired_dgb_satoshis").getInt<int64_t>(), dgb * 20000000);
-            BOOST_CHECK_EQUAL(preview.find_value("retired_carrier_cents").getInt<int64_t>(), dd * 100);
-            BOOST_CHECK_EQUAL(preview.find_value("maximum_total_fee_satoshis").getInt<int64_t>(), (dgb + dd) * 1000000);
+            BOOST_CHECK_EQUAL(preview.find_value("retired_carrier_cents").getInt<int64_t>(), dd * 100 + full * MAX_DD_OUTPUT_CENTS);
+            BOOST_CHECK_EQUAL(preview.find_value("maximum_total_fee_satoshis").getInt<int64_t>(), (dgb + dd + full) * 1000000);
             BOOST_CHECK(GetMockableDatabase(provider_wallet).m_records == before);
             auto stale = options;
             stale.pushKV("expected_liquidity_updated_at", 101);
@@ -2942,7 +2949,7 @@ BOOST_AUTO_TEST_CASE(rebalance_saved_targets_preserve_underfilled_categories)
             BOOST_CHECK_EXCEPTION(invoke(stale), UniValue, [](const UniValue& e) {
                 return e.find_value("message").get_str() == "PAYMASTER_LIQUIDITY_POLICY_CHANGED";
             });
-            if (dgb == 0 && dd == 0) {
+            if (dgb == 0 && dd == 0 && full == 0) {
                 options.pushKV("execute", true);
                 options.pushKV("plan_id", preview.find_value("plan_id"));
                 BOOST_CHECK(invoke(options).find_value("executed").isFalse());
@@ -7189,6 +7196,7 @@ BOOST_AUTO_TEST_CASE(retirement_execution_rechecks_saved_configuration_without_t
     CMutableTransaction funding;
     funding.vin.emplace_back(COutPoint{uint256S("f3"), 0});
     funding.vout.emplace_back(COIN, identity.identity_script);
+    funding.vout.emplace_back(COIN, identity.identity_script);
     BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding),
         TxStateConfirmed{Params().GenesisBlock().GetHash(), 1, 0}));
     ProviderPoolEntry source;
@@ -7198,13 +7206,17 @@ BOOST_AUTO_TEST_CASE(retirement_execution_rechecks_saved_configuration_without_t
     source.script_pub_key = identity.identity_script;
     source.confirmation_height = 1;
     source.updated_at = 1000;
-    BOOST_REQUIRE(SetPaymasterProviderPoolEntries(wallet, {source}, error));
+    auto retained = source;
+    retained.outpoint.n = 1;
+    BOOST_REQUIRE(SetPaymasterProviderPoolEntries(wallet, {source, retained}, error));
     paymaster_app::PoolRetirementMaintenanceAuthority authority;
     authority.provider_id = identity.provider_id;
     authority.reviewed_plan = uint256::ONE;
     authority.provider_policy_hash = GetProviderPolicyHash(offer);
     authority.liquidity_revision = liquidity.updated_at;
     authority.sources = {source};
+    authority.retained_ready.emplace(retained.outpoint, ProviderMaintenanceOutput{
+        retained.purpose, retained.asset, retained.script_pub_key, retained.dgb_value, retained.carrier_value});
     authority.maximum_fee = DGBSatoshis{20000000};
     paymaster_app::DGBMaintenanceTransfer transfer;
     CTxDestination destination;
@@ -7230,6 +7242,19 @@ BOOST_AUTO_TEST_CASE(retirement_execution_rechecks_saved_configuration_without_t
     BOOST_CHECK_EQUAL(error, "PAYMASTER_LIQUIDITY_POLICY_CHANGED");
     BOOST_CHECK(transactions.empty());
     BOOST_CHECK(GetMockableDatabase(wallet).m_records == changed_liquidity);
+    // Both the reviewed source and the current policy still match. A new
+    // veto on the retained coin must nevertheless prevent signing.
+    authority.liquidity_revision = liquidity.updated_at;
+    for (const auto& veto : {retained.outpoint, source.outpoint}) {
+        BOOST_REQUIRE(wallet.LockCoin(veto));
+        const auto locked = GetMockableDatabase(wallet).m_records;
+        BOOST_CHECK(!paymaster_app::ExecuteProviderMaintenanceTransactions(wallet, authority, {transfer}, transactions, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_POOL_PLAN_CHANGED");
+        BOOST_CHECK(transactions.empty());
+        BOOST_CHECK(GetMockableDatabase(wallet).m_records == locked);
+        BOOST_CHECK(!wallet.IsSpent(source.outpoint));
+        wallet.UnlockCoin(veto);
+    }
     // The internal pool flag bypasses only pool protection: an input that an
     // input reservation binds stays rejected by coin selection.
     const std::string reserved_error{"reserved by an active Paymaster session"};

@@ -130,6 +130,10 @@ Set `dgb_only:true` to preserve DD reserves. Review the returned plan and bounde
 fees before execution; changed targets/revisions require a fresh preview.
 Without the saved-revision binding, the RPC retains its strict target-reduction
 contract and rejects requested counts above the current available counts.
+Within each category Core keeps usable slots first. A larger DGB input can
+leave dust and a full DD carrier can lack room for a service fee. The plan
+binds the retained usable outputs and rechecks them before signing. Refresh
+any preview from an older version or after a lock or confirmation change.
 Active reservations, confirmation requirements and signed-work guards still
 apply. A no-excess execution returns `executed:false`; it is not a payment.
 

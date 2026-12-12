@@ -1788,8 +1788,8 @@ bool ReserveAndBuildPaymasterCapacityProof(
         return false;
     }
 
-    std::set<COutPoint> maintenance_sources;
-    if (!ReadProtectedMaintenanceInputs(wallet, maintenance_sources, error)) return false;
+    std::set<COutPoint> unavailable;
+    if (!ReadUnavailableProviderPoolInputs(wallet, entries, unavailable, error)) return false;
 
     const uint256 admission_key = GetProviderRequestSlotKey(
         request.provider_id, request.request_id, request.session_id);
@@ -1827,24 +1827,15 @@ bool ReserveAndBuildPaymasterCapacityProof(
     std::optional<size_t> carrier_index;
     for (const size_t index : candidates) {
         const ProviderPoolEntry& entry{entries[index]};
-        const bool confirmed{entry.confirmation_height > 0 &&
-                             entry.confirmation_height <= tip_height &&
-                             tip_height - entry.confirmation_height + 1 >= minimum_confirmations};
         // Proofs retain the request's start time. A delayed/backdated request
         // must not overlap the previous claim's released window.
-        if (entry.purpose != PoolPurpose::OPERATIONAL ||
-            entry.state != PoolEntryState::AVAILABLE || !confirmed ||
-            entry.updated_at > request.created_at ||
-            maintenance_sources.count(entry.outpoint) != 0 ||
-            ProviderPoolInputIsLocked(wallet, entry)) {
+        if (entry.purpose != PoolPurpose::OPERATIONAL || entry.updated_at > request.created_at ||
+            !IsProviderPoolEntryReady(entry, policy, tip_height, minimum_confirmations, unavailable)) {
             continue;
         }
-        if (!dgb_index && entry.asset == PoolAsset::DGB &&
-            IsProviderOperationalDGBValue(entry.dgb_value, policy)) {
+        if (!dgb_index && entry.asset == PoolAsset::DGB) {
             dgb_index = index;
-        } else if (require_carrier && !carrier_index &&
-                   entry.asset == PoolAsset::DD_CARRIER &&
-                   IsProviderCarrierUsable(entry.carrier_value, &policy)) {
+        } else if (require_carrier && !carrier_index && entry.asset == PoolAsset::DD_CARRIER) {
             carrier_index = index;
         }
     }

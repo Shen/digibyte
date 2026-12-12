@@ -1211,6 +1211,22 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_REBALANCE_ACTIVE_RESERVATIONS");
     }
 
+    PoolRetirementMaintenanceAuthority authority;
+    auto& retained_ready = authority.retained_ready;
+    {
+        LOCK(wallet->cs_wallet);
+        std::set<COutPoint> unavailable;
+        if (!ReadUnavailableProviderPoolInputs(*wallet, entries, unavailable, refresh_error))
+            throw ApplicationError(ErrorKind::WALLET, refresh_error);
+        const int tip = wallet->HasLastBlockHeight() ? wallet->GetLastBlockHeight() : -1;
+        for (const auto& entry : entries) {
+            if (dgb_only && entry.asset != PoolAsset::DGB) continue;
+            if (IsProviderPoolEntryReady(entry, policy, tip, 1, unavailable)) {
+                retained_ready.emplace(entry.outpoint, ProviderMaintenanceOutput{
+                    entry.purpose, entry.asset, entry.script_pub_key, entry.dgb_value, entry.carrier_value});
+            }
+        }
+    }
     const auto candidates = [&](PoolPurpose purpose, PoolAsset asset) {
         std::vector<const ProviderPoolEntry*> result;
         for (const ProviderPoolEntry& entry : entries) {
@@ -1219,11 +1235,12 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
                 result.push_back(&entry);
             }
         }
-        // Retain the most useful entries when reducing a target. In
-        // particular, a policy increase can leave old operational DGB
-        // outputs below the new advertised fee ceiling; those must be
-        // retired before larger, still-ready slots.
-        std::sort(result.begin(), result.end(), [asset](const auto* a, const auto* b) {
+        // A larger input can leave dust or a carrier without fee headroom.
+        // Preserve actual payment capacity before comparing face values.
+        std::sort(result.begin(), result.end(), [asset, &retained_ready](const auto* a, const auto* b) {
+            const bool a_ready = retained_ready.count(a->outpoint) != 0;
+            const bool b_ready = retained_ready.count(b->outpoint) != 0;
+            if (a_ready != b_ready) return a_ready;
             const int64_t a_value = asset == PoolAsset::DGB
                 ? a->dgb_value.value : a->carrier_value.value;
             const int64_t b_value = asset == PoolAsset::DGB
@@ -1259,6 +1276,8 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
         retire_tail(admission_dd, admission_carriers, retire_dd);
         retire_tail(operational_dd, operational_carriers, retire_dd);
     }
+    for (const auto* entry : retire_dgb) retained_ready.erase(entry->outpoint);
+    for (const auto* entry : retire_dd) retained_ready.erase(entry->outpoint);
     if (std::any_of(retire_dgb.begin(), retire_dgb.end(), [](const auto* entry) {
             return entry->confirmation_height <= 0;
         }) ||
@@ -1357,11 +1376,11 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
     }
 
     HashWriter plan_hasher = TaggedHash(
-        "DigiByte Paymaster Pool Rebalance Plan v1");
+        "DigiByte Paymaster Pool Rebalance Plan v2");
     plan_hasher << Params().GenesisBlock().GetHash()
                 << GetProviderPolicyHash(policy)
                 << admission << operational
-                << admission_carriers << operational_carriers;
+                << admission_carriers << operational_carriers << retained_ready;
     for (const ProviderPoolEntry* entry : retire_dgb) {
         plan_hasher << entry->outpoint
                     << static_cast<uint8_t>(entry->purpose)
@@ -1441,7 +1460,6 @@ PoolRebalanceResult RebalancePaymasterPool(WalletContext& context, CWallet& wall
         for (const auto* entry : retire_dd) sources.push_back(entry->outpoint);
         if (!CheckPaymasterNewSignatureInputs(*wallet, sources, error, InputRole::PROVIDER_CARRIER)) throw ApplicationError(ErrorKind::WALLET, error);
     }
-    PoolRetirementMaintenanceAuthority authority;
     authority.provider_id = identity.provider_id;
     authority.reviewed_plan = plan_id;
     authority.provider_policy_hash = GetProviderPolicyHash(policy);

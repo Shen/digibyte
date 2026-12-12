@@ -1894,9 +1894,25 @@ bool ValidateMaintenanceExecutionAuthority(CWallet& wallet, const ProviderMainte
                     return false;
                 }
             }
+            // A reservation, manual lock or reorg can remove a retained slot
+            // without touching any input of the retirement transaction.
+            std::set<COutPoint> unavailable;
+            if (!RefreshPoolConfirmationHeights(wallet, pool, error, /*persist=*/false) ||
+                !ReadUnavailableProviderPoolInputs(wallet, pool, unavailable, error)) return false;
+            const int tip = wallet.HasLastBlockHeight() ? wallet.GetLastBlockHeight() : -1;
+            for (const auto& retained : approval.retained_ready) {
+                const auto current = std::find_if(pool.begin(), pool.end(), [&](const auto& entry) { return entry.outpoint == retained.first; });
+                if (current == pool.end() || !IsProviderPoolEntryReady(*current, policy, tip, 1, unavailable) ||
+                    !(retained.second == ProviderMaintenanceOutput{current->purpose, current->asset, current->script_pub_key,
+                                                                    current->dgb_value, current->carrier_value})) {
+                    error = "PAYMASTER_POOL_PLAN_CHANGED";
+                    return false;
+                }
+            }
             for (const auto& source : approval.sources) {
                 const auto current = std::find_if(pool.begin(), pool.end(), [&](const auto& entry) { return entry.outpoint == source.outpoint; });
-                if (current == pool.end() || current->state != PoolEntryState::AVAILABLE ||
+                if (approval.retained_ready.count(source.outpoint) || unavailable.count(source.outpoint) ||
+                    current == pool.end() || current->state != PoolEntryState::AVAILABLE ||
                     !current->reservation_id.IsNull() || current->asset != source.asset ||
                     current->purpose != source.purpose || current->script_pub_key != source.script_pub_key ||
                     current->dgb_value != source.dgb_value || current->carrier_value != source.carrier_value ||

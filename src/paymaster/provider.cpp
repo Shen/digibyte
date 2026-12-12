@@ -2020,6 +2020,18 @@ bool IsProviderCarrierUsable(DDCents carrier, const ProviderPolicy* policy)
     return ComputeCarrierSuccessor(carrier, headroom, error).has_value();
 }
 
+bool IsProviderPoolEntryReady(const ProviderPoolEntry& entry, const ProviderPolicy& policy,
+                              int32_t tip_height, int32_t minimum_confirmations,
+                              const std::set<COutPoint>& unavailable_inputs)
+{
+    if (entry.state != PoolEntryState::AVAILABLE || unavailable_inputs.count(entry.outpoint) ||
+        minimum_confirmations <= 0 || entry.confirmation_height <= 0 || entry.confirmation_height > tip_height ||
+        tip_height - entry.confirmation_height + 1 < minimum_confirmations) return false;
+    if (entry.purpose == PoolPurpose::ADMISSION) return true;
+    return entry.asset == PoolAsset::DGB ? IsProviderOperationalDGBValue(entry.dgb_value, policy)
+                                         : IsProviderCarrierUsable(entry.carrier_value, &policy);
+}
+
 ProviderPoolReadiness EvaluateProviderPoolReadiness(
     const std::vector<ProviderPoolEntry>& entries,
     const ProviderPolicy& policy,
@@ -2042,18 +2054,14 @@ ProviderPoolReadiness EvaluateProviderPoolReadiness(
         return result;
     }
     for (const ProviderPoolEntry& entry : entries) {
-        if (unavailable_inputs.count(entry.outpoint) ||
-            entry.state != PoolEntryState::AVAILABLE || entry.confirmation_height <= 0 ||
-            tip_height - entry.confirmation_height + 1 < minimum_confirmations) continue;
+        if (!IsProviderPoolEntryReady(entry, policy, tip_height, minimum_confirmations, unavailable_inputs)) continue;
         if (entry.purpose == PoolPurpose::ADMISSION && entry.asset == PoolAsset::DGB) {
             ++result.admission_dgb;
         } else if (entry.purpose == PoolPurpose::ADMISSION) {
             ++result.admission_carriers;
-        } else if (entry.asset == PoolAsset::DGB &&
-                   IsProviderOperationalDGBValue(entry.dgb_value, policy)) {
+        } else if (entry.asset == PoolAsset::DGB) {
             ++result.operational_dgb;
-        } else if (entry.purpose == PoolPurpose::OPERATIONAL && entry.asset == PoolAsset::DD_CARRIER &&
-                   IsProviderCarrierUsable(entry.carrier_value, &policy)) {
+        } else {
             ++result.operational_carriers;
         }
     }
