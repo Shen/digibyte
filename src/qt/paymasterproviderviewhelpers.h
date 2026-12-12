@@ -634,6 +634,15 @@ public:
         m_layout->setVerticalSpacing(12);
     }
 
+    QSize minimumSizeHint() const override
+    {
+        // The parent scroll area must be able to shrink a wide grid back
+        // to one column before Qt sends the next resize event.
+        QSize size = QWidget::minimumSizeHint();
+        size.setWidth(minimumCardWidth());
+        return size;
+    }
+
     void addCard(QWidget* card)
     {
         m_cards.push_back(card);
@@ -648,10 +657,22 @@ protected:
     }
 
 private:
+    int minimumCardWidth() const
+    {
+        int minimum{0};
+        for (const QWidget* card : m_cards) {
+            minimum = std::max(minimum, std::max(card->minimumWidth(), card->minimumSizeHint().width()));
+        }
+        return minimum;
+    }
+
     void relayout()
     {
-        const int columns = m_max_columns == 3 && width() >= 990 ? 3 : width() > 0 && width() < 760 ? 1 :
-                                                                                                      2;
+        const int card_width = minimumCardWidth();
+        int columns = m_max_columns == 3 && width() >= 990 ? 3 : width() >= 760 ? 2 : 1;
+        while (columns > 1 && columns * card_width + (columns - 1) * m_layout->horizontalSpacing() > width()) {
+            --columns;
+        }
         for (QWidget* card : m_cards) m_layout->removeWidget(card);
         for (int index = 0; index < m_cards.size(); ++index) {
             m_layout->addWidget(m_cards.at(index), index / columns,
