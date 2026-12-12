@@ -84,6 +84,11 @@ bool WalletFrame::addView(WalletView* walletView)
 
     walletStack->addWidget(walletView);
     mapWalletViews[walletView->getWalletModel()] = walletView;
+    const auto update_selection = [this, walletView] {
+        walletView->getWalletModel()->setWalletViewSelected(walletStack->currentWidget() == walletView);
+    };
+    connect(walletStack, &QStackedWidget::currentChanged, walletView, update_selection);
+    update_selection();
 
     return true;
 }

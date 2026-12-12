@@ -1441,6 +1441,16 @@ void SendController::walletChanged()
     m_state.historyPausedMs = 0;
 }
 
+void SendController::walletDeselected()
+{
+    // A wallet switch ends the interactive approval. Keep the request and its
+    // durable identity so returning to this wallet can observe the outcome.
+    ++m_state.walletGeneration;
+    ++m_state.sendGeneration;
+    m_state.preparationCancelRequested = false;
+    observationFailed();
+}
+
 void SendController::resetSession()
 {
     m_completion_verified = false;

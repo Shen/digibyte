@@ -36,7 +36,9 @@
 #include <qt/paymasteroperation.h>
 #include <paymaster/manager.h>
 #include <qt/platformstyle.h>
+#include <qt/walletframe.h>
 #include <qt/walletmodel.h>
+#include <qt/walletview.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/paymasterwallet.h>
 #include <script/standard.h>
@@ -5899,6 +5901,83 @@ void PaymasterWidgetTests::paymasterClientRecoveryExpiryIsFailClosed()
         "refreshPaymasterSessionState", Qt::DirectConnection));
     QVERIFY(warning.contains(QStringLiteral("inconsistent recovery expiry"), Qt::CaseInsensitive));
 
+}
+
+void PaymasterWidgetTests::paymasterClientDelayedOfferIgnoresWalletSwitch()
+{
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet_a = SetupDescriptorsWallet(m_node, test, "qt-paymaster-switch-a");
+    auto wallet_b = SetupDescriptorsWallet(m_node, test, "qt-paymaster-switch-b");
+    DigiDollarMiniGUI a(m_node), b(m_node);
+    a.initModelForWallet(m_node, wallet_a);
+    b.initModelForWallet(m_node, wallet_b);
+
+    WalletModel::RpcCallback pending;
+    int dialogs{0}, preparations{0}, reads{0};
+    WalletFrame frame(a.platformStyle.get(), nullptr);
+    frame.setClientModel(a.clientModel.get());
+    auto* view = new WalletView(a.walletModel.get(), a.platformStyle.get(), &frame);
+    QVERIFY(frame.addView(view));
+    QVERIFY(frame.addView(new WalletView(b.walletModel.get(), b.platformStyle.get(), &frame)));
+    auto* form = view->findChild<DigiDollarSendWidget*>();
+    auto* client = view->findChild<PaymasterSendWidget*>();
+    auto* provider = view->findChild<QWidget*>("paymasterWidget");
+    QVERIFY(form && client && provider);
+    form->setDialogHandlerForTesting([&](QMessageBox::Icon, const QString&, const QString&,
+                                         QMessageBox::StandardButtons, QMessageBox::StandardButton) {
+        ++dialogs;
+        return QMessageBox::Yes;
+    });
+    const QString request_id{"00000000-0000-4000-8000-000000000001"};
+    client->setPaymasterAsyncRpcExecutorForTesting([&](const std::string& command, const UniValue& params, WalletModel::RpcCallback callback) {
+        if (command == "getpaymasterclientsafetystatus") return callback(PaymasterClientSafetyStatus(), {});
+        if (command == "listdigidollarsendsessions") return callback(EmptyPaymasterSessionList(), {});
+        if (command == "senddigidollar") {
+            ++preparations;
+            QVERIFY(params[6].find_value("prepare_only").isTrue());
+            QVERIFY(params[6].find_value("authorization_commitment").isNull());
+            pending = std::move(callback);
+            return;
+        }
+        QCOMPARE(command, std::string{"resolvepaymastersession"});
+        QCOMPARE(params[0].find_value("request_id").get_str(), request_id.toStdString());
+        QCOMPARE(params[1].get_str(), std::string{"refresh"});
+        ++reads;
+        callback(PaymasterSessionView("AWAITING_USER_SIGNATURE", "none", "QUOTED"), {});
+    });
+    frame.setCurrentWallet(a.walletModel.get());
+    QVERIFY(provider->isEnabled());
+    const QString recipient{"RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx"};
+    form->findChild<QRadioButton*>("feeFundingPaymaster")->setChecked(true);
+    QVERIFY(client->m_send.beginTransfer(request_id, QStringLiteral("standard")));
+    client->m_send.bindInput(recipient, 325);
+    client->executePaymasterTransfer(recipient, 325, false);
+    QVERIFY(pending);
+    QVERIFY(client->isBusy());
+    frame.setCurrentWallet(b.walletModel.get());
+    QVERIFY(!provider->isEnabled());
+    QVERIFY(!client->isBusy());
+    QVERIFY(!client->canContinueActivePaymasterSend());
+    auto prepared = PaymasterAuthorizationResult(true, std::string(64, 'c'), "AWAITING_USER_SIGNATURE", "none");
+    prepared.pushKV("request_id", request_id.toStdString());
+    pending(prepared, {});
+    QCOMPARE(dialogs, 0);
+    QCOMPARE(reads, 0);
+
+    frame.setCurrentWallet(a.walletModel.get());
+    QVERIFY(provider->isEnabled());
+    QCOMPARE(reads, 1);
+    QVERIFY(client->m_send.view().sessionPersisted);
+    QCOMPARE(client->m_send.view().requestId, request_id);
+    // Even a reply delivered after switching back still belongs to the old selection.
+    pending(prepared, {});
+    QCOMPARE(dialogs, 0);
+    QCOMPARE(preparations, 1);
+    QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
+    QVERIFY(!client->canContinueActivePaymasterSend());
 }
 
 void PaymasterWidgetTests::paymasterClientDelayedCallbackIgnoresWalletClose()

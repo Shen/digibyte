@@ -1104,7 +1104,7 @@ bool PaymasterSendWidget::historyBlocksPreparation() const
 
 void PaymasterSendWidget::updateHistoryWaitState()
 {
-    if (!m_historyStatus) return;
+    if (!m_historyStatus || (m_walletModel && !m_walletModel->isWalletViewSelected())) return;
     const bool waiting = m_walletModel && m_walletModel->digiDollarHistoryRefreshInProgress();
     const bool failed = m_walletModel && !m_walletModel->digiDollarHistoryRefreshError().isEmpty();
     if (waiting && !m_historyWaitStarted.isValid()) {
@@ -1798,6 +1798,7 @@ void PaymasterSendWidget::configureClientSafetyPolicy()
 
 void PaymasterSendWidget::refreshClientSafetyStatus()
 {
+    if (m_walletModel && !m_walletModel->isWalletViewSelected()) return;
     if (m_walletModel && m_walletModel->digiDollarHistoryRefreshInProgress()) {
         m_historyDeferredRefresh = true;
         return;
@@ -1979,7 +1980,7 @@ void PaymasterSendWidget::reportPaymasterOperationNotStarted(
 
 void PaymasterSendWidget::discoverPersistedPaymasterSessions(bool user_requested)
 {
-    if (!m_walletModel || !m_send.view().requestId.isEmpty() || m_sessionDiscoveryPending) return;
+    if (!m_walletModel || !m_walletModel->isWalletViewSelected() || !m_send.view().requestId.isEmpty() || m_sessionDiscoveryPending) return;
     m_sessionDiscoveryReady = false;
     if (m_walletModel->digiDollarHistoryRefreshInProgress()) {
         m_historyDeferredRefresh = true;
@@ -2905,7 +2906,7 @@ void PaymasterSendWidget::refreshPaymasterOffers()
 
 void PaymasterSendWidget::requestPaymasterOffers(bool background)
 {
-    if (hasInvoiceLink()) return;
+    if (hasInvoiceLink() || (m_walletModel && !m_walletModel->isWalletViewSelected())) return;
     updateOfferSearchBalance();
     if (m_offerCheckState == OfferCheckState::NEEDS_BALANCE) return;
     if (m_walletModel && (m_walletModel->digiDollarHistoryRefreshInProgress() ||
@@ -3295,6 +3296,7 @@ void PaymasterSendWidget::executePaymasterRpcAsync(
 void PaymasterSendWidget::executePaymasterRpcAsyncDetailed(
     std::string command, UniValue params, WalletModel::DetailedRpcCallback callback, bool needs_unlock)
 {
+    if (m_walletModel && !m_walletModel->isWalletViewSelected()) return;
     const uint64_t wallet_generation = m_send.view().walletGeneration;
     const bool observing_session = command == "resolvepaymastersession" || command == "getdigidollarsendsession" || command == "listdigidollarsendsessions";
     QPointer<PaymasterSendWidget> guard{this};
@@ -3909,6 +3911,7 @@ PaymasterConfirmationSelection PaymasterSendWidget::paymasterConfirmationSelecti
 PaymasterSendWidget::OfferReviewResult PaymasterSendWidget::confirmPaymasterSelectionBeforeSigning(
     const UniValue& result, const QString& address)
 {
+    if (!m_walletModel || !m_walletModel->isWalletViewSelected()) return OfferReviewResult::BLOCKED;
     if (m_privacy) {
         m_form.showWarning(
             DigiDollarSendWidget::tr("Paymaster authorization paused"),
@@ -3963,7 +3966,8 @@ PaymasterSendWidget::OfferReviewResult PaymasterSendWidget::confirmPaymasterSele
         ? DigiDollarSendWidget::tr("DGB miner fee paid by the provider: %1")
               .arg(DigiByteUnits::formatWithUnit(DigiByteUnits::Unit::DGB, network_fee)) + QLatin1Char('\n')
         : QString{};
-    const QString prompt = DigiDollarSendWidget::tr(
+    const QString prompt = DigiDollarSendWidget::tr("Wallet: %1\n").arg(m_walletModel->getDisplayName()) +
+                           DigiDollarSendWidget::tr(
                                "Review the exact Paymaster offer before your wallet signs:\n\n"
                                "Provider: %1\nPayment model: %2\nRecipient: %3\n\n"
                                "Total $DD outflow: %6\nRecipient receives: %4\nProvider receives: %5\n%8\n"
@@ -4150,7 +4154,7 @@ void PaymasterSendWidget::schedulePaymasterPoll(bool state_changed)
 
 void PaymasterSendWidget::queuePaymasterSessionObservation(bool include_active)
 {
-    if (!m_walletModel || m_send.view().requestId.isEmpty() || !m_send.view().sessionPersisted ||
+    if (!m_walletModel || !m_walletModel->isWalletViewSelected() || m_send.view().requestId.isEmpty() || !m_send.view().sessionPersisted ||
         (!include_active && !IsTerminalPaymasterState(m_send.view().sessionState) && !m_closeSessionAfterObservation)) return;
     // The table's confirmation signal also covers same-height reorgs and is
     // emitted even when this wallet's ownership balance does not change.
@@ -4224,10 +4228,10 @@ void PaymasterSendWidget::observePaymasterSession(
     const uint64_t observation_revision = m_sessionObservationRevision;
     const auto token = m_send.replyToken();
     QPointer<PaymasterSendWidget> guard{this};
-    executePaymasterRpcAsync("resolvepaymastersession", std::move(params),
+    executePaymasterRpcAsyncDetailed("resolvepaymastersession", std::move(params),
         [guard, token, required_action, observation_revision,
          continuation = std::move(continuation)](
-            UniValue result, QString error) mutable {
+            UniValue result, WalletModel::RpcError error) mutable {
             if (!guard || !guard->m_send.accepts(token)) return;
             if (observation_revision != guard->m_sessionObservationRevision) {
                 // A chain notification overtook this read, including while a
@@ -4238,9 +4242,14 @@ void PaymasterSendWidget::observePaymasterSession(
                 guard->setPaymasterBusy(false);
                 return;
             }
-            if (!error.isEmpty()) {
+            if (error.failed) {
                 guard->m_closeSessionAfterObservation = false;
                 if (required_action == QStringLiteral("refresh")) {
+                    if (guard->m_send.observeAbsence(error)) {
+                        guard->clearClosedPaymasterSession();
+                        guard->invalidatePaymasterOfferPreview();
+                        return;
+                    }
                     guard->setPaymasterNotice(DigiDollarSendWidget::tr(
                         "Status is temporarily unavailable. Checks continue automatically; the existing payment and its reserved funds remain protected."),
                         DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
@@ -4248,7 +4257,7 @@ void PaymasterSendWidget::observePaymasterSession(
                     guard->schedulePaymasterPoll(/*state_changed=*/false);
                     return;
                 }
-                if (!guard->showPaymasterWarning(DigiDollarSendWidget::tr("Paymaster status unavailable"), error)) return;
+                if (!guard->showPaymasterWarning(DigiDollarSendWidget::tr("Paymaster status unavailable"), error.message)) return;
                 if (!guard || !guard->m_send.accepts(token)) return;
                 guard->setPaymasterBusy(false);
                 return;
@@ -5766,6 +5775,33 @@ void PaymasterSendWidget::applyPaymasterPrivacy()
     m_paymasterTechnicalButton->setEnabled(!m_privacy && !m_send.view().busy);
 }
 
+void PaymasterSendWidget::walletViewSelectionChanged(bool selected)
+{
+    if (!selected) {
+        stopPaymasterPolling();
+        m_send.walletDeselected();
+        ++m_sessionObservationRevision;
+        m_sessionObservationPending = false;
+        m_sessionObservationScheduled = false;
+        m_closeSessionAfterObservation = false;
+        m_sessionDiscoveryPending = false;
+        m_historyStatusTimer->stop();
+        invalidatePaymasterOfferPreview(/*preserve_choice=*/true);
+        setPaymasterBusy(false);
+        return;
+    }
+
+    // Never resume the old continuation or a pending dialog. Read from the
+    // original wallet even when it was switched away before prepare returned.
+    refreshClientSafetyStatus();
+    if (!m_send.view().requestId.isEmpty()) {
+        refreshPaymasterSessionState();
+    } else if (!m_sessionDiscoveryReady) {
+        discoverPersistedPaymasterSessions();
+    }
+    updateHistoryWaitState();
+}
+
 void PaymasterSendWidget::setWalletModel(WalletModel* model)
 {
     const bool wallet_changed = m_walletModel != model;
@@ -5829,6 +5865,8 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
     }
     m_walletModel = model;
     if (wallet_changed && model) {
+        m_sessionObservationConnections.push_back(connect(model, &WalletModel::walletViewSelectionChanged,
+                                                         this, &PaymasterSendWidget::walletViewSelectionChanged));
         m_historyConnection = connect(model, &WalletModel::digiDollarHistoryRefreshStateChanged,
                                      this, &PaymasterSendWidget::updateHistoryWaitState);
         // WalletModel drives this existing table after a processed-tip change,
@@ -5869,7 +5907,7 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
 
 void PaymasterSendWidget::send(const QString& address, CAmount amount_cents)
 {
-    if (!m_walletModel || m_send.view().busy) return;
+    if (!m_walletModel || !m_walletModel->isWalletViewSelected() || m_send.view().busy) return;
     if (m_send.view().requestId.isEmpty() && historyBlocksPreparation()) {
         updateHistoryWaitState();
         return;

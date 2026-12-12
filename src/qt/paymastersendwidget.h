@@ -234,6 +234,7 @@ private:
 private:
     QString feeMode() const;
     void connectSignals();
+    void walletViewSelectionChanged(bool selected);
     void setPaymasterBusy(bool busy);
     PaymasterQt::SendController m_send;
     DigiDollarSendWidget& m_form;

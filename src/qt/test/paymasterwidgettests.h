@@ -205,6 +205,7 @@ private Q_SLOTS:
     void paymasterClientPercentageLimits();
     void paymasterClientTimeoutKeepsObserving();
     void paymasterClientDelayedCallbackIgnoresWalletClose();
+    void paymasterClientDelayedOfferIgnoresWalletSwitch();
     void paymasterClientUnlockLeaseSurvivesWalletModelClose();
     void paymasterSigningWaitKeepsGuiResponsive();
     void paymasterAsyncLimitsAndCoalescing();

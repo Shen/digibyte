@@ -310,7 +310,17 @@ public:
     // Get DigiDollarWallet for coin control
     DigiDollarWallet* getDigiDollarWallet() const;
 
+    // WalletFrame keeps a separate, live view for each loaded wallet.
+    bool isWalletViewSelected() const { return m_view_selected; }
+    void setWalletViewSelected(bool selected)
+    {
+        if (m_view_selected == selected) return;
+        m_view_selected = selected;
+        Q_EMIT walletViewSelectionChanged(selected);
+    }
+
 private:
+    bool m_view_selected{true};
     // Bounded Qt jobs retain the interface while reading snapshots or releasing
     // temporary signing authority, even if this model closes first. The public
     // constructor still accepts unique ownership.
@@ -367,6 +377,7 @@ private:
     void checkBalanceChanged(const interfaces::WalletBalances& new_balances);
 
 Q_SIGNALS:
+    void walletViewSelectionChanged(bool selected);
     /** Emitted for every model on the node when a canonical DD history read
      * starts or completes, including failure and completion after unload. */
     void digiDollarHistoryRefreshStateChanged();

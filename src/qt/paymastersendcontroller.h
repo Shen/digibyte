@@ -113,6 +113,7 @@ public:
     void historyWaiting(bool waiting);
     void stop();
     void walletChanged();
+    void walletDeselected();
     int nextPoll(bool state_changed);
     bool allows(const QString& action) const;
     bool canCancelPreparation() const;

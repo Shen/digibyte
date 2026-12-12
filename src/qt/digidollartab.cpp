@@ -200,6 +200,7 @@ void DigiDollarTab::connectSignals()
 
 void DigiDollarTab::setWalletModel(WalletModel* model)
 {
+    if (m_walletModel) disconnect(m_walletModel, &WalletModel::walletViewSelectionChanged, this, nullptr);
     if (m_walletModel && m_walletModel != model) {
         disconnect(m_walletModel, &WalletModel::balanceChanged,
                    this, &DigiDollarTab::updateBalance);
@@ -221,8 +222,15 @@ void DigiDollarTab::setWalletModel(WalletModel* model)
         m_positionsWidget->setWalletModel(model);
     if (m_transactionsWidget)
         m_transactionsWidget->setWalletModel(model);
-    if (m_paymasterWidget)
-        m_paymasterWidget->setWalletModel(model);
+    if (m_paymasterWidget) {
+        // Close operator reviews and invalidate their callbacks on a real
+        // wallet switch, including a switch back to the same live model.
+        const auto select_operator_wallet = [this, model](bool selected) {
+            m_paymasterWidget->setWalletModel(selected ? model : nullptr);
+        };
+        if (model) connect(model, &WalletModel::walletViewSelectionChanged, this, select_operator_wallet);
+        select_operator_wallet(model && model->isWalletViewSelected());
+    }
 
     // Keep the tab's cached DGB/DD balance displays live while the user stays
     // on DigiDollar. The signal's WalletBalances payload is intentionally
