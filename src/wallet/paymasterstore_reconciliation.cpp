@@ -308,7 +308,7 @@ std::string_view PaymasterSessionObservation::Status(SessionState state) const
 namespace {
 bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch, const ProviderAttempt& attempt,
     ExactFinalArtifact& payment, ExactFinalObservation& observation, std::optional<DGBSatoshis>& replacement_fee,
-    int64_t now, std::string& error)
+    int64_t now, std::string& error, bool* replacement_family = nullptr)
 {
     AssertLockHeld(wallet.cs_wallet);
     AssertLockHeld(cs_main);
@@ -316,6 +316,7 @@ bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch,
     PaymasterFeeReplacementHistory history;
     std::vector<uint256> variants;
     if (!LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
+    if (replacement_family) *replacement_family = !variants.empty();
     if (!ObserveExactWalletArtifact(wallet, payment, observation, error)) return false;
     for (size_t i{0}; i < variants.size(); ++i) {
         const auto& variant = history.variants[i];
@@ -350,6 +351,41 @@ bool ObserveClientPaymentAlternatives(const CWallet& wallet, WalletBatch& batch,
         replacement_fee = variant.approval.terms.network_fee;
     }
     return true;
+}
+
+// ObserveClientPaymentAlternatives authenticates each replacement against
+// the original terms. Validate the original client authorization with its
+// own witness, then apply those unchanged DD terms to the observed winner.
+bool RecordObservedClientPaymentHistory(CWallet& wallet, const PaymentSession& session,
+    const ProviderAttempt& attempt, const uint256& original_wtxid, const uint256& selected_txid,
+    std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    auto* dd_wallet = wallet.GetDDWallet();
+    if (!dd_wallet) return true;
+    const auto* wallet_tx = wallet.GetWalletTx(selected_txid);
+    if (wallet_tx && (wallet_tx->isAbandoned() || wallet.GetTxDepthInMainChain(*wallet_tx) < 0 ||
+        (session.state != SessionState::STEMPOOL && session.state != SessionState::MEMPOOL &&
+         session.state != SessionState::CONFIRMED))) return true;
+
+    CMutableTransaction validated;
+    const auto& manifest = attempt.client_manifest;
+    if (attempt.session_id != session.session_id ||
+        manifest.canonical_request_hash != session.canonical_request_hash ||
+        !ValidateClientFinalForExecution(attempt, original_wtxid, validated, error)) {
+        if (error.empty()) error = "PAYMASTER_CLIENT_HISTORY_ARTIFACTS_INVALID";
+        return false;
+    }
+    const CAmount outflow = manifest.recipient_amount.value + manifest.service_fee.value;
+    const bool batch_payment = IsSponsoredBatchQuoteRequest(attempt.quote_request);
+    if (!wallet_tx) {
+        // A pool observation can precede wallet insertion. Only the original,
+        // exact single-recipient row is eligible for legacy phantom cleanup.
+        return selected_txid != session.final_txid || batch_payment ||
+            dd_wallet->EraseUnsubmittedPaymasterSendHistory(selected_txid, manifest.recipient_script, outflow, error);
+    }
+    return dd_wallet->RecordPaymasterSendHistory(selected_txid, manifest.recipient_script,
+        outflow, error, /*comment=*/{}, /*multiple_recipients=*/batch_payment);
 }
 } // namespace
 
@@ -449,41 +485,22 @@ bool PaymasterStore::ReconcileClientPaymentHistory(const std::string& request_id
         error = "PAYMASTER_CLIENT_HISTORY_SESSION_UNAVAILABLE";
         return false;
     }
-    auto* dd_wallet = m_wallet.GetDDWallet();
-    if (session.final_txid.IsNull() || !dd_wallet) return true;
-
-    // The durable state is necessary, but a local transaction with matching
-    // witness bytes is also required. A lost response before node submission
-    // must not create an outgoing pending payment, even after a later poll.
-    const auto* wallet_tx = m_wallet.GetWalletTx(session.final_txid);
-    if (wallet_tx && (wallet_tx->isAbandoned() || m_wallet.GetTxDepthInMainChain(*wallet_tx) < 0 ||
-        (session.state != SessionState::STEMPOOL && session.state != SessionState::MEMPOOL &&
-         session.state != SessionState::CONFIRMED)))
-        return true;
+    if (session.final_txid.IsNull() || !m_wallet.GetDDWallet()) return true;
     ExactFinalArtifact artifact;
     std::optional<ProviderAttempt> attempt;
-    CMutableTransaction validated;
-    ExactFinalObservation observation;
-    if (!LoadPaymentFinalArtifact(batch, session, artifact, attempt, error) || !attempt ||
-        attempt->session_id != session.session_id ||
-        attempt->client_manifest.canonical_request_hash != session.canonical_request_hash ||
-        !ValidateClientFinalForExecution(*attempt, artifact.wtxid, validated, error) ||
-        !ObserveExactWalletArtifact(m_wallet, artifact, observation, error)) {
+    if (!LoadPaymentFinalArtifact(batch, session, artifact, attempt, error) || !attempt) {
         if (error.empty()) error = "PAYMASTER_CLIENT_HISTORY_ARTIFACTS_INVALID";
         return false;
     }
-    const auto& manifest = attempt->client_manifest;
-    const CAmount outflow = manifest.recipient_amount.value + manifest.service_fee.value;
-    const bool batch_payment = IsSponsoredBatchQuoteRequest(attempt->quote_request);
-    if (!wallet_tx) {
-        // Older result polls wrote a send before node/wallet acceptance. Only
-        // this authenticated exact row may be removed; unrelated/malformed
-        // history and all transaction/reservation/fee authority are retained.
-        return batch_payment || dd_wallet->EraseUnsubmittedPaymasterSendHistory(artifact.txid,
-            manifest.recipient_script, outflow, error);
+    const uint256 original_wtxid = artifact.wtxid;
+    {
+        LOCK(cs_main);
+        ExactFinalObservation observation;
+        std::optional<DGBSatoshis> replacement_fee;
+        if (!ObserveClientPaymentAlternatives(m_wallet, batch, *attempt, artifact, observation,
+                replacement_fee, GetTime(), error)) return false;
     }
-    return dd_wallet->RecordPaymasterSendHistory(artifact.txid, manifest.recipient_script,
-        outflow, error, /*comment=*/{}, /*multiple_recipients=*/batch_payment);
+    return RecordObservedClientPaymentHistory(m_wallet, session, *attempt, original_wtxid, artifact.txid, error);
 }
 
 bool PaymasterStore::ListClientDurableFinalTransactions(
@@ -942,10 +959,12 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 }
                 return false;
             }
+            const uint256 original_wtxid = payment_artifact.wtxid;
+            bool replacement_family{false};
             std::optional<DGBSatoshis> replacement_fee;
             const bool payment_observed = !session.provider_side && observed_attempt
                 ? ObserveClientPaymentAlternatives(m_wallet, batch, *observed_attempt, payment_artifact,
-                    payment_observation, replacement_fee, now, error)
+                    payment_observation, replacement_fee, now, error, &replacement_family)
                 : ObserveExactWalletArtifact(m_wallet, payment_artifact, payment_observation, error);
             if (!payment_observed ||
                 !ObserveExactWalletArtifact(m_wallet, recovery_artifact, recovery_observation, error)) return false;
@@ -1021,8 +1040,19 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                                        session.pending_phase != phase;
             const bool write_attempt = observed_attempt &&
                                        observed_attempt->state != attempt_state;
-            const auto record_success = [&] {
-                if (session.provider_side || state != SessionState::CONFIRMED || !observed_attempt) return;
+            const auto record_observation = [&] {
+                if (session.provider_side || !observed_attempt) return;
+                // Replacement publication and tip changes can switch the
+                // active txid without changing either durable state. Retain
+                // inactive wallet rows and classify the winner before pruning.
+                if (replacement_family && (state == SessionState::MEMPOOL || state == SessionState::CONFIRMED)) {
+                    std::string history_error;
+                    if (!RecordObservedClientPaymentHistory(m_wallet, session, *observed_attempt,
+                            original_wtxid, payment_artifact.txid, history_error)) {
+                        m_wallet.WalletLogPrintf("Paymaster replacement payment history update deferred: %s\n", history_error);
+                    }
+                }
+                if (state != SessionState::CONFIRMED) return;
                 std::string outcome_error;
                 if (!RecordProviderOutcome(observed_attempt->attempt_id, ReliabilityOutcome::SUCCESS,
                                             now, std::nullopt, outcome_error)) {
@@ -1030,7 +1060,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 }
             };
             if (!write_session && !write_attempt && !client_fee_changed) {
-                record_success();
+                record_observation();
                 if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
                     prune.push_back(session.request_id);
                 }
@@ -1069,7 +1099,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 error = "PAYMASTER_DATABASE_COMMIT";
                 return false;
             }
-            record_success();
+            record_observation();
             if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
                 prune.push_back(session.request_id);
             }

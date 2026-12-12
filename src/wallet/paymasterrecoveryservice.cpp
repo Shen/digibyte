@@ -1194,29 +1194,15 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
         return CaptureClientSession(store, session, action);
     }
 
-    if (!attempt.final_transaction.empty() &&
-        !attempt.final_txid.IsNull()) {
-        bool broadcast{false};
-        std::string broadcast_error;
-        if (action == "retry_same") {
-            broadcast = ExecuteDurableClientFinal(*wallet, attempt.final_txid, GetTime(), context.paymaster).relay_submitted;
+    if (action == "retry_same" && !attempt.final_transaction.empty() && !attempt.final_txid.IsNull()) {
+        const auto executed = ExecuteDurableClientFinal(*wallet, attempt.final_txid, GetTime(), context.paymaster);
+        if (!store.GetSessionByRequestId(session.request_id, session)) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_SESSION_DATABASE_READ");
         }
-        if (!store.GetSessionByRequestId(session.request_id,
-                                         session)) {
-            throw ApplicationError(ErrorKind::WALLET,
-                               "PAYMASTER_SESSION_DATABASE_READ");
-        }
-        ClientRecoveryResult result = CaptureClientSession(
-            store, session, action);
-        std::string history_error;
-        if (action != "retry_same" && !store.ReconcileClientPaymentHistory(session.request_id, history_error))
-            wallet->WalletLogPrintf("Paymaster observed payment history update deferred: %s\n", history_error);
+        ClientRecoveryResult result = CaptureClientSession(store, session, action);
         result.raw_transaction = attempt.final_transaction;
         result.txid = attempt.final_txid;
-        result.broadcast = broadcast;
-        if (!broadcast_error.empty()) {
-            result.broadcast_error = broadcast_error;
-        }
+        result.broadcast = executed.relay_submitted;
         return result;
     }
     if (attempt.retry_until > 0 && GetTime() > attempt.retry_until) {
