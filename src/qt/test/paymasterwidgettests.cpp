@@ -18790,8 +18790,12 @@ void PaymasterWidgetTests::paymasterPreparationClockStartsWithFirstReply()
     const QString request = client->m_send.m_state.requestId;
     client->pollPaymasterSession();
     QCOMPARE(client->m_send.m_state.requestId, request);
-    QTRY_VERIFY_WITH_TIMEOUT(callback_received, 5000);
-    QCOMPARE(client->m_send.m_state.historyPausedAt, qint64{-1});
+    // The history callback and the queued node-wide notification that
+    // resumes the preparation clock can arrive in separate event loop turns.
+    QTRY_VERIFY_WITH_TIMEOUT(callback_received && client->m_send.m_state.historyPausedAt == -1, 5000);
+    QVERIFY(!gui.walletModel->digiDollarHistoryRefreshInProgress());
+    QCOMPARE(client->m_send.m_state.requestId, request);
+    QVERIFY(client->m_send.m_state.activeSendStarted.isValid());
     QVERIFY(!client->m_send.activeSendExpired());
     client->m_paymasterPollTimer->stop();
 }
