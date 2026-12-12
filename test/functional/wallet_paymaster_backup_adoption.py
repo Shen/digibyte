@@ -90,6 +90,8 @@ class PaymasterBackupAdoptionTest(PaymasterProviderBackupExitTest):
         restored.setpaymasterenabled(True)
         assert_equal(restored.startpaymaster()["running"], True)
         recipient = client.getdigidollaraddress()
+        # A local start does not imply the reconnected client has processed pmannounce.
+        self.wait_until(lambda: bool(client.getpaymasteroffers(100)))
         options, _, send = harness.wait_for_quote("550e8400-e29b-41d4-a716-446655440181", recipient, 100)
         authorized = harness.authorize_quote(options, send)
         self.wait_until(lambda: send().get("queued", False))
