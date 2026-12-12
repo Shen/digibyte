@@ -3,6 +3,33 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Paymaster review fixes PM-001 through PM-008 and SV-001 (2026-12-12)
+
+The integration baseline was `ecdb1371a0`. The final isolated incremental
+Windows x64 Release build used MSVC v143 14.43.34808, C++20, SQLite, BDB
+and Qt 5.15.10. The daemon, CLI, Qt application and both test executables
+built successfully. All 61 changed files under `src/` in the build tree
+matched `da4b99bc27` after line-ending normalization.
+
+* All `paymaster_*`, `spend_tests` and `digidollar_transfer_tests` Boost
+  cases passed in five groups (757 cases, 131,948 assertions). SV-001
+  used persisted conflict and recovery fixtures.
+* All 61 registered Paymaster Regtest variants passed across iterations.
+  The final daemon passed both capacity restarts, partial capacity, pool
+  setup, operator, automatic payment and all four fee replacement scenarios.
+  The latter checked accounting at depths 239 and 240 for both family
+  winners and external conflicts. Mixed DD output accounting passed, as
+  did `wallet_create_tx` and `wallet_send` with descriptor and legacy wallets.
+* An intermediate native Windows Paymaster widget run had 857 passes and
+  12 failures. After fixes, all 12 passed in a targeted final run
+  of 101 Paymaster and three DD cases, excluding setup and cleanup.
+* The trusted-base integration boundary check and seven checker tests passed.
+
+See the [coverage map](digidollar-paymaster-testing.md#coverage-map).
+The final build did not repeat the entire Qt or functional suite. Other
+platforms, sanitizers, fuzzing, mixed-version deployments and public-network
+operation remain outside this evidence.
+
 ## Payment, provider and restart regressions (2026-12-12)
 
 Compared with `6b61f1b297`, the fixes through `7288af21de` passed targeted
