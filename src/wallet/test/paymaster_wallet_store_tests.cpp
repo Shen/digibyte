@@ -28,6 +28,7 @@
 #include <test/util/txmempool.h>
 #include <test/util/validation.h>
 #include <txmempool.h>
+#include <util/rbf.h>
 #include <util/time.h>
 #include <validation.h>
 #include <validationinterface.h>
@@ -2611,6 +2612,10 @@ BOOST_AUTO_TEST_CASE(reservations_share_standard_wallet_locks)
 
 BOOST_AUTO_TEST_CASE(generic_resubmission_excludes_unmarked_payments_and_signed_alternatives)
 {
+    LOCK(m_wallet.cs_wallet);
+    const auto dedicated = [&](const CTransaction& payment) {
+        return PaymasterInputReservations{&m_wallet}.RequiresPaymasterResubmission(payment);
+    };
     WalletBatch batch{m_wallet.GetDatabase()};
     CMutableTransaction tx;
     tx.vin.emplace_back(COutPoint{uint256::ONE, 1});
@@ -2618,13 +2623,13 @@ BOOST_AUTO_TEST_CASE(generic_resubmission_excludes_unmarked_payments_and_signed_
     const CTransaction dgb{tx};
     tx.SetDigiDollarType(::DD_TX_TRANSFER);
     const CTransaction original{tx};
-    BOOST_CHECK(!RequiresPaymasterResubmission(batch, original));
+    BOOST_CHECK(!dedicated(original));
     BOOST_REQUIRE(batch.WritePaymasterUnsignedTx(original.GetHash(), uint256S("02"), false));
-    BOOST_CHECK(RequiresPaymasterResubmission(batch, original));
+    BOOST_CHECK(dedicated(original));
 
     tx.vout.front().scriptPubKey << OP_TRUE;
     const CTransaction other{tx};
-    BOOST_CHECK(!RequiresPaymasterResubmission(batch, other));
+    BOOST_CHECK(!dedicated(other));
     PaymasterStore store{m_wallet};
     PaymentSession session;
     std::string error;
@@ -2633,10 +2638,31 @@ BOOST_AUTO_TEST_CASE(generic_resubmission_excludes_unmarked_payments_and_signed_
                                             session, error) == CreatePaymasterSessionResult::CREATED);
     BOOST_REQUIRE(wallet::test::PaymasterLegacyFixtureAccess::ReserveInputs(store, request,
         {{tx.vin.front().prevout, ReservationRole::USER_DD}}, FeeMode::PAYMASTER, 101, error));
-    BOOST_CHECK(RequiresPaymasterResubmission(batch, other));
-    BOOST_CHECK(!RequiresPaymasterResubmission(batch, dgb));
+    BOOST_CHECK(dedicated(other));
+    BOOST_CHECK(!dedicated(dgb));
     tx.vin.front().prevout.n = 2;
-    BOOST_CHECK(!RequiresPaymasterResubmission(batch, CTransaction{tx}));
+    BOOST_CHECK(!dedicated(CTransaction{tx}));
+
+    // A replacement may first reach the provider through the network.
+    tx.vin.front().nSequence = MAX_BIP125_RBF_SEQUENCE;
+    BOOST_CHECK(!dedicated(CTransaction{tx}));
+    CKey key;
+    key.MakeNewKey(true);
+    TaprootBuilder builder;
+    builder.Finalize(XOnlyPubKey{key.GetPubKey()});
+    ProviderPoolEntry source;
+    source.outpoint = tx.vin.front().prevout;
+    source.purpose = PoolPurpose::OPERATIONAL;
+    source.state = PoolEntryState::COMMITTED;
+    source.script_pub_key = GetScriptForDestination(builder.GetOutput());
+    source.dgb_value = DGBSatoshis{1000};
+    source.confirmation_height = 1;
+    source.reservation_id = uint256::ONE;
+    source.updated_at = 102;
+    BOOST_REQUIRE(batch.WritePaymasterProviderPool({source}));
+    BOOST_CHECK(dedicated(CTransaction{tx}));
+    tx.vin.front().prevout.n = 3;
+    BOOST_CHECK(!dedicated(CTransaction{tx}));
 }
 
 BOOST_AUTO_TEST_CASE(capacity_gated_quote_request_and_user_reservations_are_committed_atomically)

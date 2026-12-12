@@ -26,6 +26,7 @@
 #include <random.h>
 #include <streams.h>
 #include <tinyformat.h>
+#include <util/rbf.h>
 #include <util/time.h>
 #include <version.h>
 #include <wallet/paymasterconflicts.h>
@@ -116,19 +117,23 @@ DatabaseReadStatus PaymasterInputReservations::GetReservationStatus(const COutPo
     return m_pool_inputs.count(outpoint) != 0 ? DatabaseReadStatus::FOUND : DatabaseReadStatus::NOT_FOUND;
 }
 
-bool RequiresPaymasterResubmission(WalletBatch& batch, const CTransaction& tx)
+bool PaymasterInputReservations::RequiresPaymasterResubmission(const CTransaction& tx)
 {
     if (!IsDigiDollarTransaction(tx)) return false;
+    if (!m_wallet) return true;
+    AssertLockHeld(m_wallet->cs_wallet);
+    if (!m_batch) m_batch = std::make_unique<WalletBatch>(m_wallet->GetDatabase());
     // The original template is indexed before result collection. A return
     // or a fee replacement may have a different txid but spends a held DD
     // input. A missing marker on a peer-supplied wallet row is not consent.
     uint256 attempt_id;
-    if (batch.ReadPaymasterUnsignedTxWithStatus(tx.GetHash(), attempt_id) != DatabaseReadStatus::NOT_FOUND) return true;
+    if (m_batch->ReadPaymasterUnsignedTxWithStatus(tx.GetHash(), attempt_id) != DatabaseReadStatus::NOT_FOUND) return true;
+    // A provider can see a replacement before collecting its final. The
+    // provider's inputs are held in the pool, outside client reservations.
+    const bool replacement = SignalsOptInRBF(tx);
     return std::any_of(tx.vin.begin(), tx.vin.end(), [&](const auto& input) {
-        InputReservation reservation;
-        const auto status = batch.ReadPaymasterReservationWithStatus(input.prevout, reservation);
-        return status != DatabaseReadStatus::NOT_FOUND &&
-            (status != DatabaseReadStatus::FOUND || reservation.role == ReservationRole::USER_DD);
+        if (replacement) return IsReserved(input.prevout);
+        return GetInputReservationStatus(input.prevout) != DatabaseReadStatus::NOT_FOUND;
     });
 }
 

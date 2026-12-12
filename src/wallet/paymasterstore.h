@@ -46,10 +46,6 @@ bool IsPaymasterInputReserved(const CWallet& wallet, const COutPoint& outpoint);
 
 class WalletBatch;
 
-/** Veto generic resubmission even if a peer delivered the payment before
- * the wallet recorded a final. Never grants authority to relay a payment. */
-bool RequiresPaymasterResubmission(WalletBatch& batch, const CTransaction& tx);
-
 /** One read-only coin/balance scan under cs_wallet. Lazily opens one database
  * batch and validates/indexes the provider pool once. Do not retain this view
  * across wallet mutations or release cs_wallet while using it. Point reservation
@@ -70,6 +66,9 @@ public:
      * input that a payment or provider reservation still binds. */
     DatabaseReadStatus GetInputReservationStatus(const COutPoint& outpoint);
     bool IsReserved(const COutPoint& outpoint);
+    /** Veto generic resubmission even if a peer delivered the payment before
+     * the wallet recorded a final. Never grants authority to relay a payment. */
+    bool RequiresPaymasterResubmission(const CTransaction& tx);
     DatabaseReadStatus GetProtectedPoolInputs(const CWallet& wallet, std::set<COutPoint>& inputs);
 
 private:

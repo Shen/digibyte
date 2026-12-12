@@ -2545,6 +2545,7 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
     { // cs_wallet scope
         LOCK(cs_wallet);
         WalletBatch paymaster_records{GetDatabase()};
+        PaymasterInputReservations reservations{this};
 
         // First filter for the transactions we want to rebroadcast.
         // We use a set with WalletTxOrderComparator so that rebroadcasting occurs in insertion order
@@ -2554,7 +2555,7 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
             if (!wtx.isUnconfirmed()) continue;
 
             if (wtx.mapValue.count("paymaster_durable_commit") != 0 ||
-                RequiresPaymasterResubmission(paymaster_records, *wtx.tx)) continue;
+                reservations.RequiresPaymasterResubmission(*wtx.tx)) continue;
             std::vector<DigiDollar::Paymaster::ProviderCommitRecord> commits;
             if (!ListPaymasterProviderCommitsForTransaction(paymaster_records, GetDatabase(), txid, commits)) {
                 WalletLogPrintf("%s: skipping generic rebroadcast because Paymaster commit state could not be read\n", __func__);
