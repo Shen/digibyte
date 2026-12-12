@@ -13470,9 +13470,14 @@ BOOST_FIXTURE_TEST_CASE(provider_conflict_proof_requires_exact_active_chain_inpu
         BOOST_REQUIRE(observed.AddToWallet(prior, TxStateConfirmed{second_block.GetHash(), observed.GetLastBlockHeight(), 1}));
         BOOST_REQUIRE(WalletBatch{observed.GetDatabase()}.EraseTx(prior->GetHash()));
         auto& db = GetMockableDatabase(observed);
-        db.FailWriteAt(1);
+        DataStream encoded_key;
+        encoded_key << key;
+        db.m_refuse_write = [&](Span<const std::byte> candidate) {
+            return candidate.size() == encoded_key.size() &&
+                std::equal(candidate.begin(), candidate.end(), encoded_key.begin());
+        };
         BOOST_CHECK(!direct->RecordClientSpends(observed, inputs, error));
-        db.ClearFailureInjection();
+        db.m_refuse_write = {};
         BOOST_CHECK_EQUAL(error, "PAYMASTER_WALLET_TRANSACTION_DATABASE_WRITE");
         BOOST_CHECK(!db.MakeBatch()->Exists(key));
         BOOST_REQUIRE_MESSAGE(direct->RecordClientSpends(observed, inputs, error), error);
