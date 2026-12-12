@@ -2452,6 +2452,9 @@ bool RunAutomaticDGBReplenishment(
             }
         }
         if (!operation) {
+            // GetNewDestination persists wallet state even if the plan fails.
+            const int64_t now = GetTime();
+            if (!CheckProviderRefillBudget(ledger, policy, now, error)) return false;
             ProviderMaintenanceRecord record;
             do {
                 record.operation_id = GetRandHash();
@@ -2482,7 +2485,7 @@ bool RunAutomaticDGBReplenishment(
             record.plan_id = MaintenancePlanId(record.kind, record.outputs, policy);
             record.maximum_fee = policy.maximum_maintenance_fee_per_transaction;
             if (!ReserveProviderMaintenanceBudget(
-                    ledger, policy, record, GetTime(), error)) {
+                    ledger, policy, record, now, error)) {
                 return false;
             }
             {
@@ -2662,6 +2665,8 @@ bool RunAutomaticCarrierReplenishment(
         }
 
         if (!operation) {
+            const int64_t now = GetTime();
+            if (!CheckProviderRefillBudget(ledger, policy, now, error)) return false;
             ProviderMaintenanceRecord record;
             do {
                 record.operation_id = GetRandHash();
@@ -2692,7 +2697,7 @@ bool RunAutomaticCarrierReplenishment(
             record.plan_id = MaintenancePlanId(record.kind, record.outputs, policy);
             record.maximum_fee = policy.maximum_maintenance_fee_per_transaction;
             if (!ReserveProviderMaintenanceBudget(
-                    ledger, policy, record, GetTime(), error)) {
+                    ledger, policy, record, now, error)) {
                 return false;
             }
             {

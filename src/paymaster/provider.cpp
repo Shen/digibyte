@@ -139,6 +139,25 @@ void PruneProviderMaintenanceLedger(ProviderMaintenanceLedger& ledger,
         ledger.records.end());
 }
 
+bool CheckMaintenanceFeeLimits(const ProviderMaintenanceBudgetUsage& usage,
+                               const ProviderLiquidityPolicy& policy,
+                               DGBSatoshis maximum_fee, std::string& error)
+{
+    int64_t hour_total{maximum_fee.value};
+    int64_t day_total{maximum_fee.value};
+    if (!AddAmount(hour_total, usage.total_last_hour.value) ||
+        !AddAmount(day_total, usage.total_last_day.value)) {
+        error = "PAYMASTER_MAINTENANCE_BUDGET_OVERFLOW";
+        return false;
+    }
+    if (hour_total > policy.maximum_maintenance_fee_per_hour.value ||
+        day_total > policy.maximum_maintenance_fee_per_day.value) {
+        error = "PAYMASTER_MAINTENANCE_LIMIT_EXHAUSTED";
+        return false;
+    }
+    return true;
+}
+
 void PruneClientLedger(ClientFeeLedger& ledger, int64_t now)
 {
     ledger.reservations.erase(
@@ -1748,6 +1767,24 @@ bool SummarizeProviderMaintenanceBudget(const ProviderMaintenanceLedger& ledger,
     return true;
 }
 
+bool CheckProviderRefillBudget(const ProviderMaintenanceLedger& ledger,
+                               const ProviderLiquidityPolicy& policy,
+                               int64_t now, std::string& error)
+{
+    if (!ValidateProviderLiquidityPolicy(policy, error)) return false;
+    if (!policy.automatic_replenishment || !policy.paid_maintenance_approved) {
+        error = "PAYMASTER_MAINTENANCE_APPROVAL_REQUIRED";
+        return false;
+    }
+    ProviderMaintenanceBudgetUsage usage;
+    if (!SummarizeProviderMaintenanceBudget(ledger, now, usage, error) ||
+        !CheckMaintenanceFeeLimits(usage, policy, policy.maximum_maintenance_fee_per_transaction, error)) {
+        return false;
+    }
+    ProviderMaintenanceLedger candidate{ledger};
+    return PrepareProviderMaintenanceAdmission(candidate, 1, usage.accounting_time, error);
+}
+
 bool ReserveProviderMaintenanceBudget(ProviderMaintenanceLedger& ledger,
                                       const ProviderLiquidityPolicy& policy,
                                       ProviderMaintenanceRecord record,
@@ -1807,18 +1844,7 @@ bool ReserveProviderMaintenanceBudget(ProviderMaintenanceLedger& ledger,
     if (!ValidateProviderMaintenanceLedger(shape_check, error)) {
         return false;
     }
-    int64_t hour_total{record.maximum_fee.value};
-    int64_t day_total{record.maximum_fee.value};
-    if (!AddAmount(hour_total, usage.total_last_hour.value) ||
-        !AddAmount(day_total, usage.total_last_day.value)) {
-        error = "PAYMASTER_MAINTENANCE_BUDGET_OVERFLOW";
-        return false;
-    }
-    if (hour_total > policy.maximum_maintenance_fee_per_hour.value ||
-        day_total > policy.maximum_maintenance_fee_per_day.value) {
-        error = "PAYMASTER_MAINTENANCE_LIMIT_EXHAUSTED";
-        return false;
-    }
+    if (!CheckMaintenanceFeeLimits(usage, policy, record.maximum_fee, error)) return false;
     ProviderMaintenanceLedger updated{ledger};
     if (!PrepareProviderMaintenanceAdmission(updated, 1, effective_now, error)) return false;
     updated.records.push_back(std::move(record));

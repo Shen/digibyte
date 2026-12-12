@@ -1132,6 +1132,11 @@ bool SummarizeProviderMaintenanceBudget(const ProviderMaintenanceLedger& ledger,
                                         int64_t now,
                                         ProviderMaintenanceBudgetUsage& usage,
                                         std::string& error);
+/** Check fee and record capacity before allocating fresh refill destinations.
+ * The exact plan still requires ReserveProviderMaintenanceBudget. */
+bool CheckProviderRefillBudget(const ProviderMaintenanceLedger& ledger,
+                               const ProviderLiquidityPolicy& policy,
+                               int64_t now, std::string& error);
 bool ValidateProviderCarrierWithdrawalPlan(
     const ProviderCarrierWithdrawalPlan& plan,
     std::string& error);
