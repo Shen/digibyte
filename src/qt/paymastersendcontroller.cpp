@@ -337,10 +337,15 @@ void SendController::clearReview()
 bool SendController::observeAbsence(const RpcError& error)
 {
     invalidateClosure();
-    m_absence_verified = error.failed && StableCode(error) == QLatin1String("PAYMASTER_SESSION_NOT_FOUND") &&
-        error.data.find_value("session_absent").isTrue() && !m_state.sessionPersisted && m_state.sessionId.isEmpty() &&
+    const bool missing = error.failed && StableCode(error) == QLatin1String("PAYMASTER_SESSION_NOT_FOUND") &&
+        !m_state.sessionPersisted && m_state.sessionId.isEmpty() &&
         (m_state.artifact.isEmpty() || m_state.artifact == QLatin1String("none")) &&
         m_state.transactionId.isEmpty() && m_state.recoveryTransactionId.isEmpty();
+    m_absence_verified = missing && error.data.find_value("session_absent").isTrue();
+    // A restored wallet can report a missing record without proving absence.
+    // Only allow leaving the view, never closing or retrying the request.
+    m_missing_unverified = missing && !error.data.exists("session_absent") &&
+        error.data.find_value("disposition").isStr() && Disposition(error) == QLatin1String("reconcile");
     return m_absence_verified;
 }
 
@@ -355,11 +360,12 @@ bool SendController::clearAfterClosure()
 
 bool SendController::canLeaveObservation() const
 {
-    return m_state.sessionPersisted && !m_state.requestId.isEmpty() && !m_state.sessionId.isEmpty() &&
+    if (m_state.requestId.isEmpty() || m_state.busy || m_state.preparationCancelRequested ||
+        m_state.recoveryActive || m_state.activeSendParams.isArray() || !m_state.activeRetryRequest.isEmpty()) return false;
+    if (m_missing_unverified) return !m_state.sessionPersisted && !m_state.observationAvailable;
+    return m_state.sessionPersisted && !m_state.sessionId.isEmpty() &&
         m_state.observationAvailable && !m_state.unsignedClosed && !m_completion_verified &&
-        m_state.allowedActions.size() == 1 && allows(QStringLiteral("refresh")) &&
-        !m_state.busy && !m_state.preparationCancelRequested && !m_state.recoveryActive &&
-        !m_state.activeSendParams.isArray() && m_state.activeRetryRequest.isEmpty();
+        m_state.allowedActions.size() == 1 && allows(QStringLiteral("refresh"));
 }
 
 bool SendController::leaveObservation()
@@ -439,12 +445,12 @@ void SendController::fallbackCompleted()
     m_state.recoveryActive = false;
 }
 
-bool SendController::restoreRequest(const QString& request_id)
+bool SendController::restoreRequest(const QString& request_id, RequestSource source)
 {
     if (!m_state.requestId.isEmpty() || !DigiDollar::Paymaster::IsCanonicalRequestId(request_id.toStdString())) return false;
     clearAfterClosure();
     m_state.requestId = request_id;
-    m_state.sessionPersisted = true;
+    m_state.sessionPersisted = source == RequestSource::PERSISTED;
     return true;
 }
 
@@ -1464,8 +1470,7 @@ void SendController::walletDeselected()
 
 void SendController::resetSession()
 {
-    m_completion_verified = false;
-    m_absence_verified = false;
+    invalidateClosure();
     stop();
     ++m_state.sendGeneration;
     m_state.preparationCancelRequested = false;

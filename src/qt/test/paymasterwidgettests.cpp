@@ -9383,6 +9383,7 @@ void PaymasterWidgetTests::paymasterClientUncreatedRequestReturnsToCompose()
     QCOMPARE(amount->isReadOnly(), protected_state);
     const auto notice = form.findChild<QLabel*>("paymasterTransferNotice")->text();
     if (protected_state) {
+        QVERIFY(client->m_leaveObservationButton->isHidden());
         QVERIFY(notice.contains("saved status could not be verified"));
         QVERIFY(QMetaObject::invokeMethod(client, "refreshPaymasterSessionState", Qt::DirectConnection));
         QCOMPARE(actions, (QStringList{"refresh", "refresh"}));
@@ -10160,18 +10161,44 @@ void PaymasterWidgetTests::paymasterClientOfflineProviderCancelsBeforeSwitch()
     QCOMPARE(replacement[6].find_value("maximum_provider_attempts").getInt<int>(), 1);
 }
 
+void PaymasterWidgetTests::paymasterClientAutomaticDgbRequiresExplicitSelection_data()
+{
+    QTest::addColumn<bool>("restored");
+    QTest::newRow("verified-absence") << false;
+    QTest::newRow("restored-without-sessions") << true;
+}
+
 void PaymasterWidgetTests::paymasterClientAutomaticDgbRequiresExplicitSelection()
 {
+    QFETCH(bool, restored);
     TestChain100Setup test;
     auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
     test.m_node.wallet_loader = loader.get();
+    loader->registerRpcs();
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
     m_node.setContext(&test.m_node);
     auto wallet = SetupDescriptorsWallet(m_node, test, "qt-auto-explicit-dgb");
+    auto& context = *loader->context();
+    struct Cleanup {
+        wallet::WalletContext& context;
+        const std::shared_ptr<wallet::CWallet>& wallet;
+        ~Cleanup() { RemoveWallet(context, wallet, std::nullopt); }
+    } cleanup{context, wallet};
+    if (restored) {
+        bool had_sessions{false};
+        std::string error;
+        QVERIFY2(wallet::MarkPaymasterClientRestored(wallet->GetDatabase(), GetTime(), had_sessions, error), error.c_str());
+        QVERIFY(!had_sessions);
+    }
     DigiDollarMiniGUI gui(m_node);
     gui.initModelForWallet(m_node, wallet);
+    // initModelForWallet removes its temporary registration. The real
+    // resolvepaymastersession RPC needs the wallet registered by name.
+    QVERIFY(AddWallet(context, wallet));
     DigiDollarSendWidget form(gui.platformStyle.get());
     auto* client = form.findChild<PaymasterSendWidget*>();
     QString request_id;
+    WalletModel::RpcError lookup_error;
     int preparations{0}, observations{0}, warnings{0};
     bool prepare_only{false};
     client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
@@ -10188,7 +10215,12 @@ void PaymasterWidgetTests::paymasterClientAutomaticDgbRequiresExplicitSelection(
         if (command == "resolvepaymastersession" && params[1].get_str() == "refresh" &&
             QString::fromStdString(params[0].find_value("request_id").get_str()) == request_id) {
             ++observations;
-            throw MissingPaymasterSessionError();
+            try {
+                return gui.walletModel->executeRpc(command, params);
+            } catch (const UniValue& error) {
+                lookup_error = WalletModel::RpcError::fromRpc(error);
+                throw;
+            }
         }
         throw std::runtime_error("Automatic funding check must not mutate a payment");
     });
@@ -10216,17 +10248,64 @@ void PaymasterWidgetTests::paymasterClientAutomaticDgbRequiresExplicitSelection(
             dialog->done(QMessageBox::Yes);
         }
     });
+    const auto before = wallet::GetMockableDatabase(*wallet).m_records;
     client->send(recipient, 325);
     QVERIFY(reviewed);
     QVERIFY(prepare_only);
     QCOMPARE(preparations, 1);
     QCOMPARE(observations, 1);
+    QVERIFY2(PaymasterQt::StableCode(lookup_error) == QStringLiteral("PAYMASTER_SESSION_NOT_FOUND"), qPrintable(lookup_error.message));
+    QCOMPARE(lookup_error.data.find_value("session_absent").isTrue(), !restored);
     QCOMPARE(warnings, 0);
     QCOMPARE(mode->currentData().toString(), QStringLiteral("auto"));
-    QVERIFY(client->m_send.view().requestId.isEmpty());
     QCOMPARE(address->text(), recipient);
     QCOMPARE(amount->text(), QStringLiteral("3.25"));
     QVERIFY(form.findChild<QLabel*>("paymasterTransferNotice")->text().contains("Choose Own DGB explicitly"));
+    if (restored) {
+        QCOMPARE(client->m_send.view().requestId, request_id);
+        QVERIFY(!client->m_send.clearAfterClosure());
+        QVERIFY(client->m_paymasterNextStepValue->text().contains(request_id));
+        QVERIFY(!client->m_paymasterNotice->text().contains("No Paymaster transfer was created"));
+        QVERIFY(!client->m_leaveObservationButton->isHidden());
+        form.setPrivacy(true);
+        QVERIFY(!client->m_paymasterNextStepValue->text().contains(request_id));
+        QVERIFY(!client->m_leaveObservationButton->isEnabled());
+        form.setPrivacy(false);
+        QVERIFY(client->m_paymasterNextStepValue->text().contains(request_id));
+        WalletModel::RpcCallback delayed;
+        client->setPaymasterAsyncRpcExecutorForTesting([&](const std::string&, const UniValue&, WalletModel::RpcCallback callback) {
+            delayed = std::move(callback);
+            throw ProviderApplicationError("PAYMASTER_SESSION_NOT_FOUND");
+        });
+        client->closeUnusablePaymasterOffer(QStringLiteral("Recheck"), /*allow_cancel=*/false);
+        client->setPaymasterAsyncRpcExecutorForTesting({});
+        QVERIFY(bool(delayed));
+        const auto token = client->m_send.replyToken();
+        client->m_leaveObservationButton->click();
+        QVERIFY(!client->m_send.accepts(token));
+        QVERIFY(!address->isReadOnly() && !amount->isReadOnly());
+        QVERIFY(!client->m_feeChoicesFrame->isHidden());
+        QCOMPARE(client->m_persistedPaymasterSessions->currentData().toString(), request_id);
+        QVERIFY(client->m_persistedPaymasterSessions->currentText().contains(request_id));
+        form.setPrivacy(true);
+        QVERIFY(!client->m_persistedPaymasterSessions->currentText().contains(request_id));
+        form.setPrivacy(false);
+        client->m_loadPersistedPaymasterSessionButton->click();
+        QCOMPARE(observations, 2);
+        const auto current_notice = client->m_paymasterNotice->text();
+        delayed({}, QStringLiteral("Late error from the previous selection"));
+        QCOMPARE(client->m_paymasterNotice->text(), current_notice);
+        QVERIFY(client->m_send.canLeaveObservation());
+        QCOMPARE(client->m_send.view().requestId, request_id);
+        QVERIFY(!client->m_send.view().sessionPersisted);
+        QVERIFY(!client->m_send.clearAfterClosure());
+        client->m_leaveObservationButton->click();
+        QCOMPARE(client->m_persistedPaymasterSessions->count(), 1);
+        address->setText(recipient);
+        amount->setText(QStringLiteral("3.25"));
+    }
+    QVERIFY(client->m_send.view().requestId.isEmpty());
+    QVERIFY(wallet::GetMockableDatabase(*wallet).m_records == before);
     client->pollPaymasterSession();
     QCOMPARE(preparations, 1);
     mode->setCurrentIndex(mode->findData(QStringLiteral("dgb")));
@@ -10243,6 +10322,8 @@ void PaymasterWidgetTests::paymasterClientAutomaticDgbRequiresExplicitSelection(
     QVERIFY(review.contains(QStringLiteral("submits it for relay")));
     QVERIFY(review.contains(QStringLiteral("saves the signed transfer locally")));
     QCOMPARE(preparations, 1);
+    form.setWalletModel(nullptr);
+    QVERIFY(client->m_unverifiedRequestIds.isEmpty());
 }
 
 void PaymasterWidgetTests::paymasterFinanceRetainsUnresolvedMaintenance()

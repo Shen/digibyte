@@ -318,6 +318,8 @@ private:
     bool m_sessionDiscoveryReady{false};
     bool m_sessionDiscoveryPending{false};
     bool m_sessionChooserActive{false};
+    // Wallet-local lookup keys only. Never retain a private voucher or a live approval here.
+    QStringList m_unverifiedRequestIds;
     QComboBox* m_persistedPaymasterSessions{nullptr};
     QPushButton* m_loadPersistedPaymasterSessionButton{nullptr};
     QFrame* m_clientSafetyFrame{nullptr};

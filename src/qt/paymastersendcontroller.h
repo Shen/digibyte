@@ -119,6 +119,7 @@ public:
     bool canCancelPreparation() const;
     bool requestCancellation();
     bool observeAbsence(const RpcError& error);
+    bool missingUnverified() const { return m_missing_unverified; }
     bool acceptReview(const QString& commitment, uint64_t wallet_generation);
     bool resumeProviderSignature(const QString& commitment);
     void setBusy(bool busy) { m_state.busy = busy; }
@@ -128,7 +129,8 @@ public:
     bool canLeaveObservation() const;
     bool leaveObservation();
     void fallbackCompleted();
-    bool restoreRequest(const QString& request_id);
+    enum class RequestSource { PERSISTED, UNVERIFIED };
+    bool restoreRequest(const QString& request_id, RequestSource source = RequestSource::PERSISTED);
     bool beginTransfer(const QString& request_id, const QString& privacy);
     void bindInput(const QString& address, CAmount amount);
     bool beginRetry();
@@ -217,9 +219,10 @@ public:
 
 private:
     void resetSession();
-    void invalidateClosure() { m_completion_verified = false; m_absence_verified = false; }
+    void invalidateClosure() { m_completion_verified = false; m_absence_verified = false; m_missing_unverified = false; }
     bool m_completion_verified{false};
     bool m_absence_verified{false};
+    bool m_missing_unverified{false};
     Clock m_clock;
     bool m_poll_scheduled{false};
     View m_state{m_clock};
