@@ -174,11 +174,12 @@ public:
     // DigiDollar specific methods
     struct DigiDollarSendResult
     {
-        DigiDollarSendResult(StatusCode _status = OK, QString _txid = "", QString _reasonFailed = "")
-            : status(_status), txid(_txid), reasonFailed(_reasonFailed) {}
+        DigiDollarSendResult(StatusCode _status = OK, QString _txid = "", QString _reasonFailed = "", bool submitted = false)
+            : status(_status), txid(_txid), reasonFailed(_reasonFailed), submittedForRelay(submitted) {}
         StatusCode status;
         QString txid;
         QString reasonFailed;
+        bool submittedForRelay;
     };
 
     struct DigiDollarMintResult

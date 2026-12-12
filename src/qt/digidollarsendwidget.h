@@ -78,6 +78,7 @@ public:
     void setAvailableDigiDollarBalanceForTesting(CAmount balance_cents);
     /** Test hook for verifying the widget forwards selected DD inputs to WalletModel without opening modal UI. */
     WalletModel::DigiDollarSendResult sendDigiDollarForTesting(const QString& address, CAmount amount, const QString& comment = "");
+    QString savedTransferMessageForTesting(const QString& txid) const { return savedTransferMessage(txid); }
     /** Test hook for verifying success copy without opening a modal dialog. */
     QString successMessageForTesting(const QString& txid, double amount, bool confirmed = false) const;
     using DialogHandlerForTesting = std::function<QMessageBox::StandardButton(
@@ -169,6 +170,7 @@ private:
         QMessageBox::StandardButton default_button = QMessageBox::Ok);
     bool checkWalletState();
     QString buildSuccessMessage(const QString& txid, double amount, bool confirmed) const;
+    QString savedTransferMessage(const QString& txid) const;
     void executeTransfer(const QString& address, double amount);
     void showSuccess(const QString& txid, double amount, bool confirmed);
     void showBackendError(int status, const QString& reasonFailed);

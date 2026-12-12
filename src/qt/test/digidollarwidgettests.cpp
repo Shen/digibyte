@@ -1253,19 +1253,29 @@ void DigiDollarWidgetTests::sendSuccessDialogDoesNotPromiseNextBlockConfirmation
         12.34);
     const QString plain = QTextDocumentFragment::fromHtml(message).toPlainText();
 
-    QVERIFY2(plain.contains(QStringLiteral("broadcast to the network"), Qt::CaseInsensitive),
+    QVERIFY2(plain.contains(QStringLiteral("submitted for relay"), Qt::CaseInsensitive),
              qPrintable(plain));
+    QVERIFY(!plain.contains(QStringLiteral("broadcast to the network"), Qt::CaseInsensitive));
     QVERIFY2(plain.contains(QStringLiteral("pending"), Qt::CaseInsensitive),
              qPrintable(plain));
     QVERIFY2(!plain.contains(QStringLiteral("will be confirmed in the next block"), Qt::CaseInsensitive),
              qPrintable(plain));
 
     const QString txid(64, QLatin1Char('a'));
+    const QString saved = sendWidget.savedTransferMessageForTesting(txid);
+    QVERIFY(saved.contains(txid));
+    QVERIFY(saved.contains(QStringLiteral("saved the signed transfer locally")));
+    QVERIFY(!saved.contains(QStringLiteral("broadcast to the network")));
     const QString confirmed = sendWidget.successMessageForTesting(txid, 12.34, true);
     QVERIFY(confirmed.contains(QStringLiteral("payment confirmed")));
     QVERIFY(!confirmed.contains(QStringLiteral("pending")));
     QVERIFY(confirmed.contains(txid));
     sendWidget.setPrivacy(true);
+    QVERIFY(!sendWidget.savedTransferMessageForTesting(txid).contains(txid));
+    const auto submitted = sendWidget.successMessageForTesting(txid, 12.34, false);
+    QVERIFY(submitted.contains(QStringLiteral("submitted for relay")));
+    QVERIFY(!submitted.contains(txid));
+    QVERIFY(!submitted.contains(QStringLiteral("12")));
     const QString hidden = sendWidget.successMessageForTesting(txid, 12.34, true);
     QVERIFY(hidden.contains(QStringLiteral("payment confirmed")));
     QVERIFY(!hidden.contains(txid));

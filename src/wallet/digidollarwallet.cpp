@@ -1687,12 +1687,14 @@ bool DigiDollarWallet::TransferDigiDollarMany(const std::vector<std::pair<CDigiD
                                              const std::vector<COutPoint>* preset_dd_inputs,
                                              const std::string& comment,
                                              bool allow_paymaster_pool_inputs,
-                                             const DDTransferPlan* exact_plan) {
+                                             const DDTransferPlan* exact_plan,
+                                             bool* submitted_out) {
     auto locks = LockDDWallet();
     // Clear previous results
     txid.clear();
     error.clear();
     if (dd_change_out) *dd_change_out = 0;
+    if (submitted_out) *submitted_out = false;
 
     try {
         LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Starting multi-recipient transfer - %zu recipients\n", recipients.size());
@@ -1995,7 +1997,7 @@ bool DigiDollarWallet::TransferDigiDollarMany(const std::vector<std::pair<CDigiD
         const uint256 tx_hash = tx_ref->GetHash();
         pending_outgoing_dd_txs.insert(tx_hash);
         std::string commit_error;
-        const bool commit_success = CommitDDTransaction(tx_ref, commit_error);
+        const bool commit_success = CommitDDTransaction(tx_ref, commit_error, submitted_out);
         pending_outgoing_dd_txs.erase(tx_hash);
         if (!commit_success) {
             error = strprintf("Transaction rejected by wallet/mempool: %s", commit_error);
@@ -2180,8 +2182,9 @@ bool DigiDollarWallet::TransferDigiDollar(const CDigiDollarAddress& to, CAmount 
                                           std::string& txid, std::string& error,
                                           CAmount* dd_change_out,
                                           const std::vector<COutPoint>* preset_dd_inputs,
-                                          const std::string& comment) {
-    return TransferDigiDollarMany({{to, amount}}, txid, error, dd_change_out, preset_dd_inputs, comment);
+                                          const std::string& comment, bool* submitted_out) {
+    return TransferDigiDollarMany({{to, amount}}, txid, error, dd_change_out, preset_dd_inputs, comment,
+                                 /*allow_paymaster_pool_inputs=*/false, /*exact_plan=*/nullptr, submitted_out);
 }
 
 CAmount DigiDollarWallet::GetDDBalanceLegacy() const {
@@ -9235,8 +9238,9 @@ bool DigiDollarWallet::UpdateDDUTXOSet(const CTransactionRef& tx,
 // PHASE 4.1: MEMPOOL SUBMISSION IMPLEMENTATION
 // =============================================================================
 
-bool DigiDollarWallet::CommitDDTransaction(const CTransactionRef& tx, std::string& error) {
+bool DigiDollarWallet::CommitDDTransaction(const CTransactionRef& tx, std::string& error, bool* submitted_out) {
     auto locks = LockDDWallet();
+    if (submitted_out) *submitted_out = false;
     // Clear previous error
     error.clear();
 
@@ -9281,6 +9285,9 @@ bool DigiDollarWallet::CommitDDTransaction(const CTransactionRef& tx, std::strin
         std::vector<std::pair<std::string, std::string>> orderForm; // Empty order form
 
         std::string commit_error;
+        // CommitTransaction also succeeds when broadcasting is disabled. Capture
+        // that distinction under the same wallet lock as the commit.
+        const bool submit = m_wallet->GetBroadcastTransactions();
         const bool commit_success = m_wallet->CommitTransaction(
             tx, std::move(mapValue), std::move(orderForm), &commit_error);
 
@@ -9299,7 +9306,9 @@ bool DigiDollarWallet::CommitDDTransaction(const CTransactionRef& tx, std::strin
             return false;
         }
 
-        LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Successfully committed transaction %s to mempool\n", txid.ToString());
+        if (submitted_out) *submitted_out = submit;
+        LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Committed transaction %s (%s)\n",
+                 txid.ToString(), submit ? "submitted for relay" : "saved locally");
         return true;
 
     } catch (const std::exception& e) {

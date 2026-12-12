@@ -2227,7 +2227,7 @@ static RPCResult DigiDollarSendResult()
             {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Transaction ID when known"},
             {RPCResult::Type::STR, "to_address", /*optional=*/true, "Single recipient DigiDollar address"},
             {RPCResult::Type::NUM, "amount", "Amount sent (in cents)"},
-            {RPCResult::Type::STR, "status", "success/pending/failed/canceled/conflicted; Paymaster success requires local recipient confirmation; direct sends report broadcast success"},
+            {RPCResult::Type::STR, "status", "success/pending/failed/canceled/conflicted; Paymaster success requires local recipient confirmation; direct sends report success on relay submission or pending for local-only storage"},
             {RPCResult::Type::BOOL, "payment_confirmed", /*optional=*/true, "Paymaster recipient payment validated and locally confirmed"},
             wallet::PaymasterPaymentViewResult(),
             wallet::PaymasterTransportResult(),
@@ -2244,7 +2244,7 @@ static RPCResult DigiDollarSendResult()
             {RPCResult::Type::STR, "session_state", /*optional=*/true, "Authoritative Paymaster session state"},
             {RPCResult::Type::STR, "pending_phase", /*optional=*/true, "Outstanding Paymaster phase"},
             {RPCResult::Type::BOOL, "final", /*optional=*/true, "Whether the Paymaster session is terminal"},
-            {RPCResult::Type::STR, "broadcast_state", /*optional=*/true, "Authoritative broadcast state"},
+            {RPCResult::Type::STR, "broadcast_state", /*optional=*/true, "Direct sends report submitted or not_attempted. Paymaster sends report the local observation."},
             {RPCResult::Type::STR, "confirmation_state", /*optional=*/true, "Authoritative confirmation state"},
             wallet::PaymasterObservationAvailableResult(),
             wallet::PaymasterResumeOrderAvailableResult(/*optional=*/true),
@@ -2294,6 +2294,14 @@ static RPCResult DigiDollarSendResult()
             {RPCResult::Type::NUM, "result_sequence", /*optional=*/true, "Monotonic provider result sequence"}
         }
     };
+}
+
+// A saved direct transfer can still be submitted later. Keep its TXID
+// visible and distinguish it from both relay acceptance and confirmation.
+static void SetDirectDDTransferStatus(UniValue& result, bool submitted)
+{
+    result.pushKV("status", submitted ? "success" : "pending");
+    result.pushKV("broadcast_state", submitted ? "submitted" : "not_attempted");
 }
 
 RPCHelpMan senddigidollar()
@@ -2439,7 +2447,8 @@ RPCHelpMan senddigidollar()
             std::string error;
             CAmount dd_change = 0;
             LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: Calling TransferDigiDollar()...\n");
-            bool success = dd_wallet->TransferDigiDollar(dd_address, amount, txid, error, &dd_change, preset_dd_inputs, comment);
+            bool submitted{false};
+            const bool success = dd_wallet->TransferDigiDollar(dd_address, amount, txid, error, &dd_change, preset_dd_inputs, comment, &submitted);
             LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: TransferDigiDollar() returned success=%d\n", success);
 
             if (!success) {
@@ -2457,7 +2466,7 @@ RPCHelpMan senddigidollar()
             result.pushKV("txid", txid);
             result.pushKV("to_address", addressStr);
             result.pushKV("amount", amount);  // Bug #11/25 fix: raw integer cents, not ValueFromAmount
-            result.pushKV("status", "success");
+            SetDirectDDTransferStatus(result, submitted);
 
             // Bug #11/25 fix: Compute actual fee, inputs, and change from the wallet transaction
             {
@@ -2529,7 +2538,8 @@ RPCHelpMan sendmanydigidollar()
                             },
                         },
                         {RPCResult::Type::NUM, "total_amount", "Total amount sent in cents"},
-                        {RPCResult::Type::STR, "status", "Transaction status (success/pending/failed)"},
+                        {RPCResult::Type::STR, "status", "Direct sends report success on relay submission or pending for local-only storage. Paymaster success requires local recipient confirmation."},
+                        {RPCResult::Type::STR, "broadcast_state", /*optional=*/true, "Direct sends report submitted or not_attempted. Paymaster sends report the local observation."},
                         {RPCResult::Type::STR, "comment", /*optional=*/true, "Optional wallet comment"},
                     }
                 }},
@@ -2682,7 +2692,9 @@ RPCHelpMan sendmanydigidollar()
             std::string txid;
             std::string error;
             std::string comment = OptionalParamIsSet(request, 2) ? request.params[2].get_str() : "";
-            bool success = dd_wallet->TransferDigiDollarMany(recipients, txid, error, nullptr, preset_dd_inputs, comment);
+            bool submitted{false};
+            const bool success = dd_wallet->TransferDigiDollarMany(recipients, txid, error, nullptr, preset_dd_inputs, comment,
+                /*allow_paymaster_pool_inputs=*/false, /*exact_plan=*/nullptr, &submitted);
             if (!success) {
                 if (error.find("dd-input-amounts-unknown") != std::string::npos) {
                     throw JSONRPCError(RPC_WALLET_ERROR,
@@ -2696,7 +2708,7 @@ RPCHelpMan sendmanydigidollar()
             result.pushKV("txid", txid);
             result.pushKV("amounts", result_amounts);
             result.pushKV("total_amount", total_amount);
-            result.pushKV("status", "success");
+            SetDirectDDTransferStatus(result, submitted);
             if (OptionalParamIsSet(request, 2) && !request.params[2].get_str().empty()) {
                 result.pushKV("comment", request.params[2].get_str());
             }

@@ -828,7 +828,8 @@ public:
      * @param amount Amount to transfer in cents
      * @param txid Output parameter for transaction ID
      * @param error Output parameter for error message
-     * @return true if transfer successful, false otherwise
+     * @param submitted_out Set on success when Core accepted the transaction for relay.
+     * @return true for a successful wallet commit, including local-only storage.
      */
     bool TransferDigiDollarMany(const std::vector<std::pair<CDigiDollarAddress, CAmount>>& recipients,
                                 std::string& txid, std::string& error,
@@ -836,13 +837,15 @@ public:
                                 const std::vector<COutPoint>* preset_dd_inputs = nullptr,
                                 const std::string& comment = "",
                                 bool allow_paymaster_pool_inputs = false,
-                                const DDTransferPlan* exact_plan = nullptr);
+                                const DDTransferPlan* exact_plan = nullptr,
+                                bool* submitted_out = nullptr);
 
     bool TransferDigiDollar(const CDigiDollarAddress& to, CAmount amount,
                             std::string& txid, std::string& error,
                             CAmount* dd_change_out = nullptr,
                             const std::vector<COutPoint>* preset_dd_inputs = nullptr,
-                            const std::string& comment = "");
+                            const std::string& comment = "",
+                            bool* submitted_out = nullptr);
 
     /**
      * Get current DD balance (legacy method)
@@ -1208,7 +1211,7 @@ public:
                                    const CKey& owner_key);
 
     // Phase 4.1: Mempool submission
-    bool CommitDDTransaction(const CTransactionRef& tx, std::string& error);
+    bool CommitDDTransaction(const CTransactionRef& tx, std::string& error, bool* submitted_out = nullptr);
 
     // Phase 4.3: Confirmation tracking
     /**

@@ -110,6 +110,30 @@ class PaymasterAutomaticFundingTest(DigiByteTestFramework):
         assert sent["txid"] in node.getrawmempool()
         self.generatetoaddress(node, 1, sender.getnewaddress())
         assert_equal(recipient.getdigidollarbalance()["total"], 400)
+        assert_equal(sent["status"], "success")
+        assert_equal(sent["broadcast_state"], "submitted")
+
+        self.log.info("Direct single and batch sends distinguish local storage from submission")
+        self.restart_node(0, [arg for arg in self.extra_args[0] if arg != "-paymaster=1"] +
+                          ["-paymaster=0", "-walletbroadcast=0"])
+        node.setmockoracleprice(500_000)
+        sender = node.get_wallet_rpc("sender")
+        recipient = node.get_wallet_rpc("recipient")
+        second = recipient.getdigidollaraddress()
+        for many in (False, True):
+            before = recipient.getdigidollarbalance()["total"]
+            saved = (sender.sendmanydigidollar("", {address: 100, second: 200}) if many
+                     else sender.senddigidollar(address, 300, options={"fee_mode": "dgb"}))
+            assert_equal(saved["status"], "pending")
+            assert_equal(saved["broadcast_state"], "not_attempted")
+            txid = saved["txid"]
+            stored = sender.gettransaction(txid)
+            assert_equal(stored["confirmations"], 0)
+            assert txid not in node.getrawmempool()
+            assert_equal(recipient.getdigidollarbalance()["total"], before)
+            assert_equal(node.sendrawtransaction(stored["hex"]), txid)
+            self.generatetoaddress(node, 1, sender.getnewaddress())
+            assert_equal(recipient.getdigidollarbalance()["total"], before + 300)
 
 
 if __name__ == "__main__":

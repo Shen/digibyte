@@ -1054,14 +1054,24 @@ void DigiDollarSendWidget::executeTransfer(const QString& address, double amount
 
     // Handle result
     if (result.status == WalletModel::OK) {
-        // Success!
-        showSuccess(result.txid, amount, /*confirmed=*/false);
+        if (result.submittedForRelay) {
+            showSuccess(result.txid, amount, /*confirmed=*/false);
+        } else {
+            showDialog(QMessageBox::Information, tr("Transfer saved locally"), savedTransferMessage(result.txid));
+        }
         onClearClicked();
         updateBalance(); // Refresh balance display
     } else {
         // Error occurred - map to user-friendly message
         showBackendError(static_cast<int>(result.status), result.reasonFailed);
     }
+}
+
+QString DigiDollarSendWidget::savedTransferMessage(const QString& txid) const
+{
+    const QString message = tr("Wallet broadcasting is disabled. Your wallet saved the signed transfer locally. "
+                               "It may be sent later. Check its status before paying again.");
+    return m_privacy ? message : message + tr("\n\nTransaction ID: %1").arg(txid);
 }
 
 // PHASE 7.3: Success notification
@@ -1073,18 +1083,18 @@ QString DigiDollarSendWidget::buildSuccessMessage(const QString& txid, double am
             .arg(formatDDAmount(amount), txid);
     }
     if (m_privacy) {
-        return tr("DigiDollar transfer broadcast. Transfer details are hidden while privacy mode is enabled.\n\nThe transaction is pending until miners include it in a block and the block confirms.");
+        return tr("DigiDollar transfer submitted for relay. Transfer details are hidden while privacy mode is enabled.\n\nThe transaction is pending until miners include it in a block and the block confirms.");
     }
-    return tr("DigiDollar transfer broadcast\n\nAmount sent: %1\nTransaction ID: %2\n\nThe transaction has been broadcast to the network. It is pending until miners include it in a block and the block confirms.")
+    return tr("DigiDollar transfer submitted for relay\n\nTransfer amount: %1\nTransaction ID: %2\n\nThe transaction is pending until miners include it in a block and the block confirms.")
         .arg(formatDDAmount(amount), txid);
 }
 
 void DigiDollarSendWidget::showSuccess(const QString& txid, double amount, bool confirmed)
 {
-    showDialog(QMessageBox::Information, confirmed ? tr("Payment Confirmed") : tr("Transfer Broadcast"),
+    showDialog(QMessageBox::Information, confirmed ? tr("Payment Confirmed") : tr("Transfer Submitted for Relay"),
                buildSuccessMessage(txid, amount, confirmed));
 
-    LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Transfer %s\n", confirmed ? "confirmed" : "broadcast");
+    LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Transfer %s\n", confirmed ? "confirmed" : "submitted for relay");
 }
 
 // PHASE 7.3: Backend error message mapping

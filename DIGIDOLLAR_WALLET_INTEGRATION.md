@@ -349,6 +349,12 @@ fee setting.
 
 ### Sending to many recipients in one transaction
 
+For both direct send RPCs, record the returned transaction ID. With
+`-walletbroadcast=0` the signed payment is saved locally (`status=pending`,
+`broadcast_state=not_attempted`). Check its status before paying again.
+With broadcasting enabled, `success` and `submitted` indicate local relay
+submission. Wait for confirmations before treating the payment as settled.
+
 Use `sendmanydigidollar` to fan out DD to many addresses with a single fee:
 
 ```bash

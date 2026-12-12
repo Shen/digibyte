@@ -845,18 +845,15 @@ WalletModel::DigiDollarSendResult WalletModel::sendDigiDollar(const QString& add
         // Call backend to create and send transaction
         std::string txid;
         std::string error;
-        bool success = ddWallet->TransferDigiDollar(recipientAddr, amount, txid, error,
-                                                    nullptr, preset_dd_inputs, comment.toStdString());
+        bool submitted{false};
+        const bool success = ddWallet->TransferDigiDollar(recipientAddr, amount, txid, error,
+                                                         nullptr, preset_dd_inputs, comment.toStdString(), &submitted);
 
         if (!success) {
             // Transaction creation or sending failed
             LogPrintf("DigiDollar Qt: Send failed - %s\n", error);
             return DigiDollarSendResult(TransactionCreationFailed, "", QString::fromStdString(error));
         }
-
-        // Transaction successfully created and broadcast
-        LogPrint(BCLog::DIGIDOLLAR, "DigiDollar Qt: Send successful - %d cents to %s, txid: %s\n",
-                  amount, address.toStdString(), txid);
 
         // PHASE 7.4-7.6: Emit signals for UI updates
         // Force balance refresh to update all widgets
@@ -866,7 +863,7 @@ WalletModel::DigiDollarSendResult WalletModel::sendDigiDollar(const QString& add
         Q_EMIT pollBalanceChanged();
         Q_EMIT digiDollarChanged();
 
-        return DigiDollarSendResult(OK, QString::fromStdString(txid), "");
+        return DigiDollarSendResult(OK, QString::fromStdString(txid), "", submitted);
 
     } catch (const std::exception& e) {
         LogPrintf("DigiDollar Qt: Send exception - %s\n", e.what());

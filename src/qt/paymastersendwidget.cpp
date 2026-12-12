@@ -5529,7 +5529,7 @@ bool PaymasterSendWidget::showConfirmationDialog(const QString& address, double 
     question_string.append(paymaster_only
         ? DigiDollarSendWidget::tr("Next action: request and verify an exact Paymaster offer.")
         : automatic ? DigiDollarSendWidget::tr("Next action: check DGB funding, otherwise prepare an exact Paymaster offer.")
-                    : DigiDollarSendWidget::tr("Next action: unlock the wallet if necessary, then sign and broadcast."));
+                    : DigiDollarSendWidget::tr("Unlock the wallet if necessary and sign the transfer. If wallet broadcasting is enabled, the wallet submits it for relay. Otherwise it saves the signed transfer locally for possible later submission."));
 
     const QString confirm_button_text = paymaster_only
         ? DigiDollarSendWidget::tr("Find offer")
