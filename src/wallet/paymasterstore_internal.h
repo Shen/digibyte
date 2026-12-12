@@ -309,6 +309,9 @@ bool ObserveExactWalletArtifact(const CWallet& wallet,
 //! the selected payment on this wallet's current chain or in its pool.
 bool RecordValidatedClientSend(CWallet& wallet, const PaymentSession& session,
                                const ProviderAttempt& attempt, const uint256& txid, std::string& error);
+//! A signed return supersedes local payment relay, even before its provider
+//! supplies the final. The original can still be observed on chain.
+bool ClientPaymentRelayAllowed(const PaymasterStore& store, const PaymentSession& session, std::string& error);
 //! Accept `transaction` as an observation of `artifact`: these exact bytes, or
 //! the node-validated copy of the same template (requires cs_wallet).
 bool ValidateExactObservedTransaction(const CWallet& wallet,

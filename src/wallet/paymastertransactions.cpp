@@ -1923,6 +1923,12 @@ ClientFinalExecutionResult ExecuteDurableClientFinal(
         }
     }
     ClientFinalExecutionResult result{transaction};
+    // A recovery signature can be committed after candidate enumeration.
+    // Continue to recognize a winning original without relaying it ourselves.
+    if (!recovery && !ClientPaymentRelayAllowed(store, session, error)) {
+        if (!error.empty()) throw ApplicationError(ErrorKind::WALLET, error);
+        broadcast_mode = ExactFinalBroadcastMode::OBSERVE_ONLY;
+    }
     PaymasterFinalizationFailure execution_failure{PaymasterFinalizationFailure::LOCAL_UNAVAILABLE};
     if (!InsertAndBroadcastExactPaymasterTransaction(wallet, transaction, result.already_confirmed,
             error, broadcast_mode, &execution_failure, result.relay_submitted)) {

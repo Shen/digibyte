@@ -562,6 +562,12 @@ Observation and relay use separate disposable page cursors. An ordinary wallet
 resend opportunity starts a bounded relay round that continues on later ticks;
 an unreadable Paymaster page does not postpone the ordinary resend schedule.
 Wallet-load recovery reaccepts exact finals locally without Dandelion routing.
+A provider-first client authenticates the retained provider response and
+both signatures without needing a separate result envelope. A USER-first
+payment learned only from chain observation remains observation-only.
+Once the client signs an alternative return, the payment executor stops
+submitting the original even before the recovery final arrives. Either
+transaction can still win on chain.
 Every submission respects `walletbroadcast`; relay additionally requires the
 ordinary wallet's broadcast readiness. A locally reaccepted final is offered for
 relay on its later scheduled round. Deferral retains its exact signed authority.

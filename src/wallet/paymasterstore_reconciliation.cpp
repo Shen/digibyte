@@ -567,6 +567,21 @@ bool PaymasterStore::ReconcileClientPaymentHistory(const std::string& request_id
     return RecordObservedClientPaymentHistory(m_wallet, session, *attempt, original_wtxid, artifact.txid, error);
 }
 
+bool paymaster_store::internal::ClientPaymentRelayAllowed(const PaymasterStore& store, const PaymentSession& session,
+                                                        std::string& error)
+{
+    error.clear();
+    AlternativeRecoveryRecord recovery;
+    const auto status = store.GetAlternativeRecoveryWithStatus(session.request_id, recovery);
+    if (status == DatabaseReadStatus::NOT_FOUND) return true;
+    if (status != DatabaseReadStatus::FOUND || recovery.session_id != session.session_id ||
+        !ValidateAlternativeRecoveryRecordShape(recovery, error)) {
+        if (error.empty()) error = "PAYMASTER_RECOVERY_DATABASE_READ";
+        return false;
+    }
+    return recovery.phase < AlternativeRecoveryPhase::USER_SIGNED;
+}
+
 bool PaymasterStore::ListClientDurableFinalTransactions(
     std::vector<CTransactionRef>& transactions,
     std::string& error) const
@@ -620,6 +635,10 @@ bool PaymasterStore::ListClientDurableFinalTransactions(
         if (recovery_artifact.txid.IsNull() && observed_attempt &&
             observed_attempt->SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST &&
             !batch.HasPaymasterResult(observed_attempt->commit_key)) continue;
+        if (recovery_artifact.txid.IsNull() && !ClientPaymentRelayAllowed(*this, session, error)) {
+            if (!error.empty()) return false;
+            continue;
+        }
         const ExactFinalArtifact& selected =
             !recovery_artifact.txid.IsNull() ? recovery_artifact : payment_artifact;
         if (selected.txid.IsNull() ||
