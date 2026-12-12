@@ -663,7 +663,7 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
             before_rebalance,
             value_snapshot(self.nodes[0], provider, client, recipient_wallet))
 
-        self.log.info("Unsigned quote cancellation releases pool and budget atomically")
+        self.log.info("Unsigned quote cancellation releases budget but honors the capacity proof")
         first_options, quote, _ = harness.wait_for_quote(
             "550e8400-e29b-41d4-a716-446655441001", recipient, 500)
         assert "attempt_id" in quote
@@ -767,21 +767,29 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         assert_raises_rpc_error(-4, "CONFLICT",
             client.senddigidollar, recipient, 201, "", 0, None, "cents", second_options)
 
-
-        first_page = client.listdigidollarsendsessions({"limit": 1})
-        assert_equal(first_page["count"], 1)
-        assert "next_cursor" in first_page
-        second_page = client.listdigidollarsendsessions({
-            "limit": 1,
-            "cursor": first_page["next_cursor"],
-        })
-        assert_equal(second_page["count"], 1)
-        assert_equal(
-            {first_page["sessions"][0]["request_id"],
-             second_page["sessions"][0]["request_id"]},
-            {first_lookup["request_id"], second_request_id})
-        assert "next_cursor" not in second_page
-        for entry in first_page["sessions"] + second_page["sessions"]:
+        # Each cursor advances over a scanned row, even for an abandoned
+        # unsigned order filtered out of the active inbox.
+        history = client.listdigidollarsendsessions({"active_only": False, "limit": 100})
+        assert "next_cursor" not in history
+        expected_ids = sorted([first_lookup["request_id"], second_request_id])
+        assert history["count"] > len(expected_ids)
+        options = {"limit": 1}
+        active = []
+        for row in history["sessions"]:
+            page = client.listdigidollarsendsessions(options)
+            assert_equal(page["active_only"], True)
+            assert_equal(page["next_cursor"], row["request_id"])
+            assert page["next_cursor"] > options.get("cursor", "")
+            assert_equal(page["count"], len(page["sessions"]),
+                         int(row["request_id"] in expected_ids))
+            active.extend(page["sessions"])
+            options["cursor"] = page["next_cursor"]
+        end = client.listdigidollarsendsessions(options)
+        assert_equal(end["count"], 0)
+        assert_equal(end["sessions"], [])
+        assert "next_cursor" not in end
+        assert_equal([entry["request_id"] for entry in active], expected_ids)
+        for entry in active:
             assert "raw_transaction" not in entry
             assert "psbt" not in entry
             assert "authorization_commitment" not in entry
@@ -811,8 +819,13 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
                 assert_equal(snapshot["result_sequence"], None)
                 assert "txid" not in snapshot["session"]
                 assert "recovery_txid" not in snapshot["session"]
+                # Observation time belongs to this read, not the persisted order.
+                summary = summaries[request_id]
+                observed_at = summary.pop("observed_at")
+                assert_equal(type(observed_at), int)
+                assert observed_at >= summary["updated_at"]
                 snapshots[request_id] = {
-                    "summary": summaries[request_id],
+                    "summary": summary,
                     "session": snapshot["session"],
                     "attempt": snapshot["attempt"],
                     "artifact": snapshot["artifact"],
@@ -901,13 +914,30 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
 
         canceled = provider.cancelpaymasterquote(quote["attempt_id"])
         assert_equal(canceled["attempt_state"], "REJECTED")
-        assert_equal(provider.listpaymasterreservations(), [])
+        # A canceled quote cannot spend the fee budget, but its signed
+        # capacity proof still protects the same DGB and carrier outpoints.
+        held = provider.listpaymasterreservations()
+        assert_equal(sorted(entry["asset"] for entry in held), ["dd_carrier", "dgb"])
+        for entry in held:
+            assert_equal(entry["state"], "reserved")
+        assert_equal({(r["txid"], r["vout"], r["reservation_id"]) for r in held},
+                     {(r["txid"], r["vout"], r["reservation_id"]) for r in reservations})
         safety = provider.getpaymastersafetystatus()["user_paid"]
         assert_equal(safety["reserved_network_fee_satoshis"], 0)
         # Exact cancellation retries are intentionally idempotent.
         assert_equal(provider.cancelpaymasterquote(quote["attempt_id"]), canceled)
+        assert_equal(provider.listpaymasterreservations(), held)
+        # Move past both proofs, including the second capacity-only order.
+        # Keep the nodes on that clock when restarting the provider.
+        after_expiry = max(canceled["expires_at"], second_snapshot["session"]["expires_at"])
+        after_expiry += harness.policy["quote_ttl"] + 1
+        for node in self.nodes:
+            node.setmocktime(after_expiry)
+        assert_equal(provider.cancelpaymasterquote(quote["attempt_id"]), canceled)
+        assert_equal(provider.listpaymasterreservations(), [])
 
         self.restart_node(0, paymaster_node_args(provider_node=0))
+        self.nodes[0].setmocktime(after_expiry)
         self.connect_nodes(0, 1)
         self.sync_blocks()
         provider = self.nodes[0].get_wallet_rpc("provider")
@@ -1047,6 +1077,18 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
                 assert_equal(view["payment_view"], session["payment_view"])
             return session
 
+        # Advance the relay clock until the submitted transaction reaches
+        # the client. A frozen mock clock would also freeze inventory relay.
+        def relayed():
+            nonlocal after_expiry
+            if commit["txid"] in self.nodes[1].getrawmempool():
+                return True
+            after_expiry += 1
+            for node in self.nodes:
+                node.setmocktime(after_expiry)
+            return False
+
+        self.wait_until(relayed)
         self.sync_mempools()
         # The local submit RPC above commits a transaction, but does not send
         # PMRESULT. Drain the already authorized wire submit and consume its
@@ -1155,6 +1197,7 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
 
         self.log.info("Carrier release preview is inert and plan-bound")
         self.restart_node(0, paymaster_node_args(provider_node=0))
+        self.nodes[0].setmocktime(after_expiry)
         self.connect_nodes(0, 1)
         self.sync_blocks()
         provider = self.nodes[0].get_wallet_rpc("provider")
@@ -1451,6 +1494,7 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         self.log.info(
             "Pending carrier maintenance survives restart without duplication")
         self.restart_node(0, paymaster_node_args(provider_node=0))
+        self.nodes[0].setmocktime(after_expiry)
         self.connect_nodes(0, 1)
         self.sync_blocks()
         provider = self.nodes[0].get_wallet_rpc("provider")

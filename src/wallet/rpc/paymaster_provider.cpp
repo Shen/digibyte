@@ -352,6 +352,10 @@ RPCHelpMan createrestrictedpaymasterdescriptor()
             auto wallet = GetWalletForJSONRPCRequest(request);
             if (!wallet) return UniValue::VNULL;
             auto& context = EnsureWalletContext(request.context);
+            std::string scope_error;
+            if (!CheckNewSponsorshipScope(SponsorshipScope::RESTRICTED, scope_error)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, scope_error);
+            }
             const auto key_bytes = ParseHexV(request.params[0], "sponsor_authorization_key");
             if (key_bytes.size() != 32) throw JSONRPCError(RPC_INVALID_PARAMETER, "sponsor_authorization_key must be exactly 32 bytes");
             return ToJSON(CreateRestrictedDescriptor(context, *wallet, XOnlyPubKey{MakeUCharSpan(key_bytes)}, request.params[1].get_str(), request.params[2].isNull() ? 300 : request.params[2].getInt<int64_t>()));

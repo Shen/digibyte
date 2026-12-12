@@ -114,7 +114,7 @@ RPCResult PaymasterResumeOrderResult()
         {RPCResult::Type::STR_HEX, "session_id", "Original session"},
         {RPCResult::Type::STR_HEX, "canonical_request_hash", "Existing immutable order hash"},
         {RPCResult::Type::STR, "to_address", /*optional=*/true, "Original single recipient"},
-        {RPCResult::Type::ARR, "recipients", /*optional=*/true, "Ordered recipients of the sponsored batch", {
+        {RPCResult::Type::ARR, "recipients", /*optional=*/true, "Exact recipients in transaction output order", {
             {RPCResult::Type::OBJ, "", "Exact recipient output", {
                 {RPCResult::Type::STR, "address", "DigiDollar recipient address"},
                 {RPCResult::Type::NUM, "amount_cents", "Recipient amount in DD cents"},

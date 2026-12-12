@@ -436,8 +436,8 @@ RPCHelpMan requestpaymasterquote()
                              {"selected_inputs", UniValueType(UniValue::VARR)}},
                             /*fAllowNull=*/true, /*fStrict=*/true);
             QuoteParameters input;
-            static_cast<ClientPaymentOptions&>(input) = ParseClientPaymentOptions(options, true);
             input.provider_id = ParseHashV(request.params[0], "provider_id");
+            static_cast<ClientPaymentOptions&>(input) = ParseClientPaymentOptions(options, true);
             if (!options.find_value("offer_id").isNull()) input.offer_id = ParseHashO(options, "offer_id");
             std::optional<DigiDollarInvoiceURI> invoice;
             if (!options.find_value("recipients").isNull()) {
@@ -485,7 +485,7 @@ UniValue RequestAutomaticPaymasterQuote(const JSONRPCRequest& request,
                                         CAmount amount,
                                         const UniValue& options,
                                         const std::vector<COutPoint>* preset_inputs,
-    const std::vector<DigiDollar::Paymaster::PaymentBatchRecipient>& recipients)
+                                        const std::vector<DigiDollar::Paymaster::PaymentBatchRecipient>& recipients)
 {
     return InvokePaymasterService([&]() -> UniValue {
     using namespace DigiDollar::Paymaster;
