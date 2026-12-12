@@ -39,6 +39,13 @@ changed manual selection ends wallet emptying and invalidates the offer preview;
 the entered amount and fee deduction stay visible for review. Canceling the
 input dialog preserves the draft. An existing request retains its original order.
 
+For direct own-DGB transfers, both send RPCs return the saved `txid`.
+`status=success` with `broadcast_state=submitted` means local relay submission.
+With `-walletbroadcast=0`, `status=pending` and `broadcast_state=not_attempted`
+mean the wallet saved the signed transaction locally. Track that TXID before
+retrying. A later broadcast can still pay the recipient. Neither response
+establishes confirmation.
+
 ### Batch payments
 
 ```text
@@ -184,15 +191,26 @@ wallets when they sign.
 | --- | --- | --- |
 | `replacement_status` | Client | None. Read the current fee, ceiling and any saved approval or replacement ready to publish. |
 | `replacement_preview` | Client | `replacement_network_fee_satoshis`. Review the additional DGB fee and exact commitment. |
-| `replacement_approve` | Client | The same fee and `replacement_commitment` from preview. The wallet checkpoints the approval. |
+| `replacement_approve` | Client | The same fee, `replacement_commitment` from preview and `renewal_of` when present. The wallet checkpoints the approval. |
 | `replacement_provider_sign` | Provider | `replacement_approval` from the client. The wallet reserves the highest live fee and checkpoints its witnesses. |
 | `replacement_finalize` | Client | `replacement_provider_response` from the provider. The wallet checkpoints the complete replacement. |
 | `replacement_publish` | Client | `replacement_txid` returned by finalize. Reuse this exact transaction ID after a relay failure. |
 
+When `replacement_status` returns `renewal_required=true`, the pending
+approval has reached `expires_at`. Preview the **same** fee again. Review
+and echo the fresh commitment and expired approval ID (`renewal_of`).
+Repeating the exact approval request after a lost reply returns the saved
+approval without extending the deadline. The provider can bind previously
+signed witnesses to the new approval without reserving the fee twice.
+Use only the response for that approval. A pending approval leaves the
+last fully signed replacement available for publication. While replacement
+history exists, `cancel_to_self` is unavailable.
+
 Send the approval and reply over a private channel. All variants keep the
 same recipient outputs, DD service fee and original voucher. The current
 observed transaction ID and miner fee follow the variant in the pool or the
-active chain. A new approval is separate from resuming the original
+active chain. Wallet history keeps earlier variants. Count only the active
+outgoing transfer for the order. A new approval is separate from resuming the original
 transaction or recovering funds to the client's wallet.
 In Qt, open the saved payment and select **Increase miner fee** under the
 session actions. The provider can sign the private approval using the RPC
@@ -392,8 +410,9 @@ not an RPC mutation. It establishes neither a current payment receipt nor an
 exact recipient/fee amount. Qt accepts this sparse closure only in an
 authoritative wrapped snapshot, without live attempts, recovery, inputs or
 payment-confirmation claims. A failed subsequent observation revokes dismissal
-until another valid read. Retained transaction IDs remain locators, not proof of
-payment success.
+until another valid read. Starting a new transfer from a completed session
+requires the bound wallet and a fresh closure check. Retained transaction IDs
+identify transactions without proving payment success.
 
 New public sessions expose `resume_order`, containing the original canonical
 recipient, amount semantics, fee cap, selection, attempt limit and ordered inputs.
@@ -460,8 +479,10 @@ commitment, inputs and deadlines. It is accepted by Paymaster send/quote and
 supported recovery actions, rejected in own-DGB mode. It grants no new signing
 authority and does not extend signed deadlines.
 
-Ordinary provider fallback is allowed only before a user PSBT exists. Signed
-work retains the original inputs; exact retry cannot create another attempt.
+Provider fallback requires an unsigned, unpinned `user_first` order with a
+remaining attempt inside its 24-hour retry window. Core checks these limits
+before closing the current attempt. A pinned offer can still be retried
+exactly or abandoned while unsigned. Signed work retains the original inputs.
 Retained acceptance markers on rejected or expired unsigned attempts remain
 audit history. Core checks independent authorization/recovery evidence and fee
 release before excluding that attempt from live payment authority.
@@ -491,7 +512,10 @@ still flag the earlier session for review. Refresh that session by ID to
 check closure. This read leaves the new owner's reservation intact.
 
 After `restorewallet`, a backup can predate a signature the user gave later.
-A client session created before the restore that was still open then, or was
+A new order requires a wallet clock strictly later than the recorded restore
+second. On `PAYMASTER_CLIENT_RESTORE_CLOCK_NOT_ADVANCED`, retry the same
+request ID once the clock advances. No new session or input hold was made.
+An existing client session created at or before restore and still open then, or
 closed afterwards, reports `authorization_may_exist: true` and never
 `unsigned_closed`; a closed one also sets `requires_attention`. Sessions
 already closed in the backup and sessions created after the restore keep the

@@ -79,7 +79,11 @@ For Regtest fee replacements, wait for the winning transaction to reach
 reorg restores the reservation for the highest outstanding fee. At the
 safety depth, the wallet checks the exact active-chain winner, retains its
 actual fee, closes spent sources and invalidated change, and records the
-winning TXID. A failed evidence check keeps the capital protected.
+winning TXID. If an unrelated spend wins, the provider rechecks the
+conflict and excludes every signed payment variant before releasing sources.
+It retains the original or previously booked fee as a conservative budget
+charge. No recipient payment is credited. A failed evidence check keeps
+the capital protected.
 
 ## Individual DD carrier
 
