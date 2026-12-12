@@ -4992,6 +4992,12 @@ BOOST_AUTO_TEST_CASE(empty_wallet_refill_waits_for_funds_without_duplicate_plans
     policy.maximum_maintenance_fee_per_day = DGBSatoshis{30000000};
     policy.updated_at = 1000;
     // Automatic refill plans only against the enrolled policy and journal.
+    ProviderSettings settings;
+    settings.enabled = true;
+    settings.operation_mode = ProviderOperationMode::AUTOMATIC;
+    settings.policy_hash = GetProviderPolicyHash(offer);
+    settings.updated_at = policy.updated_at;
+    BOOST_REQUIRE(batch.WritePaymasterSettings(settings));
     BOOST_REQUIRE(batch.WritePaymasterLiquidityPolicy(policy));
     BOOST_REQUIRE(batch.WritePaymasterMaintenanceLedger(ProviderMaintenanceLedger{}));
     std::string error;
@@ -5104,8 +5110,14 @@ BOOST_AUTO_TEST_CASE(finite_setup_revocation_survives_refill_pruning_and_reopen)
     policy.maximum_maintenance_fee_per_hour = DGBSatoshis{20000000};
     policy.maximum_maintenance_fee_per_day = DGBSatoshis{30000000};
     policy.updated_at = 1000;
-    // Reach real recurring admission/pruning and the failed funding path.
     provider.SetLastBlockProcessed(0, Params().GenesisBlock().GetHash());
+    const auto disabled = GetMockableDatabase(provider).m_records;
+    BOOST_CHECK(!paymaster_app::RunAutomaticDGBReplenishment(provider, policy, 3, 1, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_DISABLED");
+    BOOST_CHECK(GetMockableDatabase(provider).m_records == disabled);
+    // Reach real recurring admission/pruning and the failed funding path.
+    policy.updated_at = GetTime();
+    ApproveRefillExecution(provider, policy, FundingModel::SPONSORED);
     BOOST_CHECK(!paymaster_app::RunAutomaticDGBReplenishment(provider, policy, 3, 1, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_POOL_WAITING_DGB");
     ProviderMaintenanceLedger ledger;
