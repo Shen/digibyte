@@ -206,6 +206,13 @@ class V9_26_5InplaceUpgradeTest(DigiByteTestFramework):
         assert_equal(source_before["transaction"]["confirmations"], 0)
         assert_equal(active_before["wallet"]["unlocked_until"], 0)
         assert active_before["pending_history"]
+        # The pending transfer consumes one mint. Identify the other token
+        # by its actual outpoint, independent of wallet coin selection.
+        assert_equal(len(active_before["unspent"]), 1)
+        txid, vout, amount = active_before["unspent"][0]
+        assert_equal(amount, MINT_AMOUNT_CENTS)
+        legacy_token = {"txid": txid, "vout": vout}
+        assert legacy_token in active.listlockunspent()
 
         chain_before = {
             "height": old.getblockcount(),
@@ -252,6 +259,19 @@ class V9_26_5InplaceUpgradeTest(DigiByteTestFramework):
         assert_equal(
             self.basic_wallet_state(source, pending_dgb_txid),
             source_before)
+        self.log.info("Verify ambiguous legacy locks retain both manual and DD protection")
+        locked = active.listlockunspent()
+        assert legacy_token in locked
+        # A legacy lock has no owner tag. The upgraded wallet must honor
+        # a possible manual veto until this exact output is released.
+        assert_equal(
+            self.active_wallet_state(active, pending_dd_txid, set(positions)),
+            dict(active_before, unspent=[], balance={"confirmed": 0, "unconfirmed": 0, "total": 0}))
+        assert_equal(active.lockunspent(True, [legacy_token]), True)
+        assert_raises_rpc_error(-8, "expected locked output", active.lockunspent, True, [legacy_token])
+        # Only the manual veto was removed. DD protection and all unrelated
+        # locks survive, and the complete original DD state is available.
+        assert_equal(active.listlockunspent(), locked)
         assert_equal(
             self.active_wallet_state(
                 active, pending_dd_txid, set(positions)),
