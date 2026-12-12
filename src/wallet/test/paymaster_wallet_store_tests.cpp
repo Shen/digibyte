@@ -1487,13 +1487,14 @@ BOOST_AUTO_TEST_CASE(restored_client_sessions_no_longer_prove_unsigned_closure)
     BOOST_CHECK(!closed_view.authorization_may_exist);
     BOOST_CHECK(!closed_view.requires_attention);
 
-    // An open one may have been signed after the backup. Nothing is blocked:
-    // spending its inputs still defeats any such signature.
+    // An open order may have been signed after the backup. Its restored
+    // state cannot authorize a new signature or prove unsigned closure.
     ClientSessionView open_view;
     BOOST_REQUIRE_MESSAGE(LoadClientSessionView(store, open_at_restore, 160, open_view, error), error);
     BOOST_CHECK(open_view.authorization_may_exist);
-    BOOST_CHECK(std::find(open_view.allowed_actions.begin(), open_view.allowed_actions.end(),
-                          "abandon_unsigned") != open_view.allowed_actions.end());
+    BOOST_CHECK(open_view.requires_attention);
+    BOOST_CHECK(!open_view.unsigned_closed);
+    BOOST_CHECK(open_view.allowed_actions == std::vector<std::string>{"refresh"});
 
     // Closing it after the restore no longer proves unsigned closure.
     open_at_restore.state = SessionState::FAILED;
@@ -2885,6 +2886,8 @@ BOOST_FIXTURE_TEST_CASE(final_transaction_observations_handle_mempool_reorg_and_
     ProviderAttempt attempt;
     attempt.session_id = session.session_id;
     attempt.attempt_id = uint256S("40");
+    // Even an original final without replacements needs a history lookup key.
+    attempt.commit_key = uint256S("41");
     attempt.state = AttemptState::FINAL_COMMITTED;
     attempt.final_txid = txid;
     CDataStream encoded{SER_NETWORK, ::PROTOCOL_VERSION};
@@ -2912,25 +2915,25 @@ BOOST_FIXTURE_TEST_CASE(final_transaction_observations_handle_mempool_reorg_and_
     BOOST_CHECK(session.state == SessionState::PENDING_PROVIDER);
 
     SetFinalWalletObservation(m_wallet, transaction, 0, true);
-    BOOST_REQUIRE(store.ReconcileFinalTransaction(CTransaction{transaction}, 0, true, 104, error));
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(CTransaction{transaction}, 0, true, 104, error), error);
     BOOST_REQUIRE(store.GetSessionByRequestId(request_id, session));
     BOOST_CHECK(session.state == SessionState::MEMPOOL);
 
     SetFinalWalletObservation(m_wallet, transaction, 1);
-    BOOST_REQUIRE(store.ReconcileFinalTransaction(CTransaction{transaction}, 1, false, 105, error));
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(CTransaction{transaction}, 1, false, 105, error), error);
     BOOST_REQUIRE(store.GetSessionByRequestId(request_id, session));
     BOOST_CHECK(session.state == SessionState::CONFIRMED);
 
     SetFinalWalletObservation(m_wallet, transaction, 0);
-    BOOST_REQUIRE(store.ReconcileFinalTransaction(CTransaction{transaction}, 0, false, 106, error));
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(CTransaction{transaction}, 0, false, 106, error), error);
     BOOST_REQUIRE(store.GetSessionByRequestId(request_id, session));
     BOOST_CHECK(session.state == SessionState::PENDING_PROVIDER);
     BOOST_CHECK(session.pending_phase == PendingPhase::PENDING_NETWORK);
     BOOST_CHECK(IsPaymasterInputReserved(m_wallet, input));
 
     SetFinalWalletObservation(m_wallet, transaction, DEFAULT_REORG_SAFETY_DEPTH);
-    BOOST_REQUIRE(store.ReconcileFinalTransaction(
-        CTransaction{transaction}, DEFAULT_REORG_SAFETY_DEPTH, false, 107, error));
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(
+        CTransaction{transaction}, DEFAULT_REORG_SAFETY_DEPTH, false, 107, error), error);
     BOOST_REQUIRE(store.GetSessionByRequestId(request_id, session));
     BOOST_CHECK(session.state == SessionState::CONFIRMED);
     BOOST_CHECK_EQUAL(session.final_txid, txid);
