@@ -2569,7 +2569,9 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     if (readiness.policy.EstimatesNetworkFee()) {
         CCoinControl fee_control;
         fee_control.m_fee_mode = FeeEstimateMode::CONSERVATIVE;
-        const CFeeRate rate = GetMinimumFeeRate(*wallet, fee_control, nullptr);
+        // settxfee updates m_pay_tx_fee under the wallet lock. Snapshot the
+        // applicable rate here, then release the lock before building a quote.
+        const CFeeRate rate = WITH_LOCK(wallet->cs_wallet, return GetMinimumFeeRate(*wallet, fee_control, nullptr));
         network_fee_plan = EstimateProviderQuoteNetworkFee(quote_request->intent, quote_preflight,
             parameters, rate == CFeeRate{0} ? rate : std::max(rate, wallet->chain().mempoolMinFee()),
             readiness.policy.maximum_network_fee, error);
