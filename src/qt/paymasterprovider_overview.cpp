@@ -4397,7 +4397,9 @@ void ProviderOverview::applyOverviewFinance(const UniValue& result)
     setCapitalMetric("dgb_pending", tr("Awaiting confirmation: %1 DGB").arg(PaymasterWidgetImpl::compactDgbAmount(amount("dgb_pending_satoshis"))), amount("dgb_pending_satoshis") > 0 ? "waiting" : "neutral");
     setCapitalMetric("carrier_base", tr("Base capital: %1 DD").arg(PaymasterWidgetImpl::ddAmount(amount("carrier_base_cents"))), "neutral");
     setCapitalMetric("carrier_earned", tr("Accumulated: %1 DD").arg(PaymasterWidgetImpl::ddAmount(amount("carrier_earned_cents"))), "neutral");
-    setCapitalMetric("carrier_withdrawable", tr("Withdrawable: %1 DD").arg(PaymasterWidgetImpl::ddAmount(amount("carrier_withdrawable_cents"))), "neutral");
+    const auto surplus = amount("carrier_withdrawable_cents");
+    setCapitalMetric("carrier_withdrawable", (surplus < Params().GetDigiDollarParams().minOutputAmount
+        ? tr("Below payout minimum: %1 DD") : tr("Withdrawable: %1 DD")).arg(PaymasterWidgetImpl::ddAmount(surplus)), "neutral");
     setCapitalMetric("maintenance_pending", tr("Open maintenance tasks: %1").arg(amount("pending_maintenance_transactions")), amount("pending_maintenance_transactions") > 0 ? "waiting" : "neutral");
 }
 

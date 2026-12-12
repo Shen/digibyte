@@ -13604,6 +13604,7 @@ void PaymasterWidgetTests::paymasterCapitalOverview()
         QVERIFY(metric("carrier_base")->text().contains("4.00 DD"));
         QVERIFY(metric("carrier_earned")->text().contains("0.25 DD"));
         QVERIFY(metric("carrier_withdrawable")->text().contains("0.20 DD"));
+        QVERIFY(metric("carrier_withdrawable")->text().contains("Below payout minimum"));
         QCOMPARE(metric("maintenance_pending")->property("statusKind").toString(), QStringLiteral("waiting"));
     }
     if (scenario == QLatin1String("surplus_wrong_pool")) {

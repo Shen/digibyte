@@ -1048,7 +1048,7 @@ void ProviderFinance::buildFinance(PageBindings& pages)
         layout->setColumnStretch(0, 3);
         layout->setColumnStretch(1, 2);
         layout->addWidget(financeLabel(asset ? tr("DigiDollar reserves") : tr("DGB network-fee reserves"), column, "financeColumnHeading"), 0, 0, 1, 2);
-        const QStringList titles = asset ? QStringList{tr("Base capital"), tr("Accumulated service fees"), tr("Fees available to withdraw")} : QStringList{tr("Available reserve funds"), tr("Reserved or committed"), tr("Awaiting confirmation")};
+        const QStringList titles = asset ? QStringList{tr("Base capital"), tr("Accumulated service fees"), tr("Confirmed fees in available reserves")} : QStringList{tr("Available reserve funds"), tr("Reserved or committed"), tr("Awaiting confirmation")};
         const QStringList keys = asset ? QStringList{QStringLiteral("carrier_base"), QStringLiteral("carrier_earned"), QStringLiteral("carrier_withdrawable")} : QStringList{QStringLiteral("dgb_available"), QStringLiteral("dgb_reserved"), QStringLiteral("dgb_pending")};
         for (int row = 0; row < 3; ++row) {
             layout->addWidget(financeLabel(titles.at(row), column, "financeRowTitle"), row + 1, 0);
