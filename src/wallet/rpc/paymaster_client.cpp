@@ -361,6 +361,8 @@ static RPCResult PaymasterReplacementResult()
         {RPCResult::Type::NUM, "maximum_replacement_fee_satoshis", /*optional=*/true, "Original order's absolute DGB ceiling"},
         {RPCResult::Type::NUM, "approved_network_fee_satoshis", /*optional=*/true, "Previously approved DGB miner fee"},
         {RPCResult::Type::NUM_TIME, "expires_at", /*optional=*/true, "Deadline for new signatures"},
+        {RPCResult::Type::STR_HEX, "renewal_of", /*optional=*/true, "Expired approval ID to echo with this review commitment"},
+        {RPCResult::Type::BOOL, "renewal_required", /*optional=*/true, "Preview and approve the same fee again before signing"},
         {RPCResult::Type::STR_HEX, "approval", /*optional=*/true, "Private approval from the client"},
         {RPCResult::Type::STR_HEX, "provider_response", /*optional=*/true, "Private response carrying the provider witnesses"},
         {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Durably finalized replacement transaction"},
@@ -421,22 +423,35 @@ static UniValue ResolvePaymasterFeeReplacement(CWallet& wallet, const UniValue& 
         result.pushKV("previous_network_fee_satoshis", review.predecessor_fee.value);
         result.pushKV("maximum_replacement_fee_satoshis", review.maximum_fee.value);
         if (review.approved_fee) result.pushKV("approved_network_fee_satoshis", review.approved_fee->value);
+        if (review.approval_expires_at) {
+            result.pushKV("expires_at", *review.approval_expires_at);
+            result.pushKV("renewal_required", review.renewal_required);
+        }
         if (review.ready_to_publish) result.pushKV("txid", review.ready_to_publish->GetHex());
     } else if (action == "preview" || action == "approve") {
         const bool approving = action == "approve";
-        if (approving) require_options({"replacement_network_fee_satoshis", "replacement_commitment"});
-        else require_options({"replacement_network_fee_satoshis"});
+        uint256 renewal_of;
+        if (approving && !options.find_value("renewal_of").isNull()) {
+            require_options({"replacement_network_fee_satoshis", "replacement_commitment", "renewal_of"});
+            renewal_of = ParseHashO(options, "renewal_of");
+            if (renewal_of.IsNull()) throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_APPROVAL_BINDING");
+        } else if (approving) {
+            require_options({"replacement_network_fee_satoshis", "replacement_commitment"});
+        } else {
+            require_options({"replacement_network_fee_satoshis"});
+        }
         const DGBSatoshis fee{options.find_value("replacement_network_fee_satoshis").getInt<int64_t>()};
         const uint256 commitment = approving ? ParseHashO(options, "replacement_commitment") : uint256{};
         if (fee.value <= 0 || !MoneyRange(fee.value) || (approving && commitment.IsNull())) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_REPLACEMENT_FEE_OR_COMMITMENT_INVALID");
         }
         PaymasterFeeReplacementApproval approval;
-        if (!store.PrepareClientFeeReplacement(session_id, fee, commitment, now, approval, error)) {
+        if (!store.PrepareClientFeeReplacement(session_id, fee, commitment, now, renewal_of, approval, error)) {
             throw JSONRPCError(RPC_WALLET_ERROR, error);
         }
         result.pushKV("session_id", session_id.GetHex());
         result.pushKV("commitment", approval.replacement_commitment.GetHex());
+        if (!approving && !renewal_of.IsNull()) result.pushKV("renewal_of", renewal_of.GetHex());
         result.pushKV("predecessor_txid", approval.terms.predecessor_txid.GetHex());
         result.pushKV("previous_network_fee_satoshis", approval.terms.predecessor_fee.value);
         result.pushKV("network_fee_satoshis", approval.terms.network_fee.value);
@@ -520,6 +535,7 @@ RPCHelpMan resolvepaymastersession()
                                                                                                                         {"authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact provider-first payment commitment required for publish"},
                                                                                                                         {"replacement_network_fee_satoshis", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Exact proposed DGB miner fee"},
                                                                                                                         {"replacement_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact replacement commitment shown by preview"},
+                                                                                                                        {"renewal_of", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Echo the expired approval ID when present in the preview"},
                                                                                                                         {"replacement_approval", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Private client approval for the provider wallet"},
                                                                                                                         {"replacement_provider_response", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Private witness response for the customer wallet"},
                                                                                                                         {"replacement_txid", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact durable replacement transaction to publish"},

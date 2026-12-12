@@ -4353,13 +4353,16 @@ void PaymasterSendWidget::approvePaymasterFeeReplacement(const UniValue& preview
 {
     qint64 fee{0}, additional{0};
     const auto& commitment = preview.find_value("commitment");
+    const auto& renewal = preview.find_value("renewal_of");
+    if (!renewal.isNull() && (!renewal.isStr() || !IsHex(renewal.get_str()) || renewal.get_str().size() != 64)) return;
     if (!commitment.isStr() || !IsHex(commitment.get_str()) || commitment.get_str().size() != 64 ||
         !ReadInt64(preview, "network_fee_satoshis", fee) || !ReadInt64(preview, "additional_network_fee_satoshis", additional) ||
         additional <= 0 || fee <= additional || !MoneyRange(fee)) return;
     const auto token = m_send.replyToken();
     QPointer<PaymasterSendWidget> guard{this};
     const auto answer = m_form.showDialog(QMessageBox::Question,
-        DigiDollarSendWidget::tr("Approve higher miner fee"),
+        renewal.isNull() ? DigiDollarSendWidget::tr("Approve higher miner fee")
+                         : DigiDollarSendWidget::tr("Renew expired miner fee approval"),
         DigiDollarSendWidget::tr("The payment keeps its recipients, DigiDollar amounts, and service fee.\n\n"
                                 "The new miner fee is %1. The provider pays an additional %2.\n\nApprove this replacement?")
             .arg(DigiByteUnits::formatWithUnit(DigiByteUnits::Unit::DGB, fee),
@@ -4369,6 +4372,7 @@ void PaymasterSendWidget::approvePaymasterFeeReplacement(const UniValue& preview
     UniValue options{UniValue::VOBJ};
     options.pushKV("replacement_network_fee_satoshis", static_cast<int64_t>(fee));
     options.pushKV("replacement_commitment", commitment.get_str());
+    if (!renewal.isNull()) options.pushKV("renewal_of", renewal.get_str());
     requestPaymasterFeeReplacement("replacement_approve", std::move(options),
         [guard](UniValue approval) { if (guard) guard->importPaymasterFeeReplacementResponse(approval); });
 }

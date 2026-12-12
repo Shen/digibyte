@@ -172,6 +172,20 @@ bool PaymasterStore::GetSelfRecovery(const std::string& request_id,
     return WalletBatch{m_wallet.GetDatabase()}.ReadPaymasterRecovery(request_id, recovery);
 }
 
+bool PaymasterStore::ClientHasFeeReplacement(const uint256& commit_key, bool& authorized, std::string& error) const
+{
+    error.clear();
+    LOCK(m_wallet.cs_wallet);
+    PaymasterFeeReplacementHistory history;
+    const auto status = WalletBatch{m_wallet.GetDatabase()}.ReadPaymasterFeeReplacementHistory(commit_key, history);
+    authorized = status == DatabaseReadStatus::FOUND;
+    if (!authorized && status != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+    return true;
+}
+
 bool PaymasterStore::PrepareAlternativeRecovery(
     const AlternativeRecoveryRecord& recovery,
     std::string& error)
@@ -209,11 +223,10 @@ bool PaymasterStore::PrepareAlternativeRecovery(
         error = "PAYMASTER_RECOVERY_ORIGINAL_AUTHORIZATION_MISSING";
         return false;
     }
-    PaymasterFeeReplacementHistory replacement_history;
-    const auto replacement_status = batch.ReadPaymasterFeeReplacementHistory(attempt.commit_key, replacement_history);
-    if (replacement_status != DatabaseReadStatus::NOT_FOUND) {
-        error = replacement_status == DatabaseReadStatus::FOUND
-            ? "PAYMASTER_REPLACEMENT_ALREADY_AUTHORIZED" : "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+    bool replacement_authorized{false};
+    if (!ClientHasFeeReplacement(attempt.commit_key, replacement_authorized, error)) return false;
+    if (replacement_authorized) {
+        error = "PAYMASTER_REPLACEMENT_ALREADY_AUTHORIZED";
         return false;
     }
     for (const COutPoint& outpoint : session.user_inputs) {

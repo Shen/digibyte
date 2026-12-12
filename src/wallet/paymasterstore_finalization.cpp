@@ -80,6 +80,16 @@ struct ClientFeeReplacementContext {
     CMutableTransaction original_final;
     PaymasterFeeReplacementHistory history;
     std::vector<uint256> variants;
+
+    // A pending approval has no transaction to relay. Its predecessor
+    // remains the last checkpointed final even if it leaves the mempool.
+    std::optional<size_t> LatestFinal() const
+    {
+        for (size_t i = history.variants.size(); i > 0; --i) {
+            if (!history.variants[i - 1].final_transaction.empty()) return i - 1;
+        }
+        return std::nullopt;
+    }
 };
 
 bool LoadClientFeeReplacementContext(const PaymasterStore& store, WalletBatch& batch, const uint256& session_id,
@@ -107,7 +117,11 @@ bool LoadClientFeeReplacementContext(const PaymasterStore& store, WalletBatch& b
         context.history.commit_key = context.attempt.commit_key;
     } else if (history_status != DatabaseReadStatus::FOUND ||
         !ValidatePaymasterFeeReplacementHistory(context.history, context.request.intent, context.quote.quote,
-            context.original, context.attempt.provider_identity_key, now, context.variants, error)) {
+            context.original, context.attempt.provider_identity_key, now, context.variants, error) ||
+        std::any_of(context.history.variants.begin(), context.history.variants.end(), [](const auto& variant) {
+            // The client checkpoints the response and its own final together.
+            return variant.response && variant.final_transaction.empty();
+        })) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
         return false;
     }
@@ -137,19 +151,27 @@ bool PaymasterStore::GetClientFeeReplacementReview(const uint256& session_id, in
     review.predecessor_txid = context.quote.quote.unsigned_txid;
     review.predecessor_fee = context.quote.quote.network_fee;
     review.maximum_fee = context.request.intent.maximum_replacement_fee;
-    if (!context.history.variants.empty()) {
-        const auto& last = context.history.variants.back();
-        if (last.final_transaction.empty() || !node->mempool->get(context.variants.back())) {
-            review.predecessor_txid = last.approval.terms.predecessor_txid;
-            review.predecessor_fee = last.approval.terms.predecessor_fee;
-            review.approved_fee = last.approval.terms.network_fee;
-            if (!last.final_transaction.empty()) review.ready_to_publish = context.variants.back();
-        } else {
-            review.predecessor_txid = context.variants.back();
-            review.predecessor_fee = last.approval.terms.network_fee;
+    if (const auto final = context.LatestFinal()) {
+        const auto& terms = context.history.variants[*final].approval.terms;
+        if (!node->mempool->get(context.variants[*final])) {
+            review.predecessor_txid = terms.predecessor_txid;
+            review.predecessor_fee = terms.predecessor_fee;
+            review.approved_fee = terms.network_fee;
+            review.ready_to_publish = context.variants[*final];
+            return true;
         }
+        review.predecessor_txid = context.variants[*final];
+        review.predecessor_fee = terms.network_fee;
     }
-    if (review.ready_to_publish) return true;
+    if (!context.history.variants.empty() && context.history.variants.back().final_transaction.empty()) {
+        const auto& pending = context.history.variants.back().approval;
+        review.approved_fee = pending.terms.network_fee;
+        review.approval_expires_at = pending.expires_at;
+        review.renewal_required = !IsPaymasterAuthorizationCurrent(pending.expires_at, now);
+    } else if (context.history.variants.size() >= PaymasterFeeReplacementHistory::MAX_VARIANTS) {
+        error = "PAYMASTER_REPLACEMENT_HISTORY_LIMIT";
+        return false;
+    }
     if (!node->mempool->get(review.predecessor_txid) || review.predecessor_fee.value >= review.maximum_fee.value) {
         error = "PAYMASTER_REPLACEMENT_PREDECESSOR_NOT_IN_MEMPOOL";
         return false;
@@ -163,7 +185,8 @@ bool PaymasterStore::GetClientFeeReplacementReview(const uint256& session_id, in
 }
 
 bool PaymasterStore::PrepareClientFeeReplacement(const uint256& session_id, DGBSatoshis fee,
-    const uint256& accepted_commitment, int64_t now, PaymasterFeeReplacementApproval& result, std::string& error)
+    const uint256& accepted_commitment, int64_t now, uint256& renewal_of,
+    PaymasterFeeReplacementApproval& result, std::string& error)
 {
     result = {};
     error.clear();
@@ -177,21 +200,47 @@ bool PaymasterStore::PrepareClientFeeReplacement(const uint256& session_id, DGBS
     ClientFeeReplacementContext context;
     if (!LoadClientFeeReplacementContext(*this, batch, session_id, now, context, error)) return false;
     auto& history = context.history;
+    // The local review binds both the exact template and the expired approval.
+    // The signed wire commitment always identifies the template itself.
+    const auto review_commitment = [&](const uint256& commitment) {
+        if (renewal_of.IsNull()) return commitment;
+        return (TaggedHash("DigiByte Paymaster Fee Replacement Renewal v1")
+            << commitment << renewal_of).GetSHA256();
+    };
+    const bool preview = accepted_commitment.IsNull();
+    if (preview) renewal_of.SetNull();
     if (!history.variants.empty() && history.variants.back().final_transaction.empty()) {
         const auto& pending = history.variants.back().approval;
-        if (pending.terms.network_fee != fee ||
-            (!accepted_commitment.IsNull() && accepted_commitment != pending.replacement_commitment)) {
+        if (pending.terms.network_fee != fee) {
             error = "PAYMASTER_REPLACEMENT_PENDING";
             return false;
         }
-        result = pending;
-        if (accepted_commitment.IsNull()) {
-            result.input_approvals.clear();
-        } else if (!CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error)) {
-            result = {};
+        if (IsPaymasterAuthorizationCurrent(pending.expires_at, now)) {
+            // Lost reply after a successful renewal: only return the previously
+            // checkpointed approval. Never sign again or extend its deadline.
+            if (!preview && accepted_commitment != review_commitment(pending.replacement_commitment)) {
+                error = "PAYMASTER_REPLACEMENT_PENDING";
+                return false;
+            }
+            if (!preview && !CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error)) return false;
+            result = pending;
+            if (preview) result.input_approvals.clear();
+            return true;
+        }
+        // A delayed retry of the old approval must not extend its deadline.
+        // Bind a new local review to the expired approval, including its exact
+        // template. No client transaction witness exists for this last slot.
+        const uint256 expired_id = GetPaymasterFeeReplacementApprovalId(pending);
+        if (preview) renewal_of = expired_id;
+        if (renewal_of != expired_id) {
+            error = "PAYMASTER_REPLACEMENT_APPROVAL_EXPIRED";
             return false;
         }
-        return true;
+        history.variants.pop_back();
+        context.variants.pop_back();
+    } else if (!renewal_of.IsNull()) {
+        error = "PAYMASTER_REPLACEMENT_APPROVAL_BINDING";
+        return false;
     }
     if (history.variants.size() >= PaymasterFeeReplacementHistory::MAX_VARIANTS) {
         error = "PAYMASTER_REPLACEMENT_HISTORY_LIMIT";
@@ -220,12 +269,17 @@ bool PaymasterStore::PrepareClientFeeReplacement(const uint256& session_id, DGBS
     approval.terms = terms;
     approval.replacement_commitment = commitment;
     approval.expires_at = SaturatingAddSeconds(now, MAX_QUOTE_TTL_SECONDS);
-    if (accepted_commitment.IsNull()) {
+    if (preview) {
+        approval.replacement_commitment = review_commitment(commitment);
         result = std::move(approval);
         return true;
     }
+    if (accepted_commitment != review_commitment(commitment)) {
+        error = "PAYMASTER_REPLACEMENT_APPROVAL_BINDING";
+        return false;
+    }
     bool restore_uncertain{false};
-    if (accepted_commitment != commitment || !CheckClientRestoreUncertainty(context.session, restore_uncertain, error) ||
+    if (!CheckClientRestoreUncertainty(context.session, restore_uncertain, error) ||
         restore_uncertain || !CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error) ||
         !ValidateClientAuthorizationOwnership(m_wallet, context.attempt.client_manifest, error) ||
         !CheckPaymasterClientServiceFee(m_wallet, context.attempt.client_manifest.recipient_amount,
@@ -282,7 +336,11 @@ bool PaymasterStore::FinalizeClientFeeReplacement(const uint256& session_id, con
     CollaborativePSBTTemplate replacement;
     node::NodeContext* node = m_wallet.chain().context();
     bool restore_uncertain{false};
-    if (pending.response || !node || !node->mempool || !IsPaymasterAuthorizationCurrent(pending.approval.expires_at, now) ||
+    if (!pending.response && !IsPaymasterAuthorizationCurrent(pending.approval.expires_at, now)) {
+        error = "PAYMASTER_REPLACEMENT_APPROVAL_EXPIRED";
+        return false;
+    }
+    if (pending.response || !node || !node->mempool ||
         !CheckClientRestoreUncertainty(context.session, restore_uncertain, error) || restore_uncertain ||
         !CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error) ||
         !ValidatePaymasterFeeReplacementResponse(response, pending.approval, context.request.intent, context.quote.quote,
@@ -327,13 +385,13 @@ bool PaymasterStore::PublishClientFeeReplacement(const uint256& session_id, cons
     ClientFeeReplacementContext context;
     if (!CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error) ||
         !LoadClientFeeReplacementContext(*this, batch, session_id, now, context, error)) return false;
-    if (context.variants.empty() || txid != context.variants.back() ||
-        context.history.variants.back().final_transaction.empty()) {
+    const auto latest = context.LatestFinal();
+    if (!latest || txid != context.variants[*latest]) {
         error = "PAYMASTER_REPLACEMENT_FINAL_BINDING";
         return false;
     }
     ExactFinalArtifact final;
-    if (!DecodeExactFinalArtifact(context.history.variants.back().final_transaction, txid, final, error) ||
+    if (!DecodeExactFinalArtifact(context.history.variants[*latest].final_transaction, txid, final, error) ||
         !InsertAndBroadcastExactPaymasterTransaction(m_wallet, MakeTransactionRef(final.transaction), already_confirmed,
             error, ExactFinalBroadcastMode::RELAY, nullptr, relay_submitted)) return false;
     return ReconcileFinalTransaction(CTransaction{context.original_final}, 0, false, now, error);
@@ -534,7 +592,7 @@ bool PaymasterStore::GetSponsorshipAuthorization(
         capability_hash, authorization);
 }
 
-static bool ValidateProviderPoolSources(const std::vector<ProviderPoolEntry>& pool,
+bool paymaster_store::internal::ValidateProviderPoolSources(const std::vector<ProviderPoolEntry>& pool,
     const uint256& commit_key, const std::vector<COutPoint>& inputs, PoolEntryState state, std::string& error)
 {
     const auto fail = [&] {

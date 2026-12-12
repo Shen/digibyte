@@ -578,7 +578,10 @@ bool LoadClientSessionView(PaymasterStore& store,
           view.attempt->state <= AttemptState::MEMPOOL) ||
          view.attempt->state == AttemptState::AMBIGUOUS);
     if (!summary_only && !local_cancelable && (resumable_recovery || recoverable_original)) {
-        view.allowed_actions.push_back("cancel_to_self");
+        bool replacement_authorized{false};
+        if (recoverable_original &&
+            !store.ClientHasFeeReplacement(view.attempt->commit_key, replacement_authorized, error)) return false;
+        if (!replacement_authorized) view.allowed_actions.push_back("cancel_to_self");
     }
 
     view.requires_attention =

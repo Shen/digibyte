@@ -157,6 +157,8 @@ struct ClientFeeReplacementReview {
     DigiDollar::Paymaster::DGBSatoshis predecessor_fee;
     DigiDollar::Paymaster::DGBSatoshis maximum_fee;
     std::optional<DigiDollar::Paymaster::DGBSatoshis> approved_fee;
+    std::optional<int64_t> approval_expires_at;
+    bool renewal_required{false};
     std::optional<uint256> ready_to_publish;
 };
 
@@ -512,11 +514,15 @@ public:
                                     std::string& error);
     bool GetClientFeeReplacementReview(const uint256& session_id, int64_t now,
         ClientFeeReplacementReview& review, std::string& error) const;
+    /** A durable replacement approval excludes a competing self-recovery,
+     * even if its predecessor is no longer available for a fee review. */
+    bool ClientHasFeeReplacement(const uint256& commit_key, bool& authorized, std::string& error) const;
 
     /** Prepare exact terms first. Ownership proofs require explicit approval
-     * of the returned commitment and are retained before being exposed. */
+     * of the returned commitment and are retained before being exposed.
+     * Preview supplies renewal_of for an expired approval. Echo both on retry. */
     bool PrepareClientFeeReplacement(const uint256& session_id, DigiDollar::Paymaster::DGBSatoshis fee,
-        const uint256& accepted_commitment, int64_t now,
+        const uint256& accepted_commitment, int64_t now, uint256& renewal_of,
         DigiDollar::Paymaster::PaymasterFeeReplacementApproval& result, std::string& error);
     bool FinalizeClientFeeReplacement(const uint256& session_id,
         const DigiDollar::Paymaster::PaymasterFeeReplacementResponse& response, int64_t now,
