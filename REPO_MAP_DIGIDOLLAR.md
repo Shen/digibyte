@@ -902,7 +902,10 @@ recovery paths share `ValidatePrunedClientFinalFee` in
 `paymastermaintenancecache.h` exposes only wallet-lifetime cache teardown.
 `paymaster/conflict.h` and `conflict_merkle.cpp` define bounded exact input-conflict
 evidence; `wallet/paymasterconflicts.h` exposes opaque current-chain observations
-and typed native completion. Provider/store/application reconciliation closes
+and typed native completion. `paymasterstore_reconciliation.cpp` checks the
+client family and the shared DD spend before pruning an external conflict.
+`RecordClientSpend` restores missing wallet spend records from the block.
+Provider/store/application reconciliation closes
 only mature proved conflicts through existing checkpoint transactions. The
 [implementation guide](doc/digidollar-paymaster-implementation.md) owns the
 record, scan-budget, source disposition and restart contracts.
@@ -913,7 +916,15 @@ records and incomplete pages wait. The existing history limit is unchanged.
 `ExecuteDurableClientFinal` in `paymastertransactions.cpp`, declared beside the
 exact transaction APIs in `paymasterprovider.h`, shares durable client payment and
 recovery execution across result intake, retries and startup. The store's common
-broadcast validator remains the financial authority. Tip reconciliation schedules
+broadcast validator remains the financial authority. Provider-first payments
+use the signed response. `PaymasterInputReservations::RequiresPaymasterResubmission`
+checks templates, reservations and replacement inputs before generic wallet
+resends. `ClientPaymentRelayAllowed` vetoes relay after a signed recovery.
+`CWallet::GetSpendingTx` distinguishes confirmed spends from pending ones.
+`PaymasterInputConflictProof::RecordClientSpends` checks durable native
+records for the client inputs before conflict pruning.
+`RecordValidatedClientSend` shares DD history repair with confirmed payments
+whose provider receipt was never collected. Tip reconciliation schedules
 identities and rechecks current wallet observations at mutation and pruning. It
 also emits canonical closed-client identities to `ReconcilePaymasterSessionsAtTip`;
 the application retires payment/recovery transport under their common session
@@ -1045,7 +1056,11 @@ Provider configuration, pools and advertised capacity are implemented in
   shared preflight to current chain/pool state through exact native wallet mutation.
 - `PaymasterFinalizationFailure` carries producer-established failures; local
   authority/read failures never acquire conflict permission through error text.
-- `GetPaymasterProviderPoolReadiness` applies shared domain readiness with ordinary/manual wallet locks excluded; new slot reservation and the provider signing boundary recheck that lock ownership.
+- `IsProviderPoolEntryReady` supplies the slot test for readiness and rebalancing.
+  `GetPaymasterProviderPoolReadiness` also excludes manual wallet locks.
+  Reservation and signing recheck lock ownership.
+- `CollectOrdinaryProviderChange` records below-threshold DGB change at commit
+  and covers older unclassified outputs during reviewed full capital release.
 - `CancelPaymasterMaintenance` provides wallet-bound, reviewed cancellation of
   selected uncreated DGB/DD setup/refill operations. It rejects signing evidence
   in the wallet and journal, atomically disables refill and releases only the
@@ -1212,7 +1227,7 @@ Files outside the DigiDollar/Oracle directories that contain DD integration code
 
 ### src/wallet/wallet.h / src/wallet/wallet.cpp
 - ⚠️ `CWallet::GetDDWallet()` → returns `DigiDollarWallet*` accessor
-- ⚠️ `SyncTransaction` → calls `ProcessDDTxForRescan()` and `ProcessIncomingDDTransaction()` on DD transactions
+- ⚠️ `SyncTransaction` → records DD input ownership before calling `ProcessDDTxForRescan()` or `ProcessIncomingDDTransaction()`. `AddToWalletIfInvolvingMe` also tracks transfers without wallet change.
 - `LockDigiDollarCoin` / `UnlockDigiDollarCoin` → own DD protection independently
   of manual `LockCoin` / `UnlockCoin` and Paymaster reservations; generic DGB
   selection sees the union. Client DD spends still respect manual ownership.
@@ -1729,7 +1744,9 @@ oracle P2P proof is `digidollar_wave20_oracle_p2p.py`.
 | `wallet_paymaster_auto.py` | Own-DGB AUTO preparation/commitment/concurrent-ID/CLI rejection before signing, with explicit ordinary DGB send and post-confirmation retry coverage. |
 | `wallet_paymaster_provider.py` | Provider policy/pools, full payment and drain-recovery variants, finance, backup, logging and optional old-node relay. |
 | `wallet_paymaster_offer_selection.py` | Two-provider price selection, expiry/replacement and unselected-provider isolation. |
-| `wallet_paymaster_failover.py` | Contended capacity, fallback and restart, batch signing order, local policy changes after reservation, Regtest replacement renewal, reorgs and final settlement. |
+| `wallet_paymaster_provider_pool.py` | Ordinary DGB change across release and restart, rebalancing and preservation of usable slots. |
+| `wallet_paymaster_privacy.py` | Public output comparison, isolated payer restart and client history with no provider result. |
+| `wallet_paymaster_failover.py` | Partial DD conflicts, external sweeps, contended capacity, fallback and restart, batch signing order, local policy changes after reservation, Regtest replacement renewal, reorgs and final settlement. |
 | `wallet_paymaster_reorg.py` | Client, finance and pool rollback/reconfirmation without duplicate accounting. |
 | `test_framework/paymaster_reference.py` | Reference selection, isolated version probe, absent Paymaster RPC check and RC2 Thaw Day assertions across twelve variants for v9.26.5 and v9.26.6rc2. |
 | `p2p_paymaster_v9_26_5_bridge.py` | DGB/DD relay and mining through an official reference node. Paymaster gossip stops there. A direct link between current nodes restores discovery and a signed quote before unsigned cancellation. |

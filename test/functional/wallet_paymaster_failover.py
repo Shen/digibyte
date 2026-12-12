@@ -63,6 +63,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         parser.add_argument("--sponsored", action="store_true")
         parser.add_argument("--sponsored-batch", action="store_true")
         parser.add_argument("--sendmany-rpc", action="store_true")
+        parser.add_argument("--external-conflict", action="store_true",
+                            help="Send the competing DD output and DGB change away from the payer")
+        parser.add_argument("--partial-conflict", action="store_true",
+                            help="Confirm an external spend of just one of two canonical batch inputs")
         parser.add_argument("--paid-batch", action="store_true")
         parser.add_argument("--batch-signing-order", choices=("user_first", "provider_first"))
         parser.add_argument("--merchant-batch", action="store_true")
@@ -720,6 +724,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         signing_order = self.options.batch_signing_order or ("user_first" if self.options.paid_batch else "provider_first")
         user_first = signing_order == "user_first"
         service_fee = 6 if self.options.merchant_discount_payment else 3 if self.options.paid_batch else 0
+        competing_transfer = self.prepare_batch_conflict(client) if self.options.partial_conflict else None
         options = {
             "request_id": "550e8400-e29b-41d4-a716-446655442520",
             "fee_mode": "auto" if user_first else "paymaster",
@@ -877,6 +882,17 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.sync_mempools()
         fee = int(node.getmempoolentry(published["txid"])["fees"]["base"] * 100_000_000)
         assert_equal(fee, quote["network_fee_satoshis"])
+        if competing_transfer:
+            lookup = {"request_id": options["request_id"]}
+            balances = [wallet.getdigidollarbalance()["total"] for wallet in (first_wallet, second_wallet)]
+            self.mine_partial_conflict(provider, client, lookup, competing_transfer, service_fee)
+            node.unloadwallet("fallback-client")
+            node.loadwallet("fallback-client")
+            assert_equal(client.getdigidollarsendsession(lookup)["provider_attempts"], 1)
+            self.generatetoaddress(self.nodes[0], 1, provider.getnewaddress())
+            self.check_client_conflict_closed(client, lookup, competing_transfer, service_fee)
+            assert_equal([wallet.getdigidollarbalance()["total"] for wallet in (first_wallet, second_wallet)], balances)
+            return
         block = self.generatetoaddress(self.nodes[0], 1, provider.getnewaddress())[0]
         self.sync_blocks()
         assert_equal(node.getrawtransaction(published["txid"], 2, block)["txid"], published["txid"])
@@ -954,7 +970,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             options["offer_id"] = offers[0]["offer_id"]
         single_fee = None
         if self.options.estimate_network_fee:
-            assert provider.settxfee(Decimal("0.40"))
+            # The extra signed input needs room for both increases within
+            # the same absolute cap. Check the actual signed size below.
+            fee_rate = 30_000 if self.options.partial_conflict else 40_000
+            assert provider.settxfee(Decimal(fee_rate * 1000) / COIN)
             if not self.options.merchant_batch:
                 single_fee = self.estimated_single_quote(provider, second_wallet, provider_id, recipients[0]["address"], options)
         assert_raises_rpc_error(-8, "PAYMASTER_BATCH_DUPLICATE_RECIPIENT", client.requestpaymasterquote,
@@ -974,7 +993,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             if terms.get("authorization_commitment"):
                 return True
             progress = wait_for_paymaster_idle(self, provider.processpaymasterrequests)
-            assert_equal(progress.get("rejected", False), False)
+            assert progress.get("rejected", False) is False, progress.get("rejection_reason")
             return False
 
         self.wait_until(have_quote)
@@ -1066,7 +1085,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(miner_fee, quoted_fee)
         if self.options.estimate_network_fee:
             signed_vsize = client_node.getmempoolentry(published["txid"])["vsize"]
-            assert miner_fee >= signed_vsize * 40_000
+            assert miner_fee >= signed_vsize * fee_rate
         if self.options.fee_replacement:
             original_txid = published["txid"]
             original_fee = miner_fee
@@ -1349,15 +1368,30 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(provider.releasepaymastercapital()["pool_entries"], 0)
         self.assert_batch_transfer_finance(provider, winner, fee)
 
-    def prepare_batch_conflict(self, client, selected_inputs):
-        self.log.info("Sign an independent DD self-transfer before the client reserves its input")
+    def prepare_batch_conflict(self, client, selected_inputs=None):
+        self.log.info("Sign an independent DD transfer before reserving the batch inputs")
         # The standby wallet owns an ordinary DGB coin. Neither signature
         # touches a provider reserve or a Paymaster-authorized input.
         standby = self.nodes[1].get_wallet_rpc("standby-provider")
-        token, = client.listdigidollarunspent()
-        assert_equal(selected_inputs, [{"txid": token["txid"], "vout": token["vout"]}])
+        coins = client.listdigidollarunspent()
+        if self.options.partial_conflict:
+            token, other = sorted(coins, key=lambda coin: coin["amount"])
+        else:
+            token, = coins
+            other = None
+        if selected_inputs is not None:
+            assert_equal(selected_inputs, [{"txid": coin["txid"], "vout": coin["vout"]} for coin in coins])
+        else:
+            # Automatic selection needs both inputs to pay the 501-cent batch.
+            assert other["amount"] < 501
         funding, = [coin for coin in standby.listunspent() if coin["amount"] == 3]
-        data, version = base58_to_byte(client.getdigidollaraddress())
+        destination = client
+        if self.options.external_conflict:
+            assert self.options.partial_conflict
+            self.nodes[1].createwallet("conflict-payee", descriptors=True)
+            destination = self.nodes[1].get_wallet_rpc("conflict-payee")
+            self.external_receipt = token["amount"]
+        data, version = base58_to_byte(destination.getdigidollaraddress())
         assert_equal((version, data[0], len(data)), (0xa3, 0xa4, 33))
         change = address_to_scriptpubkey(standby.getnewaddress(address_type="bech32m"))
         tx = CTransaction()
@@ -1374,7 +1408,60 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert signed["complete"], signed
         admission, = client.testmempoolaccept([signed["hex"]], 0)
         assert admission["allowed"], admission
-        return signed["hex"], admission["txid"]
+        expected = other["amount"] if self.options.external_conflict else sum(coin["amount"] for coin in coins)
+        return signed["hex"], admission["txid"], other, expected
+
+    @staticmethod
+    def survivor_is_spendable(client, other):
+        return any(coin["txid"] == other["txid"] and coin["vout"] == other["vout"] and
+                   coin["amount"] == other["amount"] and coin["spendable"] for coin in client.listdigidollarunspent())
+
+    def mine_partial_conflict(self, provider, client, lookup, competing_transfer, service_fee):
+        node = self.nodes[0]
+        raw, txid, other, _ = competing_transfer
+        block = self.generateblock(node, provider.getnewaddress(), [raw])["hash"]
+        assert txid in node.getblock(block)["tx"]
+        provider.stoppaymaster({"persistent": True, "pause_setup": True})
+        self.generatetoaddress(node, 238, provider.getnewaddress())
+        assert_equal(client.gettransaction(txid)["confirmations"], 239)
+        if other:
+            assert node.gettxout(other["txid"], other["vout"]) is not None
+        self.wait_until(lambda: client.getdigidollarsendsession(lookup)["session_state"] == "CONFLICTED")
+        retained = client.getdigidollarsendsession(lookup)
+        assert_equal(retained["provider_attempts"], 1)
+        assert_equal(retained["payment_confirmed"], False)
+        if other:
+            assert not self.survivor_is_spendable(client, other)
+        assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
+        if other and self.options.fee_replacement == "conflict-after":
+            assert client.lockunspent(False, [{"txid": other["txid"], "vout": other["vout"]}], True)
+
+    def check_client_conflict_closed(self, client, lookup, competing_transfer, service_fee):
+        _, txid, other, total = competing_transfer
+        assert_equal(client.gettransaction(txid)["confirmations"], 240)
+        if self.options.external_conflict:
+            payee = self.nodes[1].get_wallet_rpc("conflict-payee")
+            assert_equal(payee.getdigidollarbalance()["total"], self.external_receipt)
+        self.wait_until(lambda: client.getdigidollarsendsession(lookup)["provider_attempts"] == 0)
+        node = self.nodes[3]
+        for reloaded in (False, True):
+            if reloaded:
+                node.unloadwallet("fallback-client")
+                node.loadwallet("fallback-client")
+            closed = client.getdigidollarsendsession(lookup)
+            assert_equal(closed["session_state"], "CONFLICTED")
+            assert_equal(closed["payment_confirmed"], False)
+            assert_equal(closed["provider_attempts"], 0)
+            assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
+            if other and self.options.fee_replacement == "conflict-after":
+                assert not self.survivor_is_spendable(client, other)
+                if not reloaded:
+                    continue
+                assert client.lockunspent(True, [{"txid": other["txid"], "vout": other["vout"]}])
+            if other:
+                assert self.survivor_is_spendable(client, other)
+            assert_equal(client.getdigidollarbalance()["total"], total)
+            assert_equal(client.gettransaction(txid)["confirmations"], 240)
 
     def check_batch_replacement_conflict(self, provider, client, lookup, competing_transfer, latest, original_fee, fee):
         node = self.nodes[0]
@@ -1394,13 +1481,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(node.getrawmempool(), [latest])
 
         self.log.info("Keep all RBF sources and the highest authorized fee protected through 239 confirmations")
-        raw, txid = competing_transfer
-        block = self.generateblock(node, provider.getnewaddress(), [raw])["hash"]
-        assert txid in node.getblock(block)["tx"]
-        provider.stoppaymaster({"persistent": True, "pause_setup": True})
-        self.generatetoaddress(node, 238, provider.getnewaddress())
-        assert_equal(client.gettransaction(txid)["confirmations"], 239)
-        assert_equal(client.getdigidollarsendsession(lookup)["payment_confirmed"], False)
+        self.mine_partial_conflict(provider, client, lookup, competing_transfer, 0)
         pool = provider.getpaymasterpoolinfo()["pool"]
         expected = "committed" if committed else "reserved"
         assert sources <= {(row["txid"], row["vout"]) for row in pool if row["state"] == expected}, pool
@@ -1414,7 +1495,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
         self.log.info("At 240 confirmations retire the conflict without recording a recipient payment")
         self.generatetoaddress(node, 1, provider.getnewaddress())
-        assert_equal(client.gettransaction(txid)["confirmations"], 240)
+        self.check_client_conflict_closed(client, lookup, competing_transfer, 0)
         self.wait_until(lambda: provider.getpaymastersafetystatus()[model]["reserved_network_fee_satoshis"] == 0)
         session = provider.getdigidollarsendsession(lookup)
         assert_equal(session["session_state"], "CONFLICTED")
@@ -1520,7 +1601,13 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.sync_blocks()
         cheaper_replacement = self.options.provider_first and self.options.exact_fee_inputs
         client_amounts = [1_500]
-        if self.options.exact_fee_inputs:
+        if self.options.partial_conflict:
+            if self.options.fee_replacement in ("conflict-before", "conflict-after"):
+                client_amounts = [700, 800]
+            else:
+                assert self.options.sendmany_rpc and self.options.paid_batch
+                client_amounts = [300, 400]
+        elif self.options.exact_fee_inputs:
             if cheaper_replacement:
                 assert not self.options.sponsored and not self.options.lose_provider_response
                 client_amounts = [510, 503]
