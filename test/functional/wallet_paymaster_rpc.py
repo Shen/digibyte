@@ -646,6 +646,10 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
             recipient, 100, "", 0, None, "cents",
             {"fee_mode": "dgb", "retry_transport": True})
         assert_raises_rpc_error(
+            -8, "fee_mode dgb does not accept", client.senddigidollar,
+            recipient, 100, "", 0, None, "cents",
+            {"fee_mode": "dgb", "request_id": "550e8400-e29b-41d4-a716-446655440158"})
+        assert_raises_rpc_error(
             -8, "", client.requestpaymasterquote, "00", {})
         assert_raises_rpc_error(
             -8, "", client.resolvepaymastersession,

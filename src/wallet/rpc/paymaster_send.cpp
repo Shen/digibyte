@@ -79,7 +79,8 @@ PaymasterSendOptions ParsePaymasterSendOptions(const UniValue& value)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "PAYMASTER_INVOICE_URI_PARAMETERS");
         }
         if (fee_mode == DigiDollar::Paymaster::FeeMode::DGB &&
-            (fee_cap_supplied || attempts_supplied || privacy_supplied || selection_supplied ||
+            (!send_options.find_value("request_id").isNull() ||
+             fee_cap_supplied || attempts_supplied || privacy_supplied || selection_supplied ||
              signing_order_supplied || replacement_supplied ||
              preferred_provider_supplied || preferred_offer_supplied ||
              restricted_key_supplied || restricted_descriptor_supplied ||
