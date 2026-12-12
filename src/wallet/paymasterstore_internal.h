@@ -548,7 +548,7 @@ bool LoadFeeReplacementHistory(WalletBatch& batch, const ProviderAttempt& attemp
     PaymasterFeeReplacementHistory& history, std::vector<uint256>& txids, std::string& error);
 /** False with no error means the proven winner belongs to this payment and
  * must be booked as such, even when its local wallet copy is still missing. */
-bool IsExternalProviderConflict(const PaymasterInputConflictProof& proof,
+bool IsExternalPaymasterConflict(const PaymasterInputConflictProof& proof,
     const std::vector<uint256>& family, std::string& error);
 /** Finish an authenticated family at safety depth. An external conflict
  * has no winning payment and its pool sources are settled by the proof. */

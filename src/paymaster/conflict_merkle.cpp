@@ -19,10 +19,14 @@ template <typename T> std::vector<unsigned char> Bytes(const T& object)
     return {bytes.begin(), bytes.end()};
 }
 }
-bool BuildPaymasterConflictInclusion(const CBlock& block, const CTransaction& original, ProviderConflictClosure& record)
+bool BuildPaymasterConflictInclusion(const CBlock& block, const CTransaction& original, ProviderConflictClosure& record,
+    Span<const COutPoint> direct_inputs)
 {
     std::set<COutPoint> inputs;
-    for (const auto& input : original.vin) inputs.insert(input.prevout);
+    for (const auto& input : original.vin) {
+        if (direct_inputs.empty() || std::find(direct_inputs.begin(), direct_inputs.end(), input.prevout) != direct_inputs.end())
+            inputs.insert(input.prevout);
+    }
     for (const auto& winner : block.vtx) {
         if (winner->GetHash() == original.GetHash()) continue;
         for (const auto& input : winner->vin) {
@@ -82,8 +86,9 @@ bool ValidatePaymasterConflictInclusion(const ProviderConflictClosure& record, C
     std::vector<uint256> matches;
     std::vector<unsigned int> positions;
     if (block.txn.ExtractMatches(matches, positions) != block.header.hashMerkleRoot ||
-        matches.size() != 1 || matches.front() != winner.GetHash()) return invalid();
-    inclusion = {block.header.GetHash(), block.txn.GetNumTransactions()};
+        matches.size() != 1 || matches.front() != winner.GetHash() || positions.size() != 1 ||
+        positions.front() >= block.txn.GetNumTransactions()) return invalid();
+    inclusion = {block.header.GetHash(), block.txn.GetNumTransactions(), matches.front(), positions.front()};
     error.clear();
     return true;
 }

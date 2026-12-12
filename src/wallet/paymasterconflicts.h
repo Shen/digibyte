@@ -25,15 +25,21 @@ using PaymasterConflictClosure = DigiDollar::Paymaster::ProviderConflictClosure;
  * while holding cs_main through the accounting commit. */
 class PaymasterInputConflictProof {
     PaymasterConflictClosure m_record;
-    uint256 m_tip, m_block;
-    uint32_t m_transactions;
+    uint256 m_tip;
+    DigiDollar::Paymaster::ConflictInclusion m_inclusion;
+    std::shared_ptr<const CTransaction> m_block_winner;
+    friend std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
+        CWallet&, const CTransaction&, const uint256&, const uint256&, int64_t, std::string&, Span<const COutPoint>);
     explicit PaymasterInputConflictProof(PaymasterConflictClosure record, uint256 tip, const DigiDollar::Paymaster::ConflictInclusion& inclusion)
-        : m_record(std::move(record)), m_tip(tip), m_block(inclusion.block_hash), m_transactions(inclusion.transactions) {}
+        : m_record(std::move(record)), m_tip(tip), m_inclusion(inclusion) {}
     friend std::optional<PaymasterInputConflictProof> VerifyPaymasterInputConflict(
         CWallet&, const CTransaction&, const uint256&, const uint256&,
         const PaymasterConflictClosure&, std::string&);
 public:
     const PaymasterConflictClosure& Record() const { return m_record; }
+    const uint256& Winner() const { return m_inclusion.winner; }
+    /** Backfill a missing spend of a client DD input from its active block. */
+    bool RecordClientSpend(CWallet& wallet, std::string& error) const;
     bool Recheck(CWallet& wallet, std::string& error) const;
     bool Recheck(CWallet& wallet, const CTransaction& original, const uint256& provider,
                  const uint256& authority, std::string& error) const;
@@ -42,10 +48,11 @@ std::optional<PaymasterInputConflictProof> VerifyPaymasterInputConflict(
     CWallet& wallet, const CTransaction& original, const uint256& provider,
     const uint256& authority, const PaymasterConflictClosure& record, std::string& error);
 /** Bounded observation also covers commits never inserted into mapWallet.
- * Missing evidence, blocks and disposable progress never free funds. */
+ * Missing evidence, blocks and disposable progress never free funds. A
+ * nonempty input filter requires direct proof on one of those prevouts. */
 std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
     CWallet& wallet, const CTransaction& original, const uint256& provider,
-    const uint256& authority, int64_t now, std::string& error);
+    const uint256& authority, int64_t now, std::string& error, Span<const COutPoint> direct_inputs = {});
 bool PaymasterConflictClosureIsAbsent(WalletBatch& batch, const uint256& txid, std::string& error);
 bool ReadSettledPaymasterConflict(CWallet& wallet, WalletBatch& batch, const uint256& txid,
     const uint256& provider, const uint256& authority, bool& settled, std::string& error,

@@ -1553,7 +1553,7 @@ static bool PrepareProviderFirstConflictBudget(WalletBatch& batch, const Provide
     auto family = variants;
     family.push_back(attempt.unsigned_txid);
     if (std::find(family.begin(), family.end(), proof.Record().transaction_id) == family.end() ||
-        !IsExternalProviderConflict(proof, family, error)) {
+        !IsExternalPaymasterConflict(proof, family, error)) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
         return false;
     }

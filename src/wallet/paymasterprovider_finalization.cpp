@@ -1009,7 +1009,7 @@ static bool ReconcileUncommittedProviderAttempt(
             return error.empty();
         }
         if (variants.size() > 1 &&
-            !paymaster_store::internal::IsExternalProviderConflict(*proof, variants, error)) return error.empty();
+            !paymaster_store::internal::IsExternalPaymasterConflict(*proof, variants, error)) return error.empty();
         settled = store.SettleProviderFirstConflict(attempt.attempt_id, *proof, now, error);
         return settled;
     }
@@ -1143,17 +1143,64 @@ bool PaymasterInputConflictProof::Recheck(CWallet& wallet, std::string& error) c
     auto* node = wallet.chain().context();
     LOCK(wallet.cs_wallet);
     LOCK(cs_main);
-    const auto* index = node && node->chainman ? node->chainman->m_blockman.LookupBlockIndex(m_block) : nullptr;
+    const auto* index = node && node->chainman ? node->chainman->m_blockman.LookupBlockIndex(m_inclusion.block_hash) : nullptr;
     if (!node || !node->chainman || !node->chainman->ActiveChain().Tip() ||
         node->chainman->ActiveChain().Tip()->GetBlockHash() != m_tip ||
         !wallet.HasLastBlockHeight() || wallet.GetLastBlockHash() != m_tip ||
-        !index || index->nTx != m_transactions || !node->chainman->ActiveChain().Contains(index) ||
+        !index || index->nTx != m_inclusion.transactions || !node->chainman->ActiveChain().Contains(index) ||
         node->chainman->ActiveChain().Height() - index->nHeight + 1 < DEFAULT_REORG_SAFETY_DEPTH) {
         error = "PAYMASTER_CONFLICT_CHAIN_CHANGED";
         return false;
     }
     error.clear();
     return true;
+}
+
+bool PaymasterInputConflictProof::RecordClientSpend(CWallet& wallet, std::string& error) const
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const auto* saved = wallet.GetWalletTx(Winner());
+    const auto* confirmed = saved ? saved->state<TxStateConfirmed>() : nullptr;
+    if (confirmed) {
+        // AddToWallet requires a confirmed row to agree with its block and
+        // position. Leave conflicting observations for wallet synchronization.
+        if (confirmed->confirmed_block_hash != m_inclusion.block_hash ||
+            confirmed->position_in_block != static_cast<int>(m_inclusion.position)) {
+            error = "PAYMASTER_CONFLICT_CHAIN_CHANGED";
+            return false;
+        }
+        return PersistWalletRecord(wallet, *saved, error);
+    }
+
+    // Older wallets could miss a transfer with neither an owned output
+    // nor a positive DGB debit. Insert the actual block transaction,
+    // including its witness, before releasing the corresponding DD hold.
+    CBlock block;
+    int height{-1};
+    bool active{false};
+    interfaces::FoundBlock found;
+    found.height(height).inActiveChain(active);
+    // Reuse the block scan's witness. Only previously archived evidence
+    // needs a disk read, since a Merkle branch binds the txid alone.
+    if (!m_block_winner) found.data(block);
+    if (!wallet.chain().findBlock(m_inclusion.block_hash, found) || !active || height < 0 ||
+        (!m_block_winner && m_inclusion.position >= block.vtx.size())) {
+        error = "PAYMASTER_CONFLICT_BLOCK_UNAVAILABLE";
+        return false;
+    }
+    const auto& winner = m_block_winner ? m_block_winner : block.vtx[m_inclusion.position];
+    if (!winner || winner->GetHash() != Winner()) {
+        error = "PAYMASTER_CONFLICT_PROOF_INVALID";
+        return false;
+    }
+    if (!Recheck(wallet, error)) return false;
+    const TxStateConfirmed state{m_inclusion.block_hash, height, static_cast<int>(m_inclusion.position)};
+    const auto* observed = wallet.AddToWallet(winner, state);
+    if (!observed) {
+        error = "PAYMASTER_WALLET_TRANSACTION_DATABASE_WRITE";
+        return false;
+    }
+    return PersistWalletRecord(wallet, *observed, error);
 }
 
 bool PaymasterConflictClosureIsAbsent(WalletBatch& batch, const uint256& txid, std::string& error)
@@ -1190,7 +1237,7 @@ bool ReadSettledPaymasterConflict(CWallet& wallet, WalletBatch& batch, const uin
 
 std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
     CWallet& wallet, const CTransaction& original, const uint256& provider,
-    const uint256& authority, int64_t now, std::string& error)
+    const uint256& authority, int64_t now, std::string& error, Span<const COutPoint> direct_inputs)
 {
     error.clear();
     LOCK(wallet.cs_wallet);
@@ -1198,7 +1245,12 @@ std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
     if (!node || !node->chainman || now <= 0) { error = "PAYMASTER_NODE_CONTEXT_UNAVAILABLE"; return std::nullopt; }
     PaymasterConflictClosure saved;
     const auto status = WalletBatch{wallet.GetDatabase()}.ReadPaymasterConflictClosureWithStatus(original.GetHash(), saved);
-    if (status == DatabaseReadStatus::FOUND) return VerifyPaymasterInputConflict(wallet, original, provider, authority, saved, error);
+    if (status == DatabaseReadStatus::FOUND) {
+        const COutPoint shared{saved.shared_input_hash, saved.shared_input_index};
+        if (!direct_inputs.empty() && (!saved.blocked_ancestors.empty() ||
+            std::find(direct_inputs.begin(), direct_inputs.end(), shared) == direct_inputs.end())) return std::nullopt;
+        return VerifyPaymasterInputConflict(wallet, original, provider, authority, saved, error);
+    }
     if (status != DatabaseReadStatus::NOT_FOUND) { error = "PAYMASTER_CONFLICT_DATABASE_READ"; return std::nullopt; }
     {
         LOCK(cs_main);
@@ -1216,10 +1268,12 @@ std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
         record.provider_id = provider;
         record.authority_hash = authority;
         record.closed_at = now;
-        if (!BuildPaymasterConflictInclusion(block, original, record)) return std::nullopt;
-        return VerifyPaymasterInputConflict(wallet, original, provider, authority, record, error);
+        if (!BuildPaymasterConflictInclusion(block, original, record, direct_inputs)) return std::nullopt;
+        auto proof = VerifyPaymasterInputConflict(wallet, original, provider, authority, record, error);
+        if (proof) proof->m_block_winner = block.vtx.at(proof->m_inclusion.position);
+        return proof;
     };
-    const uint256 scan_key = (HashWriter{} << authority << original.GetHash() << original.GetWitnessHash()).GetHash();
+    const uint256 scan_key = PaymasterConflictScanKey(authority, original.GetHash(), original.GetWitnessHash(), !direct_inputs.empty());
     auto cursor = GetPaymasterConflictScanPosition(wallet.GetDatabase(), scan_key);
     size_t disk_blocks{0}, disk_bytes{0};
     // Indexed parents and full blocks share one conservative I/O allowance.
@@ -1305,7 +1359,7 @@ std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
         }
         return std::nullopt;
     };
-    if (auto inherited = ancestor_conflict(original, 0)) {
+    if (auto inherited = direct_inputs.empty() ? ancestor_conflict(original, 0) : std::nullopt) {
         inherited->genesis_hash = Params().GenesisBlock().GetHash();
         inherited->provider_id = provider;
         inherited->authority_hash = authority;
@@ -1399,20 +1453,11 @@ std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
     return std::nullopt;
 }
 
-bool paymaster_store::internal::IsExternalProviderConflict(const PaymasterInputConflictProof& proof,
+bool paymaster_store::internal::IsExternalPaymasterConflict(const PaymasterInputConflictProof& proof,
     const std::vector<uint256>& family, std::string& error)
 {
     error.clear();
-    CMutableTransaction winner;
-    try {
-        SpanReader stream{::PROTOCOL_VERSION, proof.Record().winner_transaction};
-        stream >> winner;
-        if (!stream.empty()) throw std::ios_base::failure("trailing conflict winner bytes");
-    } catch (const std::ios_base::failure&) {
-        error = "PAYMASTER_REPLACEMENT_WINNER_ENCODING";
-        return false;
-    }
-    return std::find(family.begin(), family.end(), winner.GetHash()) == family.end();
+    return std::find(family.begin(), family.end(), proof.Winner()) == family.end();
 }
 
 static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& batch,
@@ -1548,7 +1593,7 @@ bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& c
         if (proof) {
             page.Complete(commit.commit_key); // A dependent unresolved commit must not starve independent work.
             if (!conflict_candidates.empty() &&
-                !paymaster_store::internal::IsExternalProviderConflict(*proof, conflict_candidates, error)) return error.empty();
+                !paymaster_store::internal::IsExternalPaymasterConflict(*proof, conflict_candidates, error)) return error.empty();
             if (!PaymasterStore{wallet}.SettleProviderConflict(commit, *proof, now, error)) return false;
             ++closed;
         }

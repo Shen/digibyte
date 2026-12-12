@@ -330,6 +330,12 @@ PaymasterRelayRound GetPaymasterRelayRound(WalletDatabase& database)
     return session_indexes[&database].relay_round;
 }
 
+uint256 PaymasterConflictScanKey(const uint256& authority, const uint256& txid, const uint256& wtxid, bool direct_dd)
+{
+    if (direct_dd) return (TaggedHash("DigiByte Paymaster direct DD conflict scan") << authority << txid).GetHash();
+    return (HashWriter{} << authority << txid << wtxid).GetHash();
+}
+
 PaymasterConflictScanPosition GetPaymasterConflictScanPosition(WalletDatabase& database, const uint256& authority)
 {
     {
@@ -1345,6 +1351,21 @@ bool WalletBatch::ErasePaymasterAttempt(const uint256& attempt_id)
     if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) return false;
     const bool own = !PaymasterCheckpointInTransaction(this);
     if (own && !TxnBegin()) return false;
+    if (status == DatabaseReadStatus::FOUND && !attempt.accepted_client_manifest_id.IsNull() &&
+        !attempt.commit_key.IsNull() && !attempt.user_signed_psbt.empty()) {
+        const auto erase_scan = [&](const uint256& key) {
+            if (!ErasePaymasterIC(std::make_pair(std::string{"pmconflictscan"}, key))) return false;
+            std::lock_guard<std::mutex> lock{session_index_mutex};
+            session_indexes[&m_database].conflict_scans.erase(key);
+            return true;
+        };
+        if (!erase_scan(PaymasterConflictScanKey(attempt.commit_key, attempt.unsigned_txid, {}, true)) ||
+            (!attempt.final_txid.IsNull() &&
+             !erase_scan(PaymasterConflictScanKey(attempt.commit_key, attempt.final_txid, Hash(attempt.final_transaction))))) {
+            if (own) TxnAbort();
+            return false;
+        }
+    }
     if (!ErasePaymasterIC(std::make_pair(DBKeys::PAYMASTER_ATTEMPT, attempt_id)) ||
         (status == DatabaseReadStatus::FOUND && attempt.version == DigiDollar::Paymaster::ProviderAttempt::PROVIDER_FIRST_VERSION &&
          !attempt.commit_key.IsNull() &&
@@ -1423,7 +1444,7 @@ bool WalletBatch::WritePaymasterConflictClosure(const PaymasterConflictClosure& 
         if (status != DatabaseReadStatus::FOUND || !ConflictOutputDisposition(closure, archived) ||
             !WritePaymasterIC(std::make_pair(std::string{"pmpoolhistory"}, archived.outpoint), archived, true)) return fail();
     }
-    const auto cursor_key = (HashWriter{} << closure.authority_hash << closure.transaction_id << closure.witness_hash).GetHash();
+    const auto cursor_key = PaymasterConflictScanKey(closure.authority_hash, closure.transaction_id, closure.witness_hash);
     if (!ErasePaymasterIC(std::make_pair(std::string{"pmconflictscan"}, cursor_key))) return fail();
     {
         std::lock_guard<std::mutex> lock{session_index_mutex};
@@ -1484,7 +1505,7 @@ bool WalletBatch::ErasePaymasterProviderCommit(const uint256& commit_key)
     const auto status = ReadPaymasterProviderCommitWithStatus(commit_key, commit);
     if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) return false;
     if (status == DatabaseReadStatus::FOUND) {
-        const auto key = (HashWriter{} << (HashWriter{} << commit).GetHash() << commit.final_txid << commit.raw_transaction_hash).GetHash();
+        const auto key = PaymasterConflictScanKey((HashWriter{} << commit).GetHash(), commit.final_txid, commit.raw_transaction_hash);
         if (!ErasePaymasterIC(std::make_pair(std::string{"pmconflictscan"}, key))) return false;
         std::lock_guard<std::mutex> lock{session_index_mutex};
         session_indexes[&m_database].conflict_scans.erase(key);

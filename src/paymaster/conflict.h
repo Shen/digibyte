@@ -5,12 +5,14 @@
 #define DIGIBYTE_PAYMASTER_CONFLICT_H
 
 #include <serialize.h>
+#include <span.h>
 #include <uint256.h>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 class CBlock;
+class COutPoint;
 class CTransaction;
 namespace DigiDollar::Paymaster {
 struct ConflictAncestorsFormatter {
@@ -52,8 +54,16 @@ struct ProviderConflictClosure {
                   Using<ConflictAncestorsFormatter>(obj.blocked_ancestors), obj.closed_at);
     }
 };
-struct ConflictInclusion { uint256 block_hash; uint32_t transactions{0}; };
-bool BuildPaymasterConflictInclusion(const CBlock& block, const CTransaction& original, ProviderConflictClosure& record);
+struct ConflictInclusion {
+    uint256 block_hash;
+    uint32_t transactions{0};
+    uint256 winner;
+    uint32_t position{0};
+};
+/** If a direct input set is supplied, ignore competing spends of other
+ * inputs. A payment and a recovery can have different provider inputs. */
+bool BuildPaymasterConflictInclusion(const CBlock& block, const CTransaction& original, ProviderConflictClosure& record,
+    Span<const COutPoint> direct_inputs = {});
 bool ExtendPaymasterConflictInclusion(const CTransaction& descendant, const ProviderConflictClosure& parent,
     ProviderConflictClosure& extended);
 bool ValidatePaymasterConflictInclusion(const ProviderConflictClosure& record, ConflictInclusion& inclusion, std::string& error);

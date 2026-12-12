@@ -48,6 +48,10 @@ struct PaymasterConflictScanPosition {
         stream >> next_input;
     }
 };
+/** The client can observe the same immutable template before a provider
+ * reply. A direct DD scan follows that template across witness changes. */
+uint256 PaymasterConflictScanKey(const uint256& authority, const uint256& txid, const uint256& wtxid,
+                                bool direct_dd = false);
 PaymasterConflictScanPosition GetPaymasterConflictScanPosition(WalletDatabase& database, const uint256& authority);
 /** Persist disposable progress to avoid starvation when the bounded RAM cache
  * evicts a cursor or the wallet restarts. Its anchor is revalidated on use. */

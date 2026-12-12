@@ -13306,6 +13306,15 @@ BOOST_FIXTURE_TEST_CASE(provider_conflict_proof_requires_exact_active_chain_inpu
     proof = ObservePaymasterInputConflict(observed, exact, provider, authority, GetTime(), error);
     BOOST_REQUIRE_MESSAGE(proof, error);
     BOOST_CHECK(proof->Recheck(observed, exact, provider, authority, error));
+    // A competing provider input cannot prove that a recovery using a
+    // different provider was defeated. Only the requested DD prevout counts.
+    CMutableTransaction combined{original};
+    combined.vin.emplace_back(COutPoint{m_coinbase_txns.at(1)->GetHash(), 0});
+    PaymasterConflictClosure filtered;
+    const std::vector<COutPoint> other_only{combined.vin.back().prevout};
+    const std::vector<COutPoint> shared_only{combined.vin.front().prevout};
+    BOOST_CHECK(!BuildPaymasterConflictInclusion(winning_block, CTransaction{combined}, filtered, other_only));
+    BOOST_CHECK(BuildPaymasterConflictInclusion(winning_block, CTransaction{combined}, filtered, shared_only));
     auto record = proof->Record();
     BOOST_CHECK(!VerifyPaymasterInputConflict(observed, CTransaction{winner}, provider, authority, record, error));
     BOOST_CHECK(!VerifyPaymasterInputConflict(observed, exact, provider, uint256::ONE, record, error));
