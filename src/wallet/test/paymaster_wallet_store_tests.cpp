@@ -8016,10 +8016,31 @@ BOOST_FIXTURE_TEST_CASE(client_tip_reconciles_payment_without_provider_reply, Pr
     BOOST_CHECK(session.final_txid.IsNull());
     SetFinalWalletObservation(m_wallet, artifacts.final_transaction, 0, true);
     BOOST_REQUIRE(store.ReconcileFinalSessionsAtTip(1000, error));
+    WalletBatch batch{m_wallet.GetDatabase()};
+    BOOST_REQUIRE(batch.WritePaymasterReservation({InputReservation::CURRENT_VERSION,
+        artifacts.user_input, session.request_id, session.session_id, ReservationRole::USER_DD, true, 101}));
+    BOOST_REQUIRE(batch.WritePaymasterLockedUTXO(artifacts.user_input));
+    WITH_LOCK(m_wallet.cs_wallet, m_wallet.LockPaymasterCoin(artifacts.user_input));
+    m_wallet.EnsureDDWallet();
     SetFinalWalletObservation(m_wallet, artifacts.final_transaction, 1);
+    // A missing result must not turn change into income. A failed display
+    // write leaves the payment and its reservations available for retry.
+    auto& database = GetMockableDatabase(m_wallet);
+    const auto signed_state = database.m_records;
+    database.FailWriteAt(0);
+    BOOST_CHECK(store.ReconcileFinalSessionsAtTip(1000, error));
+    database.ClearFailureInjection();
+    BOOST_CHECK(database.m_records == signed_state);
     BOOST_REQUIRE(store.ReconcileFinalSessionsAtTip(1000, error));
     BOOST_REQUIRE(store.GetSessionByRequestId(session.request_id, session));
     BOOST_CHECK(session.final_txid.IsNull());
+    DDTransaction row;
+    BOOST_REQUIRE(batch.ReadDDTransaction(transaction->GetHash(), row));
+    BOOST_CHECK_EQUAL(row.category, "send");
+    BOOST_CHECK(!row.incoming);
+    BOOST_CHECK_EQUAL(row.amount, artifacts.attempt.client_manifest.recipient_amount.value +
+                                  artifacts.attempt.client_manifest.service_fee.value);
+    BOOST_CHECK(IsPaymasterInputReserved(m_wallet, artifacts.user_input));
     SetFinalWalletObservation(m_wallet, artifacts.final_transaction, DEFAULT_REORG_SAFETY_DEPTH);
     LOCK(m_wallet.cs_wallet);
     // The same txid with a tampered final witness is never a payment receipt.
@@ -8045,11 +8066,23 @@ BOOST_FIXTURE_TEST_CASE(client_tip_reconciles_payment_without_provider_reply, Pr
     std::vector<CTransactionRef> broadcasts;
     BOOST_REQUIRE(store.ListClientDurableFinalTransactions(broadcasts, error));
     BOOST_CHECK(broadcasts.empty());
+    // A missing history row must be repairable before the only authenticating
+    // artifacts are pruned. Keep settlement even if display storage fails.
+    BOOST_REQUIRE(batch.EraseDDTransaction(transaction->GetHash()));
+    database.FailWriteAt(0);
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalSessionsAtTip(1001, error), error);
+    database.ClearFailureInjection();
+    BOOST_REQUIRE(batch.ReadPaymasterSession(session.request_id, session));
+    BOOST_CHECK(session.state == SessionState::CONFIRMED);
+    BOOST_CHECK(!batch.ReadDDTransaction(transaction->GetHash(), row));
     // Subsequent maintenance retains the normal tombstone/pruning behavior.
     SetFinalWalletObservation(m_wallet, artifacts.final_transaction, DEFAULT_REORG_SAFETY_DEPTH);
     BOOST_REQUIRE_MESSAGE(store.ReconcileFinalSessionsAtTip(1001, error), error);
     IdempotencyTombstone tombstone;
     BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.ReadPaymasterTombstone(session.request_id, tombstone));
+    BOOST_REQUIRE(batch.ReadDDTransaction(transaction->GetHash(), row));
+    BOOST_CHECK_EQUAL(row.category, "send");
+    BOOST_CHECK(!IsPaymasterInputReserved(m_wallet, artifacts.user_input));
     BOOST_CHECK(tombstone.final_state == SessionState::CONFIRMED);
     BOOST_CHECK(tombstone.final_txid == transaction->GetHash());
     ClientFeeLedger ledger;

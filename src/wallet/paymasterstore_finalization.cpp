@@ -2410,8 +2410,9 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
         return false;
     }
     const auto* wallet_tx = m_wallet.GetWalletTx(attempt.unsigned_txid);
-    if (!wallet_tx || m_wallet.GetTxDepthInMainChain(*wallet_tx) < DEFAULT_REORG_SAFETY_DEPTH)
-        return true;
+    if (!wallet_tx) return true;
+    const int wallet_depth = m_wallet.GetTxDepthInMainChain(*wallet_tx);
+    if (wallet_depth <= 0) return true;
     if ((attempt.state != AttemptState::USER_SIGNED &&
          attempt.state != AttemptState::USER_PSBT_ACCEPTED &&
          attempt.state != AttemptState::AMBIGUOUS) ||
@@ -2446,9 +2447,22 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
     LOCK(cs_main);
     if (!DecodeExactFinalArtifact(attempt.final_transaction, attempt.final_txid, artifact, error) ||
         !ObserveExactWalletArtifact(m_wallet, artifact, observation, error) ||
-        observation.confirmation_depth < DEFAULT_REORG_SAFETY_DEPTH) {
+        observation.confirmation_depth <= 0) {
         if (error.empty()) error = "PAYMASTER_CLIENT_OBSERVATION_NOT_CONFIRMED";
         return false;
+    }
+    // The provider may have published without the payer collecting its
+    // result. Correct provisional incoming change as soon as the exact
+    // payment confirms. Only the existing safety depth permits settlement.
+    const auto repair_history = [&] {
+        std::string history_error;
+        if (!RecordValidatedClientSend(m_wallet, session, attempt, artifact.txid, history_error)) {
+            m_wallet.WalletLogPrintf("Paymaster confirmed history update deferred: %s\n", history_error);
+        }
+    };
+    if (wallet_depth < DEFAULT_REORG_SAFETY_DEPTH || observation.confirmation_depth < DEFAULT_REORG_SAFETY_DEPTH) {
+        repair_history();
+        return true;
     }
     ClientFeeLedger ledger;
     const auto ledger_status = batch.ReadPaymasterClientFeeLedgerWithStatus(ledger);
@@ -2503,6 +2517,7 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
         return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
     if (!CommitWithPaymasterAuthorizationProtection(m_wallet, batch, true, error)) return false;
     completed = true;
+    repair_history();
     std::string outcome_error;
     if (!RecordProviderOutcome(attempt_id, ReliabilityOutcome::SUCCESS, now, std::nullopt, outcome_error)) {
         LogPrint(BCLog::WALLETDB, "Paymaster confirmed outcome could not be saved: %s\n", outcome_error);

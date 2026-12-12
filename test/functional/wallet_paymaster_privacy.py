@@ -26,6 +26,8 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
         parser.add_argument("--sponsored", action="store_true")
+        parser.add_argument("--uncollected-result", action="store_true",
+                            help="Observe a user-first payment solely through the active chain")
         parser.add_argument("--provider-first", action="store_true")
         parser.add_argument("--publish-provider-first", action="store_true")
         parser.add_argument("--dandelion-publish", action="store_true")
@@ -303,9 +305,11 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
 
         self.wait_until(finish)
         assert_equal(result["queued"], True)
-        self.wait_until(lambda: send().get("txid") == result["txid"])
+        if not self.options.uncollected_result:
+            self.wait_until(lambda: send().get("txid") == result["txid"])
         paid_tx, paid_cents = self.mine_and_observe(provider, result["txid"])
-        self.wait_until(lambda: send()["payment_confirmed"])
+        if not self.options.uncollected_result:
+            self.wait_until(lambda: send()["payment_confirmed"])
         assert_equal(merchant.getdigidollarbalance()["total"], 1000)
         assert_equal(client.getdigidollarbalance()["total"], 2000 - service_fee)
         assert_equal(paid_tx["digidollar"], ordinary_tx["digidollar"])
@@ -320,6 +324,30 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             expected_cents.append(carrier + service_fee)
         assert_equal(paid_cents, expected_cents)
         assert request.encode("ascii").hex() not in paid_tx["hex"]
+
+        def payment_history():
+            return [(row["category"], row["amount"]) for row in client.listdigidollartxs()
+                    if row["txid"] == result["txid"]]
+
+        # A provisional incoming change output must be replaced with just the
+        # send, even when no signed provider result is ever collected.
+        expected_history = [("send", -500 - service_fee)]
+        self.wait_until(lambda: payment_history() == expected_history)
+        if self.options.uncollected_result:
+            lookup = {"request_id": request}
+            assert_equal(client.getdigidollarsendsession(lookup)["provider_attempts"], 1)
+            self.generatetoaddress(provider_node, 244, provider.getnewaddress())
+            self.sync_blocks()
+            self.wait_until(lambda: client.getdigidollarsendsession(lookup)["provider_attempts"] == 0)
+            assert_equal(payment_history(), expected_history)
+            client_node.unloadwallet("client")
+            client_node.loadwallet("client")
+            client = client_node.get_wallet_rpc("client")
+            assert_equal(client.getdigidollarsendsession(lookup)["session_state"], "CONFIRMED")
+            assert_equal(payment_history(), expected_history)
+            assert_equal(client.getdigidollarbalance()["total"], 2000 - service_fee)
+            assert_equal(merchant.getdigidollarbalance()["total"], 1000)
+            assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
 
 
 if __name__ == "__main__":

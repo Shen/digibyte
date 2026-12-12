@@ -424,18 +424,34 @@ bool RecordObservedClientPaymentHistory(CWallet& wallet, const PaymentSession& s
         if (error.empty()) error = "PAYMASTER_CLIENT_HISTORY_ARTIFACTS_INVALID";
         return false;
     }
-    const CAmount outflow = manifest.recipient_amount.value + manifest.service_fee.value;
-    const bool batch_payment = IsSponsoredBatchQuoteRequest(attempt.quote_request);
     if (!wallet_tx) {
         // A pool observation can precede wallet insertion. Only the original,
         // exact single-recipient row is eligible for legacy phantom cleanup.
-        return selected_txid != session.final_txid || batch_payment ||
-            dd_wallet->EraseUnsubmittedPaymasterSendHistory(selected_txid, manifest.recipient_script, outflow, error);
+        return selected_txid != session.final_txid || IsSponsoredBatchQuoteRequest(attempt.quote_request) ||
+            dd_wallet->EraseUnsubmittedPaymasterSendHistory(selected_txid, manifest.recipient_script,
+                manifest.recipient_amount.value + manifest.service_fee.value, error);
     }
-    return dd_wallet->RecordPaymasterSendHistory(selected_txid, manifest.recipient_script,
-        outflow, error, /*comment=*/{}, /*multiple_recipients=*/batch_payment);
+    return RecordValidatedClientSend(wallet, session, attempt, selected_txid, error);
 }
 } // namespace
+
+bool paymaster_store::internal::RecordValidatedClientSend(CWallet& wallet, const PaymentSession& session,
+                                                         const ProviderAttempt& attempt, const uint256& txid,
+                                                         std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    auto* dd_wallet = wallet.GetDDWallet();
+    if (!dd_wallet) return true;
+    const auto& manifest = attempt.client_manifest;
+    if (session.provider_side || attempt.session_id != session.session_id ||
+        manifest.canonical_request_hash != session.canonical_request_hash) {
+        error = "PAYMASTER_CLIENT_HISTORY_ARTIFACTS_INVALID";
+        return false;
+    }
+    return dd_wallet->RecordPaymasterSendHistory(txid, manifest.recipient_script,
+        manifest.recipient_amount.value + manifest.service_fee.value, error,
+        /*comment=*/{}, /*multiple_recipients=*/IsSponsoredBatchQuoteRequest(attempt.quote_request));
+}
 
 bool PaymasterStore::GetSessionObservation(
     const PaymentSession& session, PaymasterSessionObservation& observation,
@@ -1082,30 +1098,33 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                                        session.pending_phase != phase;
             const bool write_attempt = observed_attempt &&
                                        observed_attempt->state != attempt_state;
-            const auto record_observation = [&] {
-                if (session.provider_side || !observed_attempt) return;
+            const auto record_and_check_pruning = [&] {
+                const bool can_prune = allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH;
+                if (session.provider_side || !observed_attempt) return can_prune;
                 // Replacement publication and tip changes can switch the
                 // active txid without changing either durable state. Retain
                 // inactive wallet rows and classify the winner before pruning.
-                if (replacement_family && (state == SessionState::MEMPOOL || state == SessionState::CONFIRMED)) {
+                if ((replacement_family || write_session || can_prune) &&
+                    (state == SessionState::MEMPOOL || state == SessionState::CONFIRMED)) {
                     std::string history_error;
                     if (!RecordObservedClientPaymentHistory(m_wallet, session, *observed_attempt,
                             original_wtxid, payment_artifact.txid, history_error)) {
-                        m_wallet.WalletLogPrintf("Paymaster replacement payment history update deferred: %s\n", history_error);
+                        // Keep the authenticated attempt for a later repair. A
+                        // tombstone alone cannot reconstruct the outgoing row.
+                        m_wallet.WalletLogPrintf("Paymaster payment history update deferred: %s\n", history_error);
+                        return false;
                     }
                 }
-                if (state != SessionState::CONFIRMED) return;
+                if (state != SessionState::CONFIRMED) return can_prune;
                 std::string outcome_error;
                 if (!RecordProviderOutcome(observed_attempt->attempt_id, ReliabilityOutcome::SUCCESS,
                                             now, std::nullopt, outcome_error)) {
                     LogPrint(BCLog::WALLETDB, "Paymaster confirmed outcome could not be saved: %s\n", outcome_error);
                 }
+                return can_prune;
             };
             if (!write_session && !write_attempt && !client_fee_changed) {
-                record_observation();
-                if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
-                    prune.push_back(session.request_id);
-                }
+                if (record_and_check_pruning()) prune.push_back(session.request_id);
                 continue;
             }
             if (write_session) {
@@ -1141,10 +1160,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 error = "PAYMASTER_DATABASE_COMMIT";
                 return false;
             }
-            record_observation();
-            if (allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH) {
-                prune.push_back(session.request_id);
-            }
+            if (record_and_check_pruning()) prune.push_back(session.request_id);
         }
     }
     for (const std::string& request_id : prune) {

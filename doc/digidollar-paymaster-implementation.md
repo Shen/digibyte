@@ -229,7 +229,12 @@ operation for startup, result polling, local confirmation and recovery refresh/
 retry. It requires an accepted payment state, a local non-abandoned transaction
 and authenticated exact final bytes including its witness and session binding.
 A stored final or a confirmed self-recovery alone never creates a recipient
-send row. A history-write failure retains payment authority and can be retried.
+send row. Even without a provider reply, the first active confirmation of a
+validated USER-first payment can correct an incoming change row to a send
+including the service fee. This does not settle the session early. Failed
+display writes defer pruning of that payment so the next pass can retry
+without blocking unrelated sessions. An old tombstone alone lacks the
+signed data needed for this repair.
 `EraseUnsubmittedPaymasterSendHistory` removes only the exact legacy recipient
 row when the corresponding wallet transaction is absent; unrelated history stays.
 

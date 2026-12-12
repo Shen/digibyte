@@ -719,7 +719,8 @@ public:
                                       int64_t now, bool& completed, std::string& error);
     /** Complete a client payment from its exact locally confirmed transaction
      * after the provider replay-retention depth. No result signature is invented
-     * and no broadcast authority is created. Insufficient depth is a no-op. */
+     * and no broadcast authority is created. A shallower active-chain match
+     * can repair DD display history but cannot settle the payment. */
     bool CompleteClientConfirmedPayment(const std::string& request_id,
                                         const uint256& attempt_id,
                                         int64_t now,
