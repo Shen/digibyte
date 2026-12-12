@@ -571,6 +571,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(terms["service_fee_cents"], expected_fee)
             assert_equal(terms["user_total_cents"], 500 + expected_fee)
             assert_equal(terms["provider_id"], merchant_id)
+            assert_equal(terms["resume_order"]["merchant_voucher_required"], True)
+            assert voucher not in str(terms["resume_order"])
             if self.options.merchant_invoice_form:
                 # A one-entry map resumes the same single-recipient invoice.
                 resumed = client.sendmanydigidollar("", {invoice["address"]: 500}, options=send_options)
@@ -710,6 +712,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         else:
             self.wait_until(receive_quote)
         manifest = quote["authorization_commitment"]
+        inbox = client.listdigidollarsendsessions({"active_only": True})
+        summary, = [entry for entry in inbox["sessions"] if entry["session_id"] == quote["session_id"]]
+        assert_equal(summary["is_batch"], True)
+        if merchant:
+            assert_equal(quote["resume_order"]["merchant_voucher_required"], True)
+            assert options["merchant_voucher"] not in str(quote["resume_order"])
         if not merchant:
             cli = node.cli("-rpcwallet=fallback-client")
             replay = cli.sendmanydigidollar("", amounts, "", None, "cents", options)

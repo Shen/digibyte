@@ -621,6 +621,7 @@ UniValue ToJSON(const ClientPaymentOrder& order)
     result.pushKV("subtract_paymaster_fee_from_amount", order.subtract_fee);
     result.pushKV("send_all_spendable_dd", order.send_all);
     result.pushKV("selection_constraint_known", order.version >= 2);
+    if (order.UsesMerchantVoucher()) result.pushKV("merchant_voucher_required", true);
     if (order.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
         result.pushKV("signing_order", "provider_first");
     }
@@ -960,6 +961,7 @@ UniValue ClientSessionSummaryToJSON(const PaymasterStore& store,
     UniValue result{UniValue::VOBJ};
     result.pushKV("request_id", session.request_id);
     result.pushKV("session_id", session.session_id.GetHex());
+    if (snapshot.resume_order) result.pushKV("is_batch", !snapshot.resume_order->batch_recipients.empty());
     if (session.requested_amount.value > 0) {
         result.pushKV("requested_amount_cents", session.requested_amount.value);
     }

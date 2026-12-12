@@ -131,6 +131,7 @@ RPCResult PaymasterResumeOrderResult()
         {RPCResult::Type::BOOL, "subtract_paymaster_fee_from_amount", "Original amount semantics"},
         {RPCResult::Type::BOOL, "send_all_spendable_dd", "Original sweep selection"},
         {RPCResult::Type::BOOL, "selection_constraint_known", "Whether original provider-selection constraints were retained"},
+        {RPCResult::Type::BOOL, "merchant_voucher_required", /*optional=*/true, "Resuming this send requires the original invoice and private voucher"},
         {RPCResult::Type::STR, "signing_order", /*optional=*/true, "Negotiated provider-first signing order when selected"},
         {RPCResult::Type::STR_HEX, "previous_session_id", /*optional=*/true, "Closed provider-first session explicitly replaced by this order"},
         {RPCResult::Type::STR_HEX, "preferred_provider_id", true, "Fixed original provider, when selected"},
