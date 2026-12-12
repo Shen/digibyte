@@ -7707,7 +7707,8 @@ bool DigiDollarWallet::BuildDigiDollarTransfer(const DDTransferPlan& plan,
         error = "DigiDollar input signing key is unavailable";
         return false;
     }
-    const auto dgb_change = m_wallet->GetNewChangeDestination(OutputType::BECH32);
+    wallet::ReserveDestination reserved_change{m_wallet, OutputType::BECH32};
+    const auto dgb_change = reserved_change.GetReservedDestination(/*internal=*/true);
     if (!dgb_change) {
         error = "DGB change destination is unavailable";
         return false;
@@ -7729,10 +7730,18 @@ bool DigiDollarWallet::BuildDigiDollarTransfer(const DDTransferPlan& plan,
         error = result.error;
         return false;
     }
+    // Discarded change can increase the actual fee above the builder's
+    // estimate. Check the same wallet debit used for settlement before signing.
+    const auto fee = wallet::GetWalletFundedFee(*m_wallet, CTransaction{result.tx});
+    if (!fee || *fee <= 0 || *fee > plan.estimated_fee || *fee > m_wallet->m_default_max_tx_fee) {
+        error = "DigiDollar transfer exceeds the approved fee";
+        return false;
+    }
     if (!SignTransaction(result.tx, plan.dd_utxos, plan.fee_utxos)) {
         error = "Failed to sign DigiDollar transfer";
         return false;
     }
+    reserved_change.KeepDestination();
     transaction = std::move(result.tx);
     return true;
 }

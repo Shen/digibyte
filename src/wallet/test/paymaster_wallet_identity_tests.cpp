@@ -7106,6 +7106,11 @@ BOOST_AUTO_TEST_CASE(retirement_execution_rechecks_saved_configuration_without_t
     // The internal pool flag bypasses only pool protection: an input that an
     // input reservation binds stays rejected by coin selection.
     const std::string reserved_error{"reserved by an active Paymaster session"};
+    TransactionCreationError creation_error;
+    const auto over_cap = CreateTransaction(wallet, transfer.recipients, -1, transfer.coin_control,
+                                            /*sign=*/true, creation_error, /*maximum_fee=*/1);
+    BOOST_CHECK(!over_cap);
+    BOOST_CHECK(creation_error == TransactionCreationError::FEE_LIMIT);
     const auto pool_spend = CreateTransaction(wallet, transfer.recipients, -1, transfer.coin_control, true);
     BOOST_CHECK(pool_spend || util::ErrorString(pool_spend).original.find(reserved_error) == std::string::npos);
     InputReservation bound;

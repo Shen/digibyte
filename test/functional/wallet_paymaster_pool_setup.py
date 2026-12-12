@@ -331,12 +331,26 @@ class PaymasterPoolSetupTest(DigiByteTestFramework):
         preview = limited.preparepaymasterpool(low)
         assert_raises_rpc_error(-8, "PAYMASTER_POOL_PLAN_CHANGED", limited.preparepaymasterpool,
                                 dict(low, maximum_fee_satoshis=20_000_000, execute=True, plan_id=preview["plan_id"]))
+        def wallet_effects():
+            change = {d["desc"]: d["next_index"] for d in limited.listdescriptors()["descriptors"]
+                      if d["active"] and d["internal"]}
+            assert change
+            return change, limited.getwalletinfo()["txcount"]
+
+        before_rejection = wallet_effects()
         accepted = limited.preparepaymasterpool(dict(low, execute=True, plan_id=preview["plan_id"]))
         assert_equal(accepted["accepted"], True)
         assert_equal(accepted["executed"], False)
         assert_equal(self.setup_steps(limited)[0]["error"], "PAYMASTER_POOL_FEE_LIMIT")
         self.tick()
         assert "txid" not in self.setup_steps(limited)[0]
+        assert_equal(wallet_effects(), before_rejection)
+        node.unloadwallet("limited")
+        node.loadwallet("limited")
+        limited = node.get_wallet_rpc("limited")
+        self.tick()
+        assert_equal(self.setup_steps(limited)[0]["error"], "PAYMASTER_POOL_FEE_LIMIT")
+        assert_equal(wallet_effects(), before_rejection)
         cancelled = limited.preparepaymasterpool(dict(low, execute=True, cancel=True, plan_id=preview["plan_id"]))
         assert_equal(cancelled["cancelled"], True)
         assert_raises_rpc_error(-8, "PAYMASTER_POOL_PLAN_CANCELLED", limited.preparepaymasterpool,

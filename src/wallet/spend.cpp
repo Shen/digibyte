@@ -1051,12 +1051,22 @@ static void DiscourageFeeSniping(CMutableTransaction& tx, FastRandomContext& rng
     }
 }
 
+std::optional<CAmount> GetWalletFundedFee(const CWallet& wallet, const CTransaction& tx)
+{
+    LOCK(wallet.cs_wallet);
+    const CAmount debit = wallet.GetDebit(tx, ISMINE_ALL);
+    const CAmount value_out = tx.GetValueOut();
+    if (debit < value_out || !MoneyRange(debit - value_out)) return std::nullopt;
+    return debit - value_out;
+}
+
 static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         CWallet& wallet,
         const std::vector<CRecipient>& vecSend,
         int change_pos,
         const CCoinControl& coin_control,
         bool sign,
+        std::optional<CAmount> maximum_fee,
         TransactionCreationError* creation_error = nullptr) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
@@ -1326,6 +1336,12 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         return util::Error{error};
     }
 
+    if (current_fee > wallet.m_default_max_tx_fee ||
+        (maximum_fee && (current_fee <= 0 || current_fee > *maximum_fee))) {
+        if (maximum_fee && creation_error) *creation_error = TransactionCreationError::FEE_LIMIT;
+        return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
+    }
+
     if (sign && !wallet.SignTransaction(txNew)) {
         return util::Error{_("Signing transaction failed")};
     }
@@ -1338,10 +1354,6 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         (!sign && tx_sizes.weight > MAX_STANDARD_TX_WEIGHT))
     {
         return util::Error{_("Transaction too large")};
-    }
-
-    if (current_fee > wallet.m_default_max_tx_fee) {
-        return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
     }
 
     if (gArgs.GetBoolArg("-walletrejectlongchains", DEFAULT_WALLET_REJECT_LONG_CHAINS)) {
@@ -1384,7 +1396,8 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         int change_pos,
         const CCoinControl& coin_control,
         bool sign,
-        TransactionCreationError& error)
+        TransactionCreationError& error,
+        std::optional<CAmount> maximum_fee)
 {
     error = TransactionCreationError::OTHER;
     if (vecSend.empty()) {
@@ -1397,7 +1410,7 @@ util::Result<CreatedTransactionResult> CreateTransaction(
 
     LOCK(wallet.cs_wallet);
 
-    auto res = CreateTransactionInternal(wallet, vecSend, change_pos, coin_control, sign, &error);
+    auto res = CreateTransactionInternal(wallet, vecSend, change_pos, coin_control, sign, maximum_fee, &error);
     TRACE4(coin_selection, normal_create_tx_internal, wallet.GetName().c_str(), bool(res),
            res ? res->fee : 0, res ? res->change_pos : 0);
     if (!res) return res;
@@ -1415,7 +1428,7 @@ util::Result<CreatedTransactionResult> CreateTransaction(
             ExtractDestination(txr_ungrouped.tx->vout[ungrouped_change_pos].scriptPubKey, tmp_cc.destChange);
         }
 
-        auto txr_grouped = CreateTransactionInternal(wallet, vecSend, change_pos, tmp_cc, sign);
+        auto txr_grouped = CreateTransactionInternal(wallet, vecSend, change_pos, tmp_cc, sign, maximum_fee);
         // if fee of this alternative one is within the range of the max fee, we use this one
         const bool use_aps{txr_grouped.has_value() ? (txr_grouped->fee <= txr_ungrouped.fee + wallet.m_max_aps_fee) : false};
         TRACE5(coin_selection, aps_create_tx_internal, wallet.GetName().c_str(), use_aps, txr_grouped.has_value(),

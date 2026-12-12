@@ -19,6 +19,9 @@ class PaymasterInputReservations;
  * Use CoinControl to determine whether to expect signature grinding when calculating the size of the input spend. */
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* pwallet, const CCoinControl* coin_control);
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* pwallet, bool can_grind_r, const CCoinControl* coin_control);
+/** Net DGB fee for transactions known to spend only wallet inputs. */
+std::optional<CAmount> GetWalletFundedFee(const CWallet& wallet, const CTransaction& tx);
+
 struct TxSize {
     int64_t vsize{-1};
     int64_t weight{-1};
@@ -229,9 +232,10 @@ struct CreatedTransactionResult
 util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const std::vector<CRecipient>& vecSend, int change_pos, const CCoinControl& coin_control, bool sign = true);
 
 /** Only the general shortfall reported by SelectCoins is INSUFFICIENT_FUNDS.
- * Specific selection errors and all other failures remain OTHER. */
-enum class TransactionCreationError { NONE, INSUFFICIENT_FUNDS, OTHER };
-util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const std::vector<CRecipient>& vecSend, int change_pos, const CCoinControl& coin_control, bool sign, TransactionCreationError& error);
+ * A caller's optional fee ceiling applies to each candidate before signing
+ * or keeping its change destination, including avoid-partial-spends retries. */
+enum class TransactionCreationError { NONE, INSUFFICIENT_FUNDS, FEE_LIMIT, OTHER };
+util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const std::vector<CRecipient>& vecSend, int change_pos, const CCoinControl& coin_control, bool sign, TransactionCreationError& error, std::optional<CAmount> maximum_fee = std::nullopt);
 
 /**
  * Insert additional inputs into the transaction by

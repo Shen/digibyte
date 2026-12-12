@@ -17,6 +17,7 @@
 #include <wallet/paymasteridentity.h>
 #include <util/time.h>
 #include <wallet/paymasterstore_internal.h>
+#include <wallet/spend.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 
@@ -1471,13 +1472,9 @@ GetProviderFinanceTransactionFee(CWallet& wallet,
                                  const CTransactionRef& transaction)
 {
     if (!transaction) return std::nullopt;
-    LOCK(wallet.cs_wallet);
-    const CAmount debit = wallet.GetDebit(*transaction, ISMINE_ALL);
-    const CAmount value_out = transaction->GetValueOut();
-    if (debit < value_out || !MoneyRange(debit - value_out)) {
-        return std::nullopt;
-    }
-    return DigiDollar::Paymaster::DGBSatoshis{debit - value_out};
+    const auto fee = GetWalletFundedFee(wallet, *transaction);
+    if (!fee) return std::nullopt;
+    return DigiDollar::Paymaster::DGBSatoshis{*fee};
 }
 
 namespace paymaster_store::internal {

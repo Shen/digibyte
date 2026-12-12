@@ -1772,10 +1772,18 @@ bool CheckPaymasterPoolFundingBroadcast(CWallet& wallet, std::string& error)
 namespace {
 using namespace DigiDollar::Paymaster;
 
+std::string MaintenanceFeeLimit(const ProviderMaintenanceAuthority& authority)
+{
+    if (std::holds_alternative<FiniteSetupMaintenanceAuthority>(authority)) return "PAYMASTER_POOL_FEE_LIMIT";
+    if (std::holds_alternative<PoolRetirementMaintenanceAuthority>(authority)) return "PAYMASTER_RETIREMENT_FEE_LIMIT";
+    return "PAYMASTER_MAINTENANCE_FEE_EXCEEDED";
+}
+
 std::string MaintenanceBuildFailure(const ProviderMaintenanceAuthority& authority,
                                     bool digidollar, const std::string& detail,
                                     TransactionCreationError creation_error = TransactionCreationError::OTHER)
 {
+    if (creation_error == TransactionCreationError::FEE_LIMIT) return MaintenanceFeeLimit(authority);
     const bool shortfall = !digidollar && creation_error == TransactionCreationError::INSUFFICIENT_FUNDS;
     if (std::holds_alternative<FiniteSetupMaintenanceAuthority>(authority)) {
         if (shortfall) return "PAYMASTER_POOL_WAITING_DGB: " + detail;
@@ -2226,7 +2234,7 @@ bool ExecuteProviderMaintenanceTransactions(
             if (!CheckPaymasterNewSignatureInputs(wallet, {selected.begin(), selected.end()}, error)) return false;
             if (dgb->coin_control.m_allow_paymaster_pool_inputs && !pool_inputs) { error = "PAYMASTER_INVALID_MAINTENANCE_TRANSACTION"; return false; }
             TransactionCreationError creation_error;
-            auto created = CreateTransaction(wallet, dgb->recipients, -1, dgb->coin_control, /*sign=*/true, creation_error);
+            auto created = CreateTransaction(wallet, dgb->recipients, -1, dgb->coin_control, /*sign=*/true, creation_error, maximum_fee.value);
             if (!created) {
                 error = MaintenanceBuildFailure(authority, false, util::ErrorString(created).original, creation_error);
                 return false;
@@ -2235,6 +2243,13 @@ bool ExecuteProviderMaintenanceTransactions(
             result.fee = DGBSatoshis{created->fee};
         } else {
             const auto& dd = std::get<DDMaintenanceTransfer>(transfer);
+            // BuildDigiDollarTransfer enforces the validated plan's fee on
+            // the actual transaction (including any discarded dust).
+            if (dd.plan.estimated_fee <= 0 || dd.plan.estimated_fee > maximum_fee.value ||
+                dd.plan.estimated_fee > wallet.m_default_max_tx_fee) {
+                error = MaintenanceFeeLimit(authority);
+                return false;
+            }
             auto* dd_wallet = wallet.GetDDWallet();
             if (!dd_wallet) { error = "PAYMASTER_DD_WALLET_UNAVAILABLE"; return false; }
             if (!CheckPaymasterNewSignatureInputs(wallet, dd.plan.dd_utxos, error, InputRole::PROVIDER_CARRIER) ||
@@ -2250,11 +2265,7 @@ bool ExecuteProviderMaintenanceTransactions(
             result.fee = *fee;
         }
         if (result.fee.value <= 0 || result.fee.value > maximum_fee.value || result.fee.value > wallet.m_default_max_tx_fee) {
-            if (std::holds_alternative<FiniteSetupMaintenanceAuthority>(authority))
-                error = strprintf("PAYMASTER_POOL_FEE_LIMIT: signed fee %s DGB exceeds approved setup limit %s DGB",
-                    FormatMoney(result.fee.value), FormatMoney(maximum_fee.value));
-            else if (std::holds_alternative<PoolRetirementMaintenanceAuthority>(authority)) error = "PAYMASTER_RETIREMENT_FEE_LIMIT";
-            else error = "PAYMASTER_MAINTENANCE_FEE_EXCEEDED";
+            error = MaintenanceFeeLimit(authority);
             return false;
         }
         built.push_back(std::move(result));
@@ -2532,7 +2543,7 @@ bool RunAutomaticDGBReplenishment(
     coin_control.m_min_depth = 1;
     TransactionCreationError creation_error;
     auto created = CreateTransaction(wallet, recipients, /*change_pos=*/-1,
-                                     coin_control, /*sign=*/false, creation_error);
+                                     coin_control, /*sign=*/false, creation_error, operation->maximum_fee.value);
     if (!created && creation_error == TransactionCreationError::INSUFFICIENT_FUNDS && recipients.size() > 1) {
         CAmount available;
         {
@@ -2552,19 +2563,14 @@ bool RunAutomaticDGBReplenishment(
             recipients.pop_back();
             if (required_dgb >= available) continue; // A positive fee is also needed.
             created = CreateTransaction(wallet, recipients, /*change_pos=*/-1,
-                                        coin_control, /*sign=*/false, creation_error);
+                                        coin_control, /*sign=*/false, creation_error, operation->maximum_fee.value);
         }
     }
     if (!created) {
         // Coin selection includes the input and output fees in its funding
         // decision. A gross balance cannot distinguish this shortfall.
-        error = creation_error == TransactionCreationError::INSUFFICIENT_FUNDS
-            ? "PAYMASTER_POOL_WAITING_DGB"
-            : "PAYMASTER_LIQUIDITY_REPLENISHMENT_FAILED";
-        return false;
-    }
-    if (created->fee > operation->maximum_fee.value) {
-        error = "PAYMASTER_MAINTENANCE_FEE_EXCEEDED";
+        error = MaintenanceBuildFailure(RecurringRefillMaintenanceAuthority{*operation, policy},
+                                        false, util::ErrorString(created).original, creation_error);
         return false;
     }
     if (!ReduceReplenishmentPlan(wallet, policy, *operation, recipients.size(), error)) return false;
