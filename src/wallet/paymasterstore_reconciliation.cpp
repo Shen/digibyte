@@ -202,6 +202,32 @@ bool paymaster_store::internal::ValidatePrunedClientFinalFee(WalletBatch& batch,
     return ValidateClientFinalForObservation(attempt, Hash(attempt.final_transaction), final_transaction, error);
 }
 
+static bool LoadClientSignedTemplate(const ProviderAttempt& attempt, CMutableTransaction& transaction,
+    std::string& error, const CTransactionRef& known_final = {})
+{
+    PaymasterQuoteRequest request;
+    PaymasterQuoteResponse response;
+    CollaborativePSBTTemplate trusted;
+    PartiallySignedTransaction signed_psbt;
+    std::string decode_error;
+    if (!LoadAttemptAuthorizationArtifacts(attempt, request, response, trusted, error) ||
+        !ValidateClientAuthorizationManifest(attempt.client_manifest, request.intent,
+            response.quote, attempt.capacity_snapshot, trusted, error) ||
+        !DecodeRawPSBT(signed_psbt, MakeByteSpan(attempt.user_signed_psbt), decode_error) ||
+        CanonicalBytes(signed_psbt) != attempt.user_signed_psbt || !signed_psbt.tx ||
+        !ValidateCollaborativePSBT(signed_psbt, trusted, CollaborativeSignatureStage::USER_SIGNED, error)) {
+        if (error.empty()) error = "PAYMASTER_CLIENT_FEE_AUTHORIZATION_MISMATCH";
+        return false;
+    }
+    if (known_final) {
+        transaction = CMutableTransaction{*known_final};
+        return ValidateFinalCollaborativeTransaction(transaction, attempt.unsigned_txid,
+                                                     known_final->GetWitnessHash(), trusted, error);
+    }
+    transaction = std::move(*signed_psbt.tx);
+    return true;
+}
+
 bool paymaster_store::internal::RestoreClientRecoveryFeeReservations(
     WalletBatch& batch, ClientFeeLedger& ledger, int64_t now,
     bool& changed, std::string& error, const PaymentSession* recovery_session)
@@ -265,21 +291,8 @@ bool paymaster_store::internal::RestoreClientRecoveryFeeReservations(
             const DDCents fee = attempt.client_manifest.service_fee;
             // Older user-first clients released this fee at one confirmation.
             // Reconstruct the open liability from the accepted user signature.
-            PaymasterQuoteRequest request;
-            PaymasterQuoteResponse response;
-            CollaborativePSBTTemplate trusted;
-            PartiallySignedTransaction signed_psbt;
-            std::string decode_error;
-            if (!LoadAttemptAuthorizationArtifacts(attempt, request, response, trusted, error) ||
-                !ValidateClientAuthorizationManifest(attempt.client_manifest, request.intent,
-                    response.quote, attempt.capacity_snapshot, trusted, error) ||
-                !DecodeRawPSBT(signed_psbt, MakeByteSpan(attempt.user_signed_psbt), decode_error) ||
-                CanonicalBytes(signed_psbt) != attempt.user_signed_psbt ||
-                !ValidateCollaborativePSBT(signed_psbt, trusted,
-                    CollaborativeSignatureStage::USER_SIGNED, error)) {
-                if (error.empty()) error = "PAYMASTER_CLIENT_FEE_AUTHORIZATION_MISMATCH";
-                return false;
-            }
+            CMutableTransaction transaction;
+            if (!LoadClientSignedTemplate(attempt, transaction, error)) return false;
             const int64_t effective_now = std::max({now, ledger.accounting_time_high_water,
                                                   attempt.client_manifest_accepted_at});
             if (entry != ledger.reservations.end()) {
@@ -652,6 +665,41 @@ bool PaymasterStore::ListClientDurableFinalTransactions(
     return true;
 }
 
+static bool ValidateStoredProviderFirstFinal(WalletBatch& batch, const PaymentSession& session,
+    const ProviderAttempt& attempt, const CMutableTransaction& transaction, int64_t now, std::string& error)
+{
+    ProviderFirstSignatureResponse response;
+    PaymasterQuoteRequest quote_request;
+    PaymasterQuoteResponse quote_response;
+    CollaborativePSBTTemplate trusted;
+    PartiallySignedTransaction provider_psbt;
+    if (attempt.privacy_profile == PrivacyProfile::HIGH ||
+        batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, response) != DatabaseReadStatus::FOUND ||
+        !ValidateClientProviderFirstResponse(batch, session, attempt, response, std::max(now, attempt.updated_at),
+            quote_request, quote_response, trusted, error) ||
+        !DecodeRawPSBT(provider_psbt, MakeByteSpan(response.provider_psbt), error) ||
+        !ValidateProviderFirstFinalWitnesses(transaction, trusted, provider_psbt, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_CLIENT_FINAL_AUTHORITY";
+        return false;
+    }
+    return true;
+}
+
+static bool ValidateStoredClientResult(const PaymasterResult& result, const ProviderAttempt& attempt,
+    const uint256& txid, const uint256& wtxid, const std::vector<unsigned char>& bytes, std::string& error)
+{
+    if (!ValidatePaymasterResult(result, Params().GenesisBlock().GetHash(), attempt.provider_id,
+            attempt.commit_key, attempt.provider_identity_key, 1, error) ||
+        (result.status != PaymasterResultStatus::FINAL_COMMITTED &&
+         result.status != PaymasterResultStatus::BROADCAST_ATTEMPTED) ||
+        !result.txid || *result.txid != txid || !result.raw_transaction_hash || *result.raw_transaction_hash != wtxid ||
+        !result.final_transaction || CanonicalBytes(*result.final_transaction) != bytes) {
+        if (error.empty()) error = "PAYMASTER_FINAL_RESULT_BINDING_MISMATCH";
+        return false;
+    }
+    return true;
+}
+
 bool PaymasterStore::ValidateClientDurableFinalForBroadcast(
     const CTransaction& transaction,
     int64_t now,
@@ -721,21 +769,8 @@ bool PaymasterStore::ValidateClientDurableFinalForBroadcast(
                     return false;
                 }
                 if (observed_attempt->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
-                    ProviderFirstSignatureResponse response;
-                    PaymasterQuoteRequest quote_request;
-                    PaymasterQuoteResponse quote_response;
-                    CollaborativePSBTTemplate trusted;
-                    PartiallySignedTransaction provider_psbt;
-                    const int64_t observation_time{std::max(now, observed_attempt->updated_at)};
-                    if (observed_attempt->privacy_profile == PrivacyProfile::HIGH ||
-                        batch.ReadPaymasterProviderFirstResponse(observed_attempt->commit_key, response) != DatabaseReadStatus::FOUND ||
-                        !ValidateClientProviderFirstResponse(batch, session, *observed_attempt, response, observation_time,
-                            quote_request, quote_response, trusted, error) ||
-                        !DecodeRawPSBT(provider_psbt, MakeByteSpan(response.provider_psbt), error) ||
-                        !ValidateProviderFirstFinalWitnesses(selected.transaction, trusted, provider_psbt, error)) {
-                        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_CLIENT_FINAL_AUTHORITY";
-                        return false;
-                    }
+                    if (!ValidateStoredProviderFirstFinal(batch, session, *observed_attempt,
+                            selected.transaction, now, error)) return false;
                 } else {
                     PaymasterResult persisted_result;
                     if (!batch.ReadPaymasterResult(
@@ -792,25 +827,8 @@ bool PaymasterStore::ValidateClientDurableFinalForBroadcast(
     }
 
     if (payment_attempt) {
-        if (persisted_payment_result) {
-            const PaymasterResult& persisted_result = *persisted_payment_result;
-            if (!ValidatePaymasterResult(
-                    persisted_result, Params().GenesisBlock().GetHash(),
-                    payment_attempt->provider_id,
-                    payment_attempt->commit_key,
-                    payment_attempt->provider_identity_key, 1, error) ||
-                (persisted_result.status != PaymasterResultStatus::FINAL_COMMITTED &&
-                 persisted_result.status != PaymasterResultStatus::BROADCAST_ATTEMPTED) ||
-                !persisted_result.txid || *persisted_result.txid != txid ||
-                !persisted_result.raw_transaction_hash || *persisted_result.raw_transaction_hash != wtxid ||
-                !persisted_result.final_transaction ||
-                CanonicalBytes(*persisted_result.final_transaction) != final_bytes) {
-                if (error.empty()) {
-                    error = "PAYMASTER_FINAL_RESULT_BINDING_MISMATCH";
-                }
-                return false;
-            }
-        }
+        if (persisted_payment_result && !ValidateStoredClientResult(*persisted_payment_result,
+                *payment_attempt, txid, wtxid, final_bytes, error)) return false;
         if (!user_authorization) {
             error = "PAYMASTER_USER_AUTHORIZATION_MISSING";
             return false;

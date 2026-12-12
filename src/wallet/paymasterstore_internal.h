@@ -111,6 +111,10 @@ bool ReleaseProviderUnsignedBindings(const uint256& commit_key,
 /** Unsigned cancellation/expiry additionally require absent user authority. */
 bool RequireNoAuthorizationEvidence(WalletBatch& batch, const uint256& commit_key,
                                     std::string& error);
+/** Check one client attempt and its independent signature records. The
+ * local-signature exception is reserved for explicit unsigned closure. */
+bool RequireUnsignedClientAttempt(WalletBatch& batch, const ProviderAttempt& attempt,
+                                  bool local_signature, std::string& error);
 /** Prove a complete client session unsigned before releasing inputs or fee
  * authority. A bound negative response alone is not signature evidence. */
 bool RequireNoClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session,

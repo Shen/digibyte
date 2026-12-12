@@ -587,6 +587,47 @@ bool HasAcceptedClientManifest(const ProviderAttempt& attempt, int64_t observati
                attempt.capacity_snapshot.expires_at;
 }
 
+bool RequireUnsignedClientAttempt(WalletBatch& batch, const ProviderAttempt& attempt,
+                                  bool local_signature, std::string& error)
+{
+    const auto unsafe = [&] {
+        error = "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST";
+        return false;
+    };
+    if ((!local_signature &&
+         ((attempt.state != AttemptState::CANDIDATE && attempt.state != AttemptState::QUOTED &&
+           attempt.state != AttemptState::REJECTED && attempt.state != AttemptState::QUOTE_EXPIRED) ||
+          !attempt.user_signed_psbt.empty())) || !attempt.final_transaction.empty() ||
+        !attempt.final_txid.IsNull() || attempt.provider_signed_at != 0 ||
+        !attempt.provider_signed_result.empty()) return unsafe();
+    if (attempt.commit_key.IsNull()) return true;
+    UserAuthorizationRecord authorization;
+    ProviderCommitRecord commit;
+    const auto authorization_status = batch.ReadPaymasterUserAuthorizationWithStatus(attempt.commit_key, authorization);
+    const auto commit_status = batch.ReadPaymasterProviderCommitWithStatus(attempt.commit_key, commit);
+    if (authorization_status != DatabaseReadStatus::NOT_FOUND || commit_status != DatabaseReadStatus::NOT_FOUND) {
+        error = (authorization_status == DatabaseReadStatus::FOUND || commit_status == DatabaseReadStatus::FOUND)
+            ? "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST" : "PAYMASTER_SUBMIT_AUTHORIZATION_DATABASE_READ";
+        return false;
+    }
+    PaymasterResult result;
+    const auto result_status = batch.ReadPaymasterResultWithStatus(attempt.commit_key, result);
+    if (result_status == DatabaseReadStatus::NOT_FOUND) return true;
+    if (result_status != DatabaseReadStatus::FOUND) {
+        error = "PAYMASTER_PERSISTED_RESULT_CORRUPT";
+        return false;
+    }
+    // A result for the local signature must be reconciled before closure.
+    if (local_signature) return unsafe();
+    // An authentic negative answer received before any USER signature is
+    // compatible with cancellation. It never substitutes for the other
+    // independently absent authority and unsigned-input checks.
+    if (!ValidatePaymasterResult(result, Params().GenesisBlock().GetHash(),
+            attempt.provider_id, attempt.commit_key, attempt.provider_identity_key, 1, error)) return false;
+    if (!IsNegativeTerminalResultStatus(result.status)) return unsafe();
+    return true;
+}
+
 static bool CheckClientAuthorizationEvidence(WalletBatch& batch, const PaymentSession& session,
                                                std::string& error, const uint256& local_signature_attempt)
 {
@@ -620,37 +661,7 @@ static bool CheckClientAuthorizationEvidence(WalletBatch& batch, const PaymentSe
             return false;
         }
         const bool local_signature = attempt_id == local_signature_attempt && !local_signature_attempt.IsNull();
-        if ((!local_signature &&
-             ((attempt.state != AttemptState::CANDIDATE && attempt.state != AttemptState::QUOTED &&
-               attempt.state != AttemptState::REJECTED && attempt.state != AttemptState::QUOTE_EXPIRED) ||
-              !attempt.user_signed_psbt.empty())) || !attempt.final_transaction.empty() ||
-            !attempt.final_txid.IsNull() || attempt.provider_signed_at != 0 ||
-            !attempt.provider_signed_result.empty()) return unsafe();
-        if (attempt.commit_key.IsNull()) continue;
-        UserAuthorizationRecord authorization;
-        ProviderCommitRecord commit;
-        const auto authorization_status = batch.ReadPaymasterUserAuthorizationWithStatus(attempt.commit_key, authorization);
-        const auto commit_status = batch.ReadPaymasterProviderCommitWithStatus(attempt.commit_key, commit);
-        if (authorization_status != DatabaseReadStatus::NOT_FOUND || commit_status != DatabaseReadStatus::NOT_FOUND) {
-            error = (authorization_status == DatabaseReadStatus::FOUND || commit_status == DatabaseReadStatus::FOUND)
-                ? "PAYMASTER_UNSIGNED_CLIENT_AUTHORIZATION_MAY_EXIST" : "PAYMASTER_SUBMIT_AUTHORIZATION_DATABASE_READ";
-            return false;
-        }
-        PaymasterResult result;
-        const auto result_status = batch.ReadPaymasterResultWithStatus(attempt.commit_key, result);
-        if (result_status == DatabaseReadStatus::NOT_FOUND) continue;
-        if (result_status != DatabaseReadStatus::FOUND) {
-            error = "PAYMASTER_PERSISTED_RESULT_CORRUPT";
-            return false;
-        }
-        // A result for the local signature must be reconciled before closure.
-        if (local_signature) return unsafe();
-        // An authentic negative answer received before any USER signature is
-        // compatible with cancellation. It never substitutes for the other
-        // independently absent authority and unsigned-input checks.
-        if (!ValidatePaymasterResult(result, Params().GenesisBlock().GetHash(),
-                attempt.provider_id, attempt.commit_key, attempt.provider_identity_key, 1, error)) return false;
-        if (!IsNegativeTerminalResultStatus(result.status)) return unsafe();
+        if (!RequireUnsignedClientAttempt(batch, attempt, local_signature, error)) return false;
     }
     return true;
 }
