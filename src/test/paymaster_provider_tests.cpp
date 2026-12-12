@@ -385,6 +385,120 @@ BOOST_AUTO_TEST_CASE(replacing_a_fee_reserves_the_highest_liability_once)
     BOOST_CHECK_EQUAL(original_won.completed_last_day, 1U);
 }
 
+BOOST_AUTO_TEST_CASE(retained_replacement_limits_new_admission_until_retirement)
+{
+    const uint256 original = uint256S("0a");
+    const uint256 other = uint256S("0b");
+    auto ledger = ProviderLedger();
+    const auto policy = SafetyPolicy(SafetyLimits(200, 400, 200, 200));
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ReserveTestProviderBudget(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, original, DGBSatoshis{100}, uint256S("11"), 1000, error), error);
+    BOOST_REQUIRE_MESSAGE(ReserveProviderReplacementBudget(ledger, policy, original, DGBSatoshis{150},
+        DGBSatoshis{200}, 1001, error), error);
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(ledger, original, DGBSatoshis{100}, 1002, error), error);
+    const auto retained = SerializedPaymasterHash(ledger);
+    const auto reserve_other = [&](const ProviderSafetyPolicy& limits, int64_t fee, int64_t now) {
+        return ReserveTestProviderBudget(ledger, limits, FundingModel::SPONSORED,
+            SponsorshipScope::PUBLIC, other, DGBSatoshis{fee}, uint256S("12"), now, error);
+    };
+    // The original is the actual cost. Admitting another 100 would leave
+    // 250 outstanding on disconnect. The same risk survives a slow chain.
+    for (const int64_t now : {1003, 4603, 87403}) {
+        const auto status = EvaluateProviderSafetyStatus(ledger, policy, FundingModel::SPONSORED,
+            SponsorshipScope::PUBLIC, uint256S("12"), DGBSatoshis{100}, now);
+        BOOST_CHECK(!status.can_accept_quote);
+        BOOST_CHECK_EQUAL(status.reserved_network_fee.value, 0);
+        BOOST_CHECK_EQUAL(status.spent_network_fee_last_hour.value, now == 1003 ? 100 : 0);
+        BOOST_CHECK_EQUAL(status.spent_network_fee_last_day.value, now < 87403 ? 100 : 0);
+        BOOST_CHECK(!reserve_other(policy, 100, now));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
+        BOOST_CHECK(SerializedPaymasterHash(ledger) == retained);
+    }
+    BOOST_CHECK(!reserve_other(SafetyPolicy(SafetyLimits(200, 200, 400, 400)), 51, 1003));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
+    BOOST_REQUIRE_MESSAGE(reserve_other(policy, 50, 1003), error);
+    BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(ledger, original, std::nullopt, 1004, error), error);
+    const auto disconnected = EvaluateProviderSafetyStatus(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, uint256S("12"), DGBSatoshis{1}, 1004);
+    BOOST_CHECK_EQUAL(disconnected.reserved_network_fee.value, 200);
+    BOOST_CHECK_EQUAL(disconnected.spent_network_fee_last_day.value, 0);
+    BOOST_CHECK(!disconnected.can_accept_quote);
+}
+
+BOOST_AUTO_TEST_CASE(retained_replacement_still_occupies_a_ledger_slot_after_one_day)
+{
+    auto ledger = ProviderLedger();
+    const auto policy = SafetyPolicy(SafetyLimits());
+    std::string error;
+    BOOST_REQUIRE(ReserveTestProviderBudget(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, uint256S("0a"), DGBSatoshis{50}, uint256S("11"), 1000, error));
+    BOOST_REQUIRE(ReserveProviderReplacementBudget(ledger, policy, uint256S("0a"), DGBSatoshis{100},
+        DGBSatoshis{100}, 1001, error));
+    BOOST_REQUIRE(UpdateProviderReplacementBudget(ledger, uint256S("0a"), DGBSatoshis{50}, 1002, error));
+    ledger.accounting_time_high_water = 100000;
+    ProviderBudgetReservation recent = ledger.reservations.front();
+    recent.version = recent.BaseVersion();
+    recent.replacement_network_fee = {};
+    recent.updated_at = 100000;
+    for (size_t i{1}; i < 8192; ++i) {
+        recent.commit_key = uint256S("10" + std::to_string(i));
+        ledger.reservations.push_back(recent);
+    }
+    BOOST_REQUIRE(ValidateProviderBudgetLedger(ledger, error));
+    BOOST_CHECK(!ReserveTestProviderBudget(ledger, policy, FundingModel::USER_PAID,
+        SponsorshipScope::PUBLIC, uint256S("0b"), DGBSatoshis{50}, uint256S("12"), 100000, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BUDGET_LEDGER_FULL");
+    BOOST_CHECK_EQUAL(ledger.reservations.size(), 8192U);
+    BOOST_CHECK(ledger.reservations.front().HasReplacementLiability());
+    ledger.reservations.back().updated_at = 1002;
+    BOOST_REQUIRE(ReserveTestProviderBudget(ledger, policy, FundingModel::USER_PAID,
+        SponsorshipScope::PUBLIC, uint256S("0b"), DGBSatoshis{50}, uint256S("12"), 100000, error));
+    BOOST_CHECK_EQUAL(ledger.reservations.size(), 8192U);
+    BOOST_CHECK(ledger.reservations.front().HasReplacementLiability());
+    BOOST_CHECK(ValidateProviderBudgetLedger(ledger, error));
+}
+
+BOOST_AUTO_TEST_CASE(first_replacement_after_disconnect_reopens_only_the_bound_original)
+{
+    auto ledger = ProviderLedger();
+    const auto policy = SafetyPolicy(SafetyLimits(200, 400, 200, 200));
+    const uint256 original = uint256S("0a");
+    const uint256 other = uint256S("0b");
+    std::string error;
+    const auto bump = [&](int64_t fee, BudgetReservationState expected) {
+        return ReserveProviderReplacementBudget(ledger, policy, original, DGBSatoshis{fee},
+            DGBSatoshis{200}, 1003, error, expected);
+    };
+    BOOST_CHECK(!bump(150, BudgetReservationState::SPENT));
+    BOOST_REQUIRE(ReserveTestProviderBudget(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, original, DGBSatoshis{100}, uint256S("11"), 1000, error));
+    BOOST_CHECK(!bump(150, BudgetReservationState::SPENT));
+    auto released = ledger;
+    BOOST_REQUIRE(ReleaseProviderBudget(released, original, 1001, error));
+    BOOST_CHECK(!ReserveProviderReplacementBudget(released, policy, original, DGBSatoshis{150},
+        DGBSatoshis{200}, 1003, error, BudgetReservationState::RELEASED));
+    BOOST_REQUIRE(SpendProviderBudget(ledger, original, 1001, error));
+    BOOST_REQUIRE(ReserveTestProviderBudget(ledger, policy, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, other, DGBSatoshis{50}, uint256S("12"), 1002, error));
+    const auto before = SerializedPaymasterHash(ledger);
+    BOOST_CHECK(!bump(150, BudgetReservationState::RESERVED));
+    BOOST_CHECK(!bump(151, BudgetReservationState::SPENT));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
+    BOOST_CHECK(SerializedPaymasterHash(ledger) == before);
+    BOOST_REQUIRE_MESSAGE(bump(150, BudgetReservationState::SPENT), error);
+    BOOST_REQUIRE_EQUAL(ledger.reservations.size(), 2U);
+    const auto& entry = ledger.reservations.front();
+    BOOST_CHECK(entry.state == BudgetReservationState::RESERVED);
+    BOOST_CHECK_EQUAL(entry.updated_at, 1003);
+    BOOST_CHECK_EQUAL(entry.network_fee.value, 100);
+    BOOST_CHECK_EQUAL(entry.OutstandingNetworkFee(), 150);
+    BOOST_REQUIRE(UpdateProviderReplacementBudget(ledger, original, DGBSatoshis{100}, 1004, error));
+    BOOST_CHECK(!bump(151, BudgetReservationState::SPENT));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_BUDGET_BINDING");
+    BOOST_CHECK(ValidateProviderBudgetLedger(ledger, error));
+}
+
 BOOST_AUTO_TEST_CASE(sponsored_policy_always_charges_zero)
 {
     std::string error;

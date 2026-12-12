@@ -973,10 +973,12 @@ bool ReserveProviderBudgetForRecipients(ProviderBudgetLedger& ledger,
                                         std::string& error, const uint256& netgroup_bucket);
 /** Raise the one live liability for a conflicting variant. Wallet callers
  * must persist the resulting ledger and the bound signature evidence together
- * before releasing any provider witness. */
+ * before releasing any provider witness. SPENT is permitted only for a first
+ * bump after authenticating the disconnected original in the mempool. */
 bool ReserveProviderReplacementBudget(ProviderBudgetLedger& ledger, const ProviderSafetyPolicy& policy,
                                       const uint256& commit_key, DGBSatoshis fee,
-                                      DGBSatoshis authorized_cap, int64_t now, std::string& error);
+                                      DGBSatoshis authorized_cap, int64_t now, std::string& error,
+                                      BudgetReservationState expected_state = BudgetReservationState::RESERVED);
 bool SpendProviderBudget(ProviderBudgetLedger& ledger,
                          const uint256& commit_key,
                          int64_t now,

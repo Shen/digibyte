@@ -90,14 +90,19 @@ int64_t EffectiveAccountingTime(int64_t now, int64_t high_water)
     return std::max(now, high_water);
 }
 
+bool RetainProviderReservation(const ProviderBudgetReservation& reservation, int64_t now)
+{
+    return reservation.state == BudgetReservationState::RESERVED ||
+           reservation.HasReplacementLiability() ||
+           !TimeDeltaExceeds(now, reservation.updated_at, SAFETY_DAY_SECONDS);
+}
+
 void PruneProviderLedger(ProviderBudgetLedger& ledger, int64_t now)
 {
     ledger.reservations.erase(
         std::remove_if(ledger.reservations.begin(), ledger.reservations.end(),
                        [now](const ProviderBudgetReservation& reservation) {
-                           return reservation.state != BudgetReservationState::RESERVED &&
-                                  !reservation.HasReplacementLiability() &&
-                                  TimeDeltaExceeds(now, reservation.updated_at, SAFETY_DAY_SECONDS);
+                           return !RetainProviderReservation(reservation, now);
                        }),
         ledger.reservations.end());
     ledger.quote_requests.erase(
@@ -775,7 +780,7 @@ static ProviderSafetyStatus EvaluateProviderSafetyForRecipients(const ProviderBu
         return status;
     }
     const int64_t effective_now = EffectiveAccountingTime(now, ledger.accounting_time_high_water);
-    int64_t reserved_for_class{0};
+    int64_t projected_reserved{0};
     int64_t projected_hour{0};
     int64_t projected_day{0};
     uint32_t projected_count_hour{0};
@@ -808,35 +813,37 @@ static ProviderSafetyStatus EvaluateProviderSafetyForRecipients(const ProviderBu
             }
         }
         if (!SameBudgetClass(reservation, model, scope)) continue;
-        if (reservation.state == BudgetReservationState::RESERVED) {
-            const CAmount liability = reservation.OutstandingNetworkFee();
-            arithmetic_ok &= AddAmount(reserved_for_class, liability);
+        if (reservation.state == BudgetReservationState::RELEASED) continue;
+
+        // Report actual charges and reservations. Until the family retires, a
+        // disconnect can restore its highest signed fee even after a rolling
+        // window expires. Project that fee once, in place of the current winner.
+        const bool reserved = reservation.state == BudgetReservationState::RESERVED;
+        const bool exposed = reserved || reservation.HasReplacementLiability();
+        const CAmount liability = reservation.OutstandingNetworkFee();
+        const CAmount settlement = reservation.SettledNetworkFee();
+        const bool spent_hour = !reserved && !TimeDeltaExceeds(effective_now, reservation.updated_at, SAFETY_HOUR_SECONDS);
+        const bool spent_day = !reserved && !TimeDeltaExceeds(effective_now, reservation.updated_at, SAFETY_DAY_SECONDS);
+        if (reserved) arithmetic_ok &= AddAmount(status.reserved_network_fee.value, liability);
+        if (spent_hour) {
+            arithmetic_ok &= AddAmount(status.spent_network_fee_last_hour.value, settlement);
+            if (status.completed_last_hour != std::numeric_limits<uint32_t>::max()) ++status.completed_last_hour;
+        }
+        if (spent_day) {
+            arithmetic_ok &= AddAmount(status.spent_network_fee_last_day.value, settlement);
+            if (status.completed_last_day != std::numeric_limits<uint32_t>::max()) ++status.completed_last_day;
+        }
+        if (exposed) arithmetic_ok &= AddAmount(projected_reserved, liability);
+        if (exposed || spent_hour) {
             arithmetic_ok &= AddAmount(projected_hour, liability);
-            arithmetic_ok &= AddAmount(projected_day, liability);
             if (projected_count_hour != std::numeric_limits<uint32_t>::max()) ++projected_count_hour;
+        }
+        if (exposed || spent_day) {
+            arithmetic_ok &= AddAmount(projected_day, liability);
             if (projected_count_day != std::numeric_limits<uint32_t>::max()) ++projected_count_day;
-        } else if (reservation.state == BudgetReservationState::SPENT) {
-            const CAmount settlement = reservation.SettledNetworkFee();
-            if (!TimeDeltaExceeds(effective_now, reservation.updated_at, SAFETY_DAY_SECONDS)) {
-                arithmetic_ok &= AddAmount(status.spent_network_fee_last_day.value, settlement);
-                arithmetic_ok &= AddAmount(projected_day, settlement);
-                if (status.completed_last_day != std::numeric_limits<uint32_t>::max()) {
-                    ++status.completed_last_day;
-                }
-                if (projected_count_day != std::numeric_limits<uint32_t>::max()) ++projected_count_day;
-            }
-            if (!TimeDeltaExceeds(effective_now, reservation.updated_at, SAFETY_HOUR_SECONDS)) {
-                arithmetic_ok &= AddAmount(status.spent_network_fee_last_hour.value, settlement);
-                arithmetic_ok &= AddAmount(projected_hour, settlement);
-                if (status.completed_last_hour != std::numeric_limits<uint32_t>::max()) {
-                    ++status.completed_last_hour;
-                }
-                if (projected_count_hour != std::numeric_limits<uint32_t>::max()) ++projected_count_hour;
-            }
         }
     }
-    status.reserved_network_fee.value = reserved_for_class;
-    arithmetic_ok &= AddAmount(reserved_for_class, proposed_network_fee.value);
+    arithmetic_ok &= AddAmount(projected_reserved, proposed_network_fee.value);
     arithmetic_ok &= AddAmount(projected_hour, proposed_network_fee.value);
     arithmetic_ok &= AddAmount(projected_day, proposed_network_fee.value);
     const bool count_overflow = projected_count_hour == std::numeric_limits<uint32_t>::max() ||
@@ -847,7 +854,7 @@ static ProviderSafetyStatus EvaluateProviderSafetyForRecipients(const ProviderBu
     }
     if (!arithmetic_ok || count_overflow ||
         proposed_network_fee.value > limits.maximum_network_fee_per_transaction.value ||
-        reserved_for_class > limits.maximum_reserved_network_fee.value ||
+        projected_reserved > limits.maximum_reserved_network_fee.value ||
         projected_hour > limits.maximum_network_fee_per_hour.value ||
         projected_day > limits.maximum_network_fee_per_day.value ||
         projected_count_hour > limits.maximum_completed_per_hour ||
@@ -1004,12 +1011,15 @@ bool ReserveProviderBudget(ProviderBudgetLedger& ledger,
 
 bool ReserveProviderReplacementBudget(ProviderBudgetLedger& ledger, const ProviderSafetyPolicy& policy,
                                       const uint256& commit_key, DGBSatoshis fee,
-                                      DGBSatoshis authorized_cap, int64_t now, std::string& error)
+                                      DGBSatoshis authorized_cap, int64_t now, std::string& error,
+                                      BudgetReservationState expected_state)
 {
     if (!ValidateProviderBudgetLedger(ledger, error)) return false;
     const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
         [&](const ProviderBudgetReservation& reservation) { return reservation.commit_key == commit_key; });
-    if (entry == ledger.reservations.end() || entry->state != BudgetReservationState::RESERVED ||
+    if (entry == ledger.reservations.end() || entry->state != expected_state ||
+        (expected_state != BudgetReservationState::RESERVED &&
+         (expected_state != BudgetReservationState::SPENT || entry->HasReplacementLiability())) ||
         !MoneyRange(authorized_cap.value) || fee.value > authorized_cap.value || fee.value <= entry->OutstandingNetworkFee()) {
         error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
         return false;
@@ -1031,6 +1041,10 @@ bool ReserveProviderReplacementBudget(ProviderBudgetLedger& ledger, const Provid
     entry->version |= FEE_REPLACEMENT_VERSION_FLAG;
     entry->replacement_network_fee = fee;
     ledger.accounting_time_high_water = EffectiveAccountingTime(now, ledger.accounting_time_high_water);
+    if (expected_state == BudgetReservationState::SPENT) {
+        entry->state = BudgetReservationState::RESERVED;
+        entry->updated_at = ledger.accounting_time_high_water;
+    }
     return true;
 }
 
@@ -1076,9 +1090,7 @@ bool ReserveProviderBudgetForRecipients(ProviderBudgetLedger& ledger,
     const size_t retained_reservations = std::count_if(
         ledger.reservations.begin(), ledger.reservations.end(),
         [effective_now](const ProviderBudgetReservation& reservation) {
-            return reservation.state == BudgetReservationState::RESERVED ||
-                   !TimeDeltaExceeds(effective_now, reservation.updated_at,
-                                     SAFETY_DAY_SECONDS);
+            return RetainProviderReservation(reservation, effective_now);
         });
     if (retained_reservations >= MAX_BUDGET_LEDGER_ENTRIES) {
         error = "PAYMASTER_BUDGET_LEDGER_FULL";

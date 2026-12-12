@@ -27,6 +27,7 @@
 #include <util/overflow.h>
 #include <util/time.h>
 #include <version.h>
+#include <wallet/paymasterconflicts.h>
 #include <wallet/paymasteridentity.h>
 #include <wallet/paymasterpsbt.h>
 #include <wallet/paymastersessionindex.h>
@@ -1922,11 +1923,12 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
         history.commit_key = attempt.commit_key;
     } else if (history_status != DatabaseReadStatus::FOUND ||
         !ValidatePaymasterFeeReplacementHistory(history, request.intent, quote.quote, original,
-            attempt.provider_identity_key, now, variants, error)) {
+            attempt.provider_identity_key, now, variants, error) || !history.variants.back().response) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
         return false;
     }
     node::NodeContext* node = m_wallet.chain().context();
+    BudgetReservationState expected_budget{BudgetReservationState::RESERVED};
     if (!session.final_txid.IsNull()) {
         // A shallow reorg leaves the exact first confirmation on disk. Resume
         // only with that commit authenticated and its sources still protected.
@@ -1938,17 +1940,29 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
         // CheckFeeReplacementRelay checks its exact ID and fee before signing.
         const bool pending = session.state == SessionState::PENDING_PROVIDER &&
             session.pending_phase == PendingPhase::PENDING_NETWORK;
-        if ((session.state != SessionState::MEMPOOL && !pending) || variants.empty() ||
+        const auto live_original = node && node->mempool ? node->mempool->get(attempt.unsigned_txid) : nullptr;
+        if ((session.state != SessionState::MEMPOOL && !pending) ||
             !node || !node->mempool ||
-            (!node->mempool->get(attempt.unsigned_txid) &&
+            (!live_original &&
              std::none_of(variants.begin(), variants.end(), [&](const uint256& txid) { return node->mempool->get(txid) != nullptr; })) ||
             !batch.ReadPaymasterProviderCommit(attempt.commit_key, commit) ||
             !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
+            !PaymasterConflictClosureIsAbsent(batch, commit.final_txid, error) ||
             (commit.HasReplacementAuthorization() && std::find(variants.begin(), variants.end(), commit.final_txid) == variants.end()) ||
             !batch.ReadPaymasterProviderPool(pool) || !ValidateProviderPoolEntries(pool, error) ||
             !ValidateProviderPoolSources(pool, commit.commit_key, commit.provider_inputs, PoolEntryState::COMMITTED, error)) {
             if (error.empty()) error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
             return false;
+        }
+        if (variants.empty()) {
+            // Before the first bump there is no replacement family to
+            // reconcile. Reopen the original charge only in the same commit
+            // as the new budget and signature, with its exact witnesses live.
+            if (!live_original || live_original->GetWitnessHash() != commit.raw_transaction_hash) {
+                error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
+                return false;
+            }
+            expected_budget = BudgetReservationState::SPENT;
         }
     }
     const uint256 approval_id = GetPaymasterFeeReplacementApprovalId(approval);
@@ -1988,11 +2002,20 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
         request.intent.policy_hash != settings.policy_hash || !batch.ReadPaymasterProviderSafetyPolicy(safety) ||
         !batch.ReadPaymasterProviderBudgetLedger(ledger) ||
         !ValidateProviderSafetyPolicy(safety, policy, error) ||
-        !ValidateProviderBudgetState(attempt, safety, ledger, BudgetReservationState::RESERVED, true, error) ||
+        !ValidateProviderBudgetState(attempt, safety, ledger, expected_budget, true, error) ||
         !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error) ||
         !ValidatePaymasterFeeReplacementApproval(approval, request.intent, quote.quote, original, now, replacement, error) ||
         !CheckFeeReplacementRelay(*node->mempool, approval.terms, replacement, error)) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_PROVIDER_NOT_READY";
+        return false;
+    }
+    const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+        [&](const auto& reservation) { return reservation.commit_key == attempt.commit_key; });
+    const bool has_history = !history.variants.empty();
+    if (entry == ledger.reservations.end() || entry->HasReplacementLiability() != has_history ||
+        (has_history && entry->OutstandingNetworkFee() != history.variants.back().approval.terms.network_fee.value) ||
+        (renewing && entry->OutstandingNetworkFee() != approval.terms.network_fee.value)) {
+        error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
         return false;
     }
     CKey key;
@@ -2000,19 +2023,12 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
     if (!GetPaymasterIdentityKey(m_wallet, key, identity, error)) return false;
     PaymasterFeeReplacementResponse candidate;
     if (renewing) {
-        const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
-            [&](const auto& reservation) { return reservation.commit_key == attempt.commit_key; });
-        if (entry == ledger.reservations.end() || !entry->HasReplacementLiability() ||
-            entry->OutstandingNetworkFee() != approval.terms.network_fee.value) {
-            error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
-            return false;
-        }
         candidate.provider_psbt = history.variants.back().response->provider_psbt;
         history.variants.pop_back();
     } else {
         auto psbt = replacement.psbt;
         if (!ReserveProviderReplacementBudget(ledger, safety, attempt.commit_key, approval.terms.network_fee,
-                request.intent.maximum_replacement_fee, now, error) ||
+                request.intent.maximum_replacement_fee, now, error, expected_budget) ||
             !SignCollaborativePSBTForParty(m_wallet, psbt, replacement, SigningParty::PROVIDER,
                 CollaborativeSigningOrder::PROVIDER_FIRST, approval.expires_at - 1, error)) return false;
         candidate.provider_psbt = CanonicalBytes(psbt);
