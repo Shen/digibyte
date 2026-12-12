@@ -116,6 +116,19 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert_equal(provider_witnesses, 1 if self.options.sponsored else 2)
         return selected, approval
 
+    def restart_isolated_payer(self, args, broadcast):
+        # RPC warmup ends before wallet postInitProcess. Its DD scan runs
+        # after both generic resubmission and durable payment recovery.
+        node = self.nodes[1]
+        for name in node.listwallets():
+            if name != "client":
+                node.unloadwallet(name, False)
+        with node.wait_for_debug_log([b"Wallet: DigiDollar scan complete"]):
+            self.restart_node(1, args + ["-persistmempool=0", f"-walletbroadcast={broadcast}"])
+        assert_equal(node.listwallets(), ["client"])
+        assert_equal(node.getconnectioncount(), 0)
+        return node.get_wallet_rpc("client")
+
     def publish_provider_first(self, provider, client, merchant, request, approval, offer):
         lookup = {"request_id": request}
         options = {"authorization_commitment": approval}
@@ -174,12 +187,8 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         else:
             # Only the payer can restore this final. A loaded recipient wallet
             # can independently resubmit the same transaction during startup.
-            client_node.unloadwallet("merchant", False)
             for enabled in (0, 1):
-                self.restart_node(1, client_args + ["-persistmempool=0", f"-walletbroadcast={enabled}"])
-                client = client_node.get_wallet_rpc("client")
-                assert "merchant" not in client_node.listwallets()
-                assert_equal(client_node.getconnectioncount(), 0)
+                client = self.restart_isolated_payer(client_args, enabled)
                 assert_equal(client_node.getrawmempool(), [published["txid"]] if enabled else [])
             assert_equal(client_node.getrawtransaction(published["txid"]), published["raw_transaction"])
             client_node.loadwallet("merchant")
@@ -313,11 +322,7 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             # any provider result. Generic startup must not relay that copy.
             self.sync_mempools()
             assert_equal(client.gettransaction(result["txid"])["confirmations"], 0)
-            client_node.unloadwallet("merchant", False)
-            self.restart_node(1, self.extra_args[1] + ["-persistmempool=0", "-walletbroadcast=1"])
-            client = client_node.get_wallet_rpc("client")
-            assert "merchant" not in client_node.listwallets()
-            assert_equal(client_node.getconnectioncount(), 0)
+            client = self.restart_isolated_payer(self.extra_args[1], 1)
             assert_equal(client_node.getrawmempool(), [])
             client_node.loadwallet("merchant")
             merchant = client_node.get_wallet_rpc("merchant")
