@@ -1336,9 +1336,13 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         return util::Error{error};
     }
 
-    if (current_fee > wallet.m_default_max_tx_fee ||
-        (maximum_fee && (current_fee <= 0 || current_fee > *maximum_fee))) {
-        if (maximum_fee && creation_error) *creation_error = TransactionCreationError::FEE_LIMIT;
+    // Distinguish the caller's approval from an independent wallet policy
+    // failure. Raising a maintenance allowance cannot override the latter.
+    if (current_fee > wallet.m_default_max_tx_fee) {
+        return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
+    }
+    if (maximum_fee && (current_fee <= 0 || current_fee > *maximum_fee)) {
+        if (creation_error) *creation_error = TransactionCreationError::FEE_LIMIT;
         return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
     }
 
