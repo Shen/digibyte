@@ -62,22 +62,27 @@ public:
     explicit FailingConnectSock(Failure failure) : StaticContentsSock{""}, m_failure{failure} {}
     int Connect(const sockaddr*, socklen_t) const override
     {
-        SetError(m_failure == Failure::IMMEDIATE ? WSAENOTSOCK : WSAEWOULDBLOCK);
+        SetError(m_failure == Failure::IMMEDIATE ? NOT_SOCKET : WSAEWOULDBLOCK);
         return SOCKET_ERROR;
     }
     bool Wait(std::chrono::milliseconds, Event requested, Event* occurred) const override
     {
-        SetError(WSAENOTSOCK);
+        SetError(NOT_SOCKET);
         *occurred = m_failure == Failure::TIMEOUT ? 0 : requested;
         return m_failure != Failure::WAIT;
     }
     int GetSockOpt(int, int, void* value, socklen_t*) const override
     {
-        SetError(WSAENOTSOCK);
-        *static_cast<int*>(value) = WSAENOTSOCK;
+        SetError(NOT_SOCKET);
+        *static_cast<int*>(value) = NOT_SOCKET;
         return m_failure == Failure::GET_OPTION ? SOCKET_ERROR : 0;
     }
 private:
+#ifdef WIN32
+    static constexpr int NOT_SOCKET{WSAENOTSOCK};
+#else
+    static constexpr int NOT_SOCKET{ENOTSOCK};
+#endif
     static void SetError(int error)
     {
 #ifdef WIN32
@@ -642,7 +647,7 @@ BOOST_AUTO_TEST_CASE(netbase_parsenetwork)
     BOOST_CHECK_EQUAL(ParseNetwork("CJDNS"), NET_CJDNS);
 
     BOOST_CHECK_EQUAL(ParseNetwork(":)"), NET_UNROUTABLE);
-    BOOST_CHECK_EQUAL(ParseNetwork("tÖr"), NET_UNROUTABLE);
+    BOOST_CHECK_EQUAL(ParseNetwork("tÃ–r"), NET_UNROUTABLE);
     BOOST_CHECK_EQUAL(ParseNetwork("\xfe\xff"), NET_UNROUTABLE);
     BOOST_CHECK_EQUAL(ParseNetwork(""), NET_UNROUTABLE);
 }
