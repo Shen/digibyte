@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from test_framework.authproxy import JSONRPCException
 from test_framework.paymaster import paymaster_node_args
 from test_framework.test_framework import DigiByteTestFramework
-from test_framework.util import assert_equal, get_rpc_proxy, rpc_url
+from test_framework.util import assert_equal, assert_raises_rpc_error, get_rpc_proxy, rpc_url
 
 
 class PaymasterAutomaticFundingTest(DigiByteTestFramework):
@@ -70,6 +70,15 @@ class PaymasterAutomaticFundingTest(DigiByteTestFramework):
             assert_equal(snapshot(), before)
         reject_direct(node.cli("-rpcwallet=sender"), {"prepare_only": True}, structured=False)
         assert_equal(snapshot(), before)
+
+        # A paid provider could absorb the 3-cent remainder, but this wallet
+        # has its own DGB. Keep the direct transfer's change error in AUTO.
+        coin, = sender.listdigidollarunspent()
+        for inputs in (None, [{"txid": coin["txid"], "vout": coin["vout"]}]):
+            assert_raises_rpc_error(-4, "change is below minimum", sender.senddigidollar,
+                                    address, 2997, "", 0, inputs, "cents", options)
+            assert_equal(snapshot(), before)
+            assert_equal(sender.listdigidollarsendsessions({"active_only": False})["count"], 0)
 
         # Independent HTTP clients avoid sharing an RPC connection across threads.
         self.log.info("Concurrent same-UUID preparation cannot create two payments")

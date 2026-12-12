@@ -49,6 +49,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
     def add_options(self, parser):
         self.add_wallet_options(parser, legacy=False)
+        parser.add_argument("--exact-fee-inputs", action="store_true",
+                            help="Fund a paid batch or provider switch with exact amount-plus-fee coins")
         parser.add_argument("--provider-first", action="store_true")
         parser.add_argument("--merchant-voucher-offer", action="store_true")
         parser.add_argument("--merchant-voucher-payment", action="store_true")
@@ -384,13 +386,20 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(client.getpaymasterclientsafetystatus(), settled_budget)
         assert_equal(recipient.getdigidollarbalance()["total"], recipient_total)
 
-    def provider_first_failover(self, providers, client, recipient, preferred_ids):
+    def provider_first_failover(self, providers, client, recipient, preferred_ids, cheaper_replacement):
         original, standby = providers
         original_node, standby_node, observer, client_node = self.nodes
         original_id, standby_id = preferred_ids
         address = recipient.getdigidollaraddress()
         offers = {offer["provider_id"]: offer for offer in client.getpaymasteroffers(500)}
-        inputs = [{"txid": entry["txid"], "vout": entry["vout"]} for entry in client.listdigidollarunspent()]
+        coins = client.listdigidollarunspent()
+        if cheaper_replacement:
+            assert_equal(sorted(coin["amount"] for coin in coins), [503, 510])
+            assert_equal(offers[original_id]["service_fee_cents"], 10)
+            assert_equal(offers[standby_id]["service_fee_cents"], 3)
+        inputs = [{"txid": entry["txid"], "vout": entry["vout"]} for entry in coins
+                  if not cheaper_replacement or entry["amount"] == 510]
+        replacement_inputs = [{"txid": entry["txid"], "vout": entry["vout"]} for entry in coins]
         assert inputs
         intent = {
             "address": address, "amount_cents": 500, "signing_order": "provider_first",
@@ -412,10 +421,21 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             self.wait_until(quoted)
             return quote
 
-        first = exact_quote(original, original_id, intent)
+        def automatic_first(**overrides):
+            # Only the 10-cent fee consumes this explicit input exactly. The
+            # cheaper offer must stay ineligible across CREATED retries.
+            options = {"fee_mode": "auto", "signing_order": "provider_first", "maximum_paymaster_fee_cents": 10,
+                       "request_id": intent["request_id"], "selection": "lowest_total_cost", **overrides}
+            return client.senddigidollar(address, 500, "", 0, inputs, "cents", options)
+
+        first = exact_quote(original, original_id, intent, automatic_first if cheaper_replacement else None)
+        assert_equal(first["provider_id"], original_id)
+        assert_equal(first["reserved_user_inputs"], inputs)
         lookup = {"session_id": first["session_id"]}
 
         def queued_approval():
+            if cheaper_replacement:
+                return automatic_first(authorization_commitment=first["authorization_commitment"]).get("queued", False)
             return client.walletprocesspaymasterpsbt(first["psbt"], first["authorization_commitment"]).get("queued", False)
 
         self.wait_until(queued_approval)
@@ -426,7 +446,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         first_pool = self.reserved_operational_entries(original)
         assert_equal(len(first_pool), 1 if self.options.sponsored else 2)
 
-        replacement = dict(intent, request_id="550e8400-e29b-41d4-a716-446655442402",
+        replacement = dict(intent, request_id="550e8400-e29b-41d4-a716-446655442402", selected_inputs=replacement_inputs,
                            previous_session_id=first["session_id"], offer_id=offers[standby_id]["offer_id"])
         assert_raises_rpc_error(-4, "PAYMASTER_REPLACEMENT_REQUIRES_CLOSED_ORDER_AND_NEW_PROVIDER",
                                 client.requestpaymasterquote, standby_id, replacement)
@@ -438,9 +458,9 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_raises_rpc_error(-4, "PAYMASTER_REPLACEMENT_RECIPIENT_AMOUNT_MISMATCH",
                                 client.requestpaymasterquote, standby_id, dict(replacement, amount_cents=501))
         automatic = None
-        if not self.options.sponsored and not self.options.lose_provider_response:
-            # Use the same high-level entry point as Qt. Core selects the old
-            # input again without the client supplying an explicit coin list.
+        if cheaper_replacement:
+            # The old input alone leaves 7 cents of invalid change. Core must
+            # validate the combined inputs before binding the only successor.
             automatic_options = {
                 "fee_mode": "paymaster", "signing_order": "provider_first", "maximum_paymaster_fee_cents": 100,
                 "request_id": replacement["request_id"], "previous_session_id": first["session_id"],
@@ -456,7 +476,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         second = exact_quote(standby, standby_id, replacement, automatic)
         assert second["session_id"] != first["session_id"]
         assert_equal(second["resume_order"]["previous_session_id"], first["session_id"])
-        assert_equal(second["reserved_user_inputs"], inputs)
+        assert_equal(len(second["reserved_user_inputs"]), len(replacement_inputs))
+        assert all(entry in second["reserved_user_inputs"] for entry in replacement_inputs)
 
         def signed():
             commitment = second["authorization_commitment"]
@@ -478,8 +499,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         self.wait_until(lambda: client.getdigidollarsendsession({"session_id": second["session_id"]})["payment_confirmed"])
         confirmed = client_node.getrawtransaction(published["txid"], 2, block)
         spending = {(entry["txid"], entry["vout"]) for entry in confirmed["vin"]}
-        assert all((entry["txid"], entry["vout"]) in spending for entry in inputs)
+        assert all((entry["txid"], entry["vout"]) in spending for entry in replacement_inputs)
         assert_equal(recipient.getdigidollarbalance()["total"], 500)
+        if cheaper_replacement:
+            assert_equal(client.getdigidollarbalance()["total"], 510)
         assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"],
                      offers[standby_id]["service_fee_cents"])
         assert_equal(self.reserved_operational_entries(original), first_pool)
@@ -699,6 +722,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
         assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, subtract_paymaster_fee_from_amount=True)
         assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, send_all_spendable_dd=True)
+        if user_first and self.options.exact_fee_inputs:
+            # With no DGB, only the exact 3-cent fee makes this input set
+            # spendable. A lower cap must leave the request ID reusable.
+            assert_equal(client.getdigidollarbalance()["total"], 504)
+            assert_raises_rpc_error(-4, "change is below minimum", prepare, amounts, maximum_paymaster_fee_cents=2)
+            assert_equal(client.listdigidollarsendsessions({"active_only": False})["count"], 0)
         if merchant:
             altered_uri = issuance["invoice_uri"].replace(issuance["batch_commitment"], "aa" * 32)
             assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_INVOICE", prepare, amounts, invoice_uri=altered_uri)
@@ -797,7 +826,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(outputs[0]["amount"], amounts[address])
         self.assert_batch_transfer_finance(provider, published["txid"], fee, service_fee)
         self.wait_until(lambda: client.getdigidollarsendsession({"request_id": options["request_id"]})["payment_confirmed"])
-        assert_equal(client.getdigidollarbalance()["total"], 1500 - 501 - service_fee)
+        assert_equal(client.getdigidollarbalance()["total"], (504 if self.options.exact_fee_inputs else 1500) - 501 - service_fee)
         assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
         if user_first:
             lookup = {"request_id": options["request_id"]}
@@ -1134,9 +1163,18 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(minted["dd_minted"], 8_000)
         self.generatetoaddress(cheap_node, 1, cheap.getnewaddress())
         self.sync_blocks()
-        for wallet, amount in (
-                (standby, 2_000), (blocking, 1_500),
-                (fallback_client, 1_500)):
+        cheaper_replacement = self.options.provider_first and self.options.exact_fee_inputs
+        client_amounts = [1_500]
+        if self.options.exact_fee_inputs:
+            if cheaper_replacement:
+                assert not self.options.sponsored and not self.options.lose_provider_response
+                client_amounts = [510, 503]
+            else:
+                assert self.options.sendmany_rpc and self.options.paid_batch
+                client_amounts = [504]
+        funding = [(standby, 2_000), (blocking, 1_500)]
+        funding.extend((fallback_client, amount) for amount in client_amounts)
+        for wallet, amount in funding:
             transfer = cheap.senddigidollar(
                 wallet.getdigidollaraddress(), amount)
             assert_equal(len(transfer["txid"]), 64)
@@ -1155,14 +1193,15 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         merchant_offer = self.options.merchant_voucher_offer or self.options.merchant_voucher_payment or self.options.merchant_batch
         merchant_scope = "merchant_discount" if self.options.merchant_discount_payment else "merchant_voucher" if merchant_offer else None
         cheap_identity = self.configure_provider(
-            cheap, cheap_cli, "Capacity-limited cheap provider", 200 if self.options.merchant_discount_payment else 50,
+            cheap, cheap_cli, "Capacity-limited cheap provider", 200 if self.options.merchant_discount_payment or cheaper_replacement else 50,
             operational_slots=3 if self.options.estimate_network_fee else 2 if self.options.merchant_batch else 1,
             sponsored=self.options.sponsored or (batch_payment and not self.options.paid_batch and not self.options.merchant_discount_payment),
             merchant_scope=merchant_scope,
             estimate_network_fee=self.options.estimate_network_fee)
         if not batch_payment:
             standby_identity = self.configure_provider(
-                standby, standby_cli, "Standby provider", 200, operational_slots=2, sponsored=self.options.sponsored)
+                standby, standby_cli, "Standby provider", 50 if cheaper_replacement else 200,
+                operational_slots=2, sponsored=self.options.sponsored)
         self.sync_mempools()
         self.generatetoaddress(cheap_node, 1, cheap.getnewaddress())
         self.sync_blocks()
@@ -1217,7 +1256,7 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         if self.options.provider_first:
             self.wait_until(lambda: {offer["provider_id"] for offer in fallback_client.getpaymasteroffers(500)}.issuperset(provider_ids))
             self.provider_first_failover((cheap, standby), fallback_client, recipient,
-                                         (cheap_identity["provider_id"], standby_identity["provider_id"]))
+                                         (cheap_identity["provider_id"], standby_identity["provider_id"]), cheaper_replacement)
             return
 
         recipient_address = recipient.getdigidollaraddress()

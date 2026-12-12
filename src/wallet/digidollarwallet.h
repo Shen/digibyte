@@ -1164,6 +1164,13 @@ public:
     bool PlanDigiDollarTransfer(const std::vector<std::pair<CDigiDollarAddress, CAmount>>& recipients, DDTransferPlan& plan, std::string& error, const std::vector<COutPoint>* preset_dd_inputs = nullptr, bool allow_paymaster_pool_inputs = false) const;
     /** Add exact DGB fee funding for direct execution and Paymaster fallback/maintenance. */
     bool PlanFundedDigiDollarTransfer(const std::vector<std::pair<CDigiDollarAddress, CAmount>>& recipients, DDTransferPlan& plan, std::string& error, const std::vector<COutPoint>* preset_dd_inputs = nullptr, bool allow_paymaster_pool_inputs = false) const;
+    /** Project sub-minimum change for a fixed input set, without granting spendability. */
+    std::optional<CAmount> SmallDDChange(CAmount amount, const std::vector<COutPoint>& inputs) const;
+    /** Diagnose a failed direct plan. Return a sub-minimum DD remainder only
+     * when the inputs are otherwise spendable and the direct DGB fee is also
+     * unavailable. This never returns an executable transfer plan. */
+    std::optional<CAmount> UnfundedSmallDDChange(const DDTransferPlan& failed,
+        const std::vector<COutPoint>* preset_dd_inputs) const;
     /** Build and sign a previously validated transfer plan without inserting
      * it into the wallet or broadcasting it. */
     bool BuildDigiDollarTransfer(const DDTransferPlan& plan,
@@ -1284,6 +1291,7 @@ protected:
     bool ValidateRedeemParams(const uint256& dd_timelock_id, const CAmount& amount) const;
 
 private:
+    bool FundDDTransferPlan(DDTransferPlan& plan, std::string& error) const;
     DDTransferPlanError SelectSpendableDDCoins(const CAmount& target_amount,
         std::vector<COutPoint>& selected_utxos, CAmount& selected_total,
         std::vector<CAmount>* amounts, std::string* error) const;

@@ -186,6 +186,22 @@ bool PreflightDDTransferCapacity(const DigiDollar::TxBuilderTransferParams& para
 }
 } // namespace
 
+static bool PreflightDDTransferPlan(DDTransferPlan& plan, std::string& error)
+{
+    plan.dd_change = plan.selected_dd_total - plan.total_amount;
+    DigiDollar::TxBuilderTransferParams params;
+    params.recipients = plan.recipients;
+    params.ddUtxos = plan.dd_utxos;
+    params.ddAmounts = plan.dd_amounts;
+    params.feeRate = MIN_DD_TRANSFER_FEE_RATE;
+    if (!PreflightDDTransferCapacity(params, plan.selected_dd_total, plan.total_amount, error,
+                                     &plan.projected_vsize, &plan.estimated_fee)) {
+        plan.error_code = DDTransferPlanError::CAPACITY;
+        return false;
+    }
+    return true;
+}
+
 static bool DDChangeIsStandard(CAmount selected_total, CAmount target_amount)
 {
     if (selected_total < target_amount) return false;
@@ -7491,20 +7507,51 @@ bool DigiDollarWallet::PlanDigiDollarTransfer(const std::vector<std::pair<CDigiD
         if (plan.error_code != DDTransferPlanError::NONE) return false;
     }
 
-    plan.dd_change = plan.selected_dd_total - plan.total_amount;
+    return PreflightDDTransferPlan(plan, error);
+}
 
-    DigiDollar::TxBuilderTransferParams params;
-    params.recipients = plan.recipients;
-    params.ddUtxos = plan.dd_utxos;
-    params.ddAmounts = plan.dd_amounts;
-    params.feeRate = MIN_DD_TRANSFER_FEE_RATE;
-    if (!PreflightDDTransferCapacity(params, plan.selected_dd_total, plan.total_amount, error,
-                                     &plan.projected_vsize, &plan.estimated_fee)) {
-        plan.error_code = DDTransferPlanError::CAPACITY;
-        return false;
+std::optional<CAmount> DigiDollarWallet::SmallDDChange(CAmount amount, const std::vector<COutPoint>& inputs) const
+{
+    auto locks = LockDDWallet();
+    CAmount total{0};
+    for (const auto& input : inputs) {
+        const CAmount value = GetDDFromUTXO(input);
+        if (value <= 0 || total > std::numeric_limits<CAmount>::max() - value) return std::nullopt;
+        total += value;
     }
+    if (amount <= 0 || total <= amount || DDChangeIsStandard(total, amount)) return std::nullopt;
+    return total - amount;
+}
 
-    return true;
+std::optional<CAmount> DigiDollarWallet::UnfundedSmallDDChange(
+    const DDTransferPlan& failed, const std::vector<COutPoint>* preset_dd_inputs) const
+{
+    if (failed.total_amount <= 0 ||
+        failed.error_code != (preset_dd_inputs ? DDTransferPlanError::INVALID_DD_INPUTS
+                                               : DDTransferPlanError::INSUFFICIENT_DD_INPUTS)) return std::nullopt;
+    auto locks = LockDDWallet();
+    // Automatic selection exhausts all spendable inputs before rejecting a
+    // small remainder. Validate that exact set (or the explicit set) again,
+    // without treating a locked, unconfirmed or missing coin as fee funding.
+    std::vector<COutPoint> inputs;
+    if (preset_dd_inputs) {
+        inputs = *preset_dd_inputs;
+    } else {
+        bool known;
+        for (const auto& coin : GetDDUTXOs(false, &known)) inputs.push_back(coin.outpoint);
+        if (!known) return std::nullopt;
+    }
+    const auto change = SmallDDChange(failed.total_amount, inputs);
+    if (!change) return std::nullopt;
+    DDTransferPlan projection;
+    projection.recipients = failed.recipients;
+    projection.total_amount = failed.total_amount;
+    std::string error;
+    if (!SelectDDCoins(failed.total_amount + *change, inputs, projection.dd_utxos,
+                       projection.selected_dd_total, &projection.dd_amounts) ||
+        !PreflightDDTransferPlan(projection, error) || FundDDTransferPlan(projection, error) ||
+        projection.error_code != DDTransferPlanError::INSUFFICIENT_DGB_FEE_INPUTS) return std::nullopt;
+    return projection.dd_change;
 }
 
 bool DigiDollarWallet::PlanFundedDigiDollarTransfer(
@@ -7516,7 +7563,11 @@ bool DigiDollarWallet::PlanFundedDigiDollarTransfer(
     auto locks = LockDDWallet();
     if (!PlanDigiDollarTransfer(recipients, plan, error, preset_dd_inputs,
                                allow_paymaster_pool_inputs)) return false;
+    return FundDDTransferPlan(plan, error);
+}
 
+bool DigiDollarWallet::FundDDTransferPlan(DDTransferPlan& plan, std::string& error) const
+{
     const auto fail = [&](DDTransferPlanError code, std::string message) {
         plan.error_code = code;
         error = std::move(message);

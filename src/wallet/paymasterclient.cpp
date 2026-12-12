@@ -684,20 +684,23 @@ ClientPaymentReplay SelectOrJoinClientPaymentOrder(CWallet& owner, DigiDollarWal
                                                    previous.user_inputs.begin(), previous.user_inputs.end());
             if (reused == selected_inputs.end()) {
                 for (const COutPoint& old_input : previous.user_inputs) {
+                    const CAmount value = dd_wallet->GetDDFromUTXO(old_input);
                     std::vector<COutPoint> preferred;
-                    std::vector<CAmount> amounts;
                     CAmount total{0};
-                    if (!dd_wallet->SelectDDCoins(1, std::vector<COutPoint>{old_input}, preferred, total, &amounts)) continue;
-                    for (size_t i{0}; total < target.value && i < selected_inputs.size(); ++i) {
+                    if (!dd_wallet->SelectDDCoins(value, {old_input}, preferred, total)) continue;
+                    // A lower fee can turn an exact old input into sub-minimum
+                    // change. Validate the real target before claiming the one
+                    // successor, keeping the ordinary selection as a fallback.
+                    std::vector<COutPoint> validated;
+                    CAmount remaining = target.value - total;
+                    for (size_t i{0};; ++i) {
+                        if (remaining <= 0 && dd_wallet->SelectDDCoins(target.value, preferred, validated, total)) break;
+                        if (i == selected_inputs.size() || preferred.size() == MAX_PAYMENT_INTENT_INPUTS) break;
                         preferred.push_back(selected_inputs[i]);
-                        amounts.push_back(selected_amounts[i]);
-                        total += selected_amounts[i];
+                        remaining = std::max<CAmount>(0, remaining) - selected_amounts[i];
                     }
-                    if (preferred.size() <= MAX_PAYMENT_INTENT_INPUTS) {
-                        selected_inputs = std::move(preferred);
-                        selected_amounts = std::move(amounts);
-                        selected_total = total;
-                    }
+                    if (validated.empty()) continue;
+                    selected_inputs = std::move(validated);
                     break;
                 }
             }
@@ -772,6 +775,7 @@ struct AutomaticPaymentOperation {
     std::optional<SponsorshipCapability> restricted_capability;
     OfferCandidate restricted_candidate;
     DDCents effective_fee_cap;
+    std::optional<CAmount> required_change_fee;
     std::optional<std::pair<PaymasterId, uint256>> persisted_selection;
     std::optional<std::vector<COutPoint>> persisted_inputs;
     std::set<PaymasterId> attempted_providers;
@@ -2008,8 +2012,18 @@ void CheckNewAutomaticPaymentFunding(AutomaticPaymentOperation& operation)
             "PAYMASTER_AUTO_DIRECT_REQUIRES_EXPLICIT_DGB: suitable DGB fee inputs are available; select fee_mode dgb explicitly to sign and broadcast a direct payment.",
             ErrorDisposition::RETRY_BEFORE_EXECUTION);
     }
-    if (plan.error_code != DDTransferPlanError::INSUFFICIENT_DGB_FEE_INPUTS)
-        throw ApplicationError(ErrorKind::WALLET, strprintf("Transfer preflight failed: %s", error));
+    if (plan.error_code == DDTransferPlanError::INSUFFICIENT_DGB_FEE_INPUTS) return;
+    // A paid offer can absorb a direct transfer's sub-minimum change exactly.
+    // Require a genuine DGB shortfall as well, and keep the original DD error
+    // for other failures. Fee deduction and sweeps have a fixed total.
+    if (!input.subtract_fee && input.fee_cap > 0) {
+        const auto change = dd_wallet->UnfundedSmallDDChange(plan, inputs);
+        if (change && *change <= input.fee_cap) {
+            operation.required_change_fee = *change;
+            return;
+        }
+    }
+    throw ApplicationError(ErrorKind::WALLET, strprintf("Transfer preflight failed: %s", error));
 }
 
 void PrepareAutomaticPaymentSponsorship(AutomaticPaymentOperation& operation)
@@ -2208,6 +2222,14 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
         // contact another provider from missing historical selection metadata.
         if (!order || order->version < 2)
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_CLIENT_SELECTION_REVIEW_REQUIRED");
+        // A CREATED order can already bind its inputs before the first
+        // provider attempt. Keep the same change constraint on retry or
+        // fallback, without rerunning direct funding against today's DGB.
+        if (!persisted_selection && operation.input.mode == FeeMode::AUTO && !subtract_fee && operation.persisted_inputs) {
+            auto* dd_wallet = wallet->GetDDWallet();
+            if (!dd_wallet) throw ApplicationError(ErrorKind::WALLET, "DigiDollar wallet not initialized");
+            operation.required_change_fee = dd_wallet->SmallDDChange(amount, *operation.persisted_inputs);
+        }
     }
     std::vector<PaymasterReliabilityRecord> records;
     if (!store.ListProviderReliability(records)) {
@@ -2249,7 +2271,8 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
     if (candidates.empty() && !fee_error.empty()) throw ApplicationError(ErrorKind::WALLET, fee_error);
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                     [&](const OfferCandidate& candidate) {
-                                        return (operation.input.canonical_batch && !context.paymaster->GetDirectory().SupportsCanonicalBatch(candidate.provider_id, now)) ||
+                                        return (operation.required_change_fee && candidate.service_fee.value != *operation.required_change_fee) ||
+                                               (operation.input.canonical_batch && !context.paymaster->GetDirectory().SupportsCanonicalBatch(candidate.provider_id, now)) ||
                                                (operation.input.signing_order == CollaborativeSigningOrder::PROVIDER_FIRST &&
                                                 !context.paymaster->GetDirectory().SupportsProviderFirst(candidate.provider_id, now)) ||
                                                !IsEndpointAllowedForPrivacyProfile(candidate.endpoint, privacy,
