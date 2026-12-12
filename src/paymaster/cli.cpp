@@ -58,6 +58,7 @@ SetupChoices SetupCliDefaults(const UniValue& snapshot)
     };
     result.policy = SetupDefaultPolicy();
     retain(result.policy, provider.find_value("policy"));
+    RetainSetupNetworkFeeMode(result.policy, provider.find_value("policy"));
     bool paid{false}, sponsored{false};
     for (const auto& model : result.policy.find_value("funding_models").getValues()) {
         paid |= model.get_str() == "user_paid";
@@ -366,6 +367,7 @@ class OperatorCli
         for (const auto& model : OperatorBudgetModels(policy)) std::cout << ' ' << model.second;
         std::cout << '\n';
         OperatorFields(policy, false);
+        if (policy.find_value("estimate_network_fee").isTrue()) std::cout << "Network fee estimation remains enabled.\n";
     }
     void OperatorShowSafety(const UniValue& policy, const UniValue& safety)
     {

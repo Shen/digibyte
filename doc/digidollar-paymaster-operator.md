@@ -180,6 +180,14 @@ result up to a satoshi and applies the 0.1 DGB minimum. The provider rejects a
 fresh quote that has no usable rate or exceeds the offer ceiling. Each
 operational DGB slot must cover the ceiling and standard Taproot change.
 Omitting the setting selects the fixed 0.1 DGB initial-payment fee.
+The CLI and Qt setup assistants retain a saved estimation setting when
+editing an existing offer. Saving identical spending limits preserves the
+policy revision bound to outstanding quotes.
+
+A confirmed slot reserved for a payment remains protected and counts toward
+the reserve target. A separate missing slot can still be refilled. After
+draining open payments, the automatic service can replace a consumed last
+slot under the same readiness, approval and budget checks as a fresh start.
 
 The pages link to related settings without saving edits. The reserve page keeps
 current capacity and management progress refreshed, while preserving unsaved

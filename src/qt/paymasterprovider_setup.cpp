@@ -1737,6 +1737,7 @@ UniValue ProviderSetup::readSetupPolicy(const SetupOfferControls& offer)
     if (!*replace_unrepresentable_policy) {
         UniValue retained = DigiDollar::Paymaster::SetupDefaultPolicy();
         for (const auto& key : retained.getKeys()) retained.pushKV(key, m_panel.configuration().preservedPolicy().find_value(key));
+        DigiDollar::Paymaster::RetainSetupNetworkFeeMode(retained, m_panel.configuration().preservedPolicy());
         return retained;
     }
     UniValue funding{UniValue::VARR}, policy{UniValue::VOBJ};
@@ -1750,6 +1751,8 @@ UniValue ProviderSetup::readSetupPolicy(const SetupOfferControls& offer)
     policy.pushKV("max_amount_cents", maximum->value());
     policy.pushKV("quote_ttl", lifetime->value());
     policy.pushKV("maximum_network_fee_dgb_satoshis", network_fee->value());
+    DigiDollar::Paymaster::RetainSetupNetworkFeeMode(policy,
+        m_panel.overview().operatorSnapshot().find_value("provider").find_value("policy"));
     return DigiDollar::Paymaster::ProjectSetupProviderPolicy(policy);
 }
 
@@ -1923,6 +1926,9 @@ void ProviderSetup::renderSetupReview(const SetupWizardContext& context, const S
              autostart->isChecked() ? tr("on") : tr("off"),
              provider_enabled->isChecked() ? tr("enabled")
                                            : tr("disabled"));
+    if (m_panel.overview().operatorSnapshot().find_value("provider").find_value("policy").find_value("estimate_network_fee").isTrue()) {
+        review_text += tr("\nNetwork fee estimation remains enabled.");
+    }
     if (!*replace_unrepresentable_policy) {
         review_text += tr(
             "\nOperating policy: the exact persisted Core value remains unchanged because it is outside this interface's numeric range. Exact retained record: %1")

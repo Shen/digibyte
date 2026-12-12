@@ -34,6 +34,12 @@ UniValue SetupDefaultPolicy()
     result.pushKV("maximum_network_fee_dgb_satoshis", 20000000);
     return result;
 }
+void RetainSetupNetworkFeeMode(UniValue& draft, const UniValue& saved)
+{
+    const auto& estimated = saved.find_value("estimate_network_fee");
+    if (estimated.isTrue()) draft.pushKV("estimate_network_fee", true);
+}
+
 UniValue ProjectSetupProviderPolicy(const UniValue& draft)
 {
     const auto& models = draft.find_value("funding_models");
@@ -286,6 +292,7 @@ void CheckSetupChoices(const SetupChoices& choices)
     policy.max_payment = DDCents{choices.policy.find_value("max_amount_cents").getInt<int64_t>()};
     policy.quote_ttl = choices.policy.find_value("quote_ttl").getInt<int64_t>();
     policy.maximum_network_fee = DGBSatoshis{choices.policy.find_value("maximum_network_fee_dgb_satoshis").getInt<int64_t>()};
+    if (choices.policy.find_value("estimate_network_fee").isTrue()) policy.version = ProviderPolicy::ESTIMATED_VERSION;
     std::string error;
     if (!CheckNewSponsorshipScope(policy.sponsorship_scope, error)) throw std::runtime_error(error);
     if (!ValidateProviderPolicy(policy, error)) throw std::runtime_error(error);

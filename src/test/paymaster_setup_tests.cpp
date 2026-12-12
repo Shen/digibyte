@@ -329,6 +329,21 @@ BOOST_AUTO_TEST_CASE(workflow_rejects_incomplete_funding_and_completes_only_obse
     BOOST_CHECK(snapshot.find_value("provider").find_value("enabled").isTrue());
     BOOST_CHECK_EQUAL(workflow.Snapshot().write(), snapshot.write());
 }
+BOOST_AUTO_TEST_CASE(guided_setup_preserves_the_saved_network_fee_mode)
+{
+    auto snapshot = Snapshot();
+    BOOST_CHECK(!SetupCliDefaults(snapshot).policy.exists("estimate_network_fee"));
+    auto provider = snapshot.find_value("provider");
+    auto policy = SetupDefaultPolicy();
+    policy.pushKV("estimate_network_fee", true);
+    provider.pushKV("policy", policy);
+    snapshot.pushKV("provider", provider);
+    auto draft = SetupCliDefaults(snapshot).policy;
+    BOOST_CHECK(draft.find_value("estimate_network_fee").isTrue());
+    draft.pushKV("quote_ttl", 75);
+    BOOST_CHECK(ProjectSetupProviderPolicy(draft).find_value("estimate_network_fee").isTrue());
+}
+
 BOOST_AUTO_TEST_CASE(edited_sponsored_proposal_preserves_the_fee_draft_and_raw_validation)
 {
     auto draft = SetupDefaultPolicy();

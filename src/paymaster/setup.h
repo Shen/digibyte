@@ -18,6 +18,8 @@ struct SetupSafetyLimits {
 };
 SetupSafetyLimits SetupSafetyProfile(bool conservative, int64_t advertised_fee);
 UniValue SetupDefaultPolicy();
+/** Guided setup edits the fee ceiling, not the node's fee estimation mode. */
+void RetainSetupNetworkFeeMode(UniValue& draft, const UniValue& saved);
 /** Project an explicitly edited draft for review without changing its saved
  * inactive fee controls. Raw RPC policy validation remains strict. */
 UniValue ProjectSetupProviderPolicy(const UniValue& draft);
