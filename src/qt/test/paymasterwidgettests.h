@@ -48,6 +48,7 @@ private Q_SLOTS:
     void paymasterNodeConnectionEditor();
     void paymasterOperatingUnlock_data();
     void paymasterOperatingUnlock();
+    void paymasterTimedUnlockRelocks();
     void paymasterPoolPreparationStoredFeeDiagnostics();
     void paymasterPoolPreparationDiagnostics_data();
     void paymasterPoolPreparationDiagnostics();

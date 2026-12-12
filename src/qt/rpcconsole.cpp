@@ -31,6 +31,7 @@
 #include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QFont>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -38,6 +39,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
@@ -48,7 +50,10 @@
 #include <QTimer>
 #include <QVariant>
 
+#include <algorithm>
 #include <chrono>
+#include <limits>
+#include <memory>
 
 const int CONSOLE_HISTORY = 50;
 const int INITIAL_TRAFFIC_GRAPH_MINS = 30;
@@ -108,35 +113,64 @@ private:
     interfaces::Node& m_node;
 };
 
-/** Class for handling RPC timers
- * (used for e.g. re-locking the wallet after a timeout)
- */
-class QtRPCTimerBase: public QObject, public RPCTimerBase
+/** RPCs may run on short-lived wallet workers without an event loop. Keep
+ * relock timers on a persistent event loop independent of GUI and RPC work.
+ * RPCRunLater replaces handles under its mutex, so never wait for the timer
+ * thread there or retain a pointer to a handle in a queued callback. */
+class QtRPCTimerBase final : public RPCTimerBase
 {
-    Q_OBJECT
 public:
-    QtRPCTimerBase(std::function<void()>& _func, int64_t millis):
-        func(_func)
+    QtRPCTimerBase(QThread& thread, const std::function<void()>& func, int64_t millis)
+        : m_callback{std::make_shared<std::function<void()>>(func)}, m_timer{new QTimer}
     {
-        timer.setSingleShot(true);
-        connect(&timer, &QTimer::timeout, [this]{ func(); });
-        timer.start(millis);
+        auto* timer = m_timer.data();
+        timer->setSingleShot(true);
+        timer->setTimerType(Qt::PreciseTimer);
+        timer->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::finished, timer, &QObject::deleteLater);
+        // Account for dispatch latency. Long walletpassphrase deadlines can
+        // exceed QTimer's signed millisecond range.
+        const auto arm = [timer, callback = std::weak_ptr{m_callback}, deadline = QDeadlineTimer{millis, Qt::PreciseTimer}] {
+            const auto remaining = deadline.remainingTime();
+            if (remaining > 0) {
+                timer->start(static_cast<int>(std::min<qint64>(remaining, std::numeric_limits<int>::max())));
+            } else if (const auto action = callback.lock()) {
+                (*action)();
+            }
+        };
+        QObject::connect(timer, &QTimer::timeout, timer, arm);
+        QMetaObject::invokeMethod(timer, arm, Qt::QueuedConnection);
     }
-    ~QtRPCTimerBase() = default;
+    ~QtRPCTimerBase() override
+    {
+        m_callback.reset();
+        if (m_timer) m_timer->deleteLater();
+    }
+
 private:
-    QTimer timer;
-    std::function<void()> func;
+    std::shared_ptr<std::function<void()>> m_callback;
+    QPointer<QTimer> m_timer;
 };
 
 class QtRPCTimerInterface: public RPCTimerInterface
 {
 public:
-    ~QtRPCTimerInterface() = default;
+    ~QtRPCTimerInterface() override
+    {
+        m_thread.quit();
+        m_thread.wait();
+    }
     const char *Name() override { return "Qt"; }
     RPCTimerBase* NewTimer(std::function<void()>& func, int64_t millis) override
     {
-        return new QtRPCTimerBase(func, millis);
+        // Timer creation is serialized by RPCRunLater. HTTP RPC uses its
+        // own backend and never needs this thread.
+        if (!m_thread.isRunning()) m_thread.start();
+        return new QtRPCTimerBase(m_thread, func, millis);
     }
+
+private:
+    QThread m_thread;
 };
 
 class PeerIdViewDelegate : public QStyledItemDelegate

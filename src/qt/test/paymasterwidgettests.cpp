@@ -8545,6 +8545,52 @@ void PaymasterWidgetTests::paymasterOperatingUnlock()
     }
 }
 
+void PaymasterWidgetTests::paymasterTimedUnlockRelocks()
+{
+    TestChain100Setup test;
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-timed-unlock");
+    loader->registerRpcs();
+    const SecureString passphrase{"qt-paymaster-timed-unlock"};
+    QVERIFY(wallet->EncryptWallet(passphrase));
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    auto& context = *loader->context();
+    AddWallet(context, wallet);
+    struct Cleanup {
+        wallet::WalletContext& context;
+        const std::shared_ptr<wallet::CWallet>& wallet;
+        ~Cleanup() { RemoveWallet(context, wallet, std::nullopt); }
+    } cleanup{context, wallet};
+
+    // Install the real GUI fallback (no HTTP server). The provider panel
+    // dispatches walletpassphrase on a one-shot WalletModel worker.
+    RPCConsole console(m_node, gui.platformStyle.get(), nullptr);
+    const auto unlock = [&](int seconds) {
+        UniValue params{UniValue::VARR};
+        params.push_back(std::string(passphrase.begin(), passphrase.end()));
+        params.push_back(seconds);
+        params.push_back(false);
+        const auto error = std::make_shared<std::optional<QString>>();
+        gui.walletModel->executeRpcAsync("walletpassphrase", std::move(params), [error](UniValue, QString failure) {
+            *error = std::move(failure);
+        });
+        QTRY_VERIFY(error->has_value());
+        QVERIFY2(error->value().isEmpty(), qPrintable(error->value()));
+        QVERIFY(!wallet->IsLocked());
+    };
+    QVERIFY(wallet->IsLocked());
+    unlock(1);
+    unlock(3);
+    QTest::qWait(1300);
+    QVERIFY(!wallet->IsLocked()); // The first timer has been superseded.
+    QTRY_VERIFY(wallet->IsLocked());
+    QCOMPARE(WITH_LOCK(wallet->cs_wallet, return wallet->nRelockTime), int64_t{0});
+}
+
 void PaymasterWidgetTests::paymasterClientFallbackContinues_data()
 {
     QTest::addColumn<QString>("outcome");
