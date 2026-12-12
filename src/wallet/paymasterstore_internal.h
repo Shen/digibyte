@@ -513,6 +513,16 @@ bool LoadProviderFirstSignedTemplate(const ProviderAttempt& attempt, int64_t now
                                     CMutableTransaction& transaction, uint256& authority, std::string& error);
 bool LoadFeeReplacementHistory(WalletBatch& batch, const ProviderAttempt& attempt, int64_t now,
     PaymasterFeeReplacementHistory& history, std::vector<uint256>& txids, std::string& error);
+/** False with no error means the proven winner belongs to this payment and
+ * must be booked as such, even when its local wallet copy is still missing. */
+bool IsExternalProviderConflict(const PaymasterInputConflictProof& proof,
+    const std::vector<uint256>& family, std::string& error);
+/** Finish an authenticated family at safety depth. An external conflict
+ * has no winning payment and its pool sources are settled by the proof. */
+bool RetireProviderReplacementFamily(const ProviderAttempt& attempt,
+    const PaymasterFeeReplacementHistory& history, const std::vector<uint256>& variants,
+    const uint256& winning_payment, DGBSatoshis charged_fee, int64_t now,
+    std::vector<ProviderPoolEntry>& pool, ProviderBudgetLedger& budget, std::string& error);
 /** Stage final accounting for a confirmed replacement family. The caller
  * holds the active-chain proof at safety depth through the tombstone commit. */
 bool PrepareProviderReplacementSettlement(CWallet& wallet, WalletBatch& batch,

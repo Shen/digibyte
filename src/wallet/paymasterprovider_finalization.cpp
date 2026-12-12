@@ -937,9 +937,11 @@ static bool ReconcileUncommittedProviderAttempt(
         WalletBatch batch{wallet.GetDatabase()};
         if (!paymaster_store::internal::LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
         variants.insert(variants.begin(), attempt.unsigned_txid);
+        CTransactionRef observed_original;
         for (const auto& txid : variants) {
             const auto transaction = paymaster_app::FindLocalPaymasterFinal(wallet, txid);
             if (!transaction) continue;
+            if (txid == attempt.unsigned_txid) observed_original = transaction;
             ExactFinalTransactionPreflight observed;
             std::string observation_error;
             if (PreflightExactPaymasterFinalTransaction(wallet, transaction, ExactFinalTxIndexMode::NONBLOCKING,
@@ -948,28 +950,18 @@ static bool ReconcileUncommittedProviderAttempt(
                 return settled;
             }
         }
-        const auto proof = ObservePaymasterInputConflict(wallet, CTransaction{original}, attempt.provider_id,
-                                                       authority, now, error);
+        // The wallet can already hold the client's fully signed original,
+        // even though no confirmation has created a provider commit. Prove
+        // that exact copy and reauthenticate its witnesses at settlement.
+        if (!observed_original) observed_original = MakeTransactionRef(original);
+        const auto proof = ObservePaymasterInputConflict(wallet, *observed_original, attempt.provider_id,
+                                                        authority, now, error);
         if (!proof) {
             if (error == "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED") error.clear();
             return error.empty();
         }
-        if (variants.size() > 1) {
-            CMutableTransaction winner;
-            try {
-                SpanReader stream{::PROTOCOL_VERSION, proof->Record().winner_transaction};
-                stream >> winner;
-                if (!stream.empty()) throw std::ios_base::failure("trailing conflict winner bytes");
-            } catch (const std::ios_base::failure&) {
-                error = "PAYMASTER_REPLACEMENT_WINNER_ENCODING";
-                return false;
-            }
-            if (std::find(variants.begin(), variants.end(), CTransaction{winner}.GetHash()) != variants.end()) {
-                // A related winner can require a later wallet or index update.
-                // Keep the reservation until it can be booked as this payment.
-                return true;
-            }
-        }
+        if (variants.size() > 1 &&
+            !paymaster_store::internal::IsExternalProviderConflict(*proof, variants, error)) return error.empty();
         settled = store.SettleProviderFirstConflict(attempt.attempt_id, *proof, now, error);
         return settled;
     }
@@ -1359,11 +1351,29 @@ std::optional<PaymasterInputConflictProof> ObservePaymasterInputConflict(
     return std::nullopt;
 }
 
+bool paymaster_store::internal::IsExternalProviderConflict(const PaymasterInputConflictProof& proof,
+    const std::vector<uint256>& family, std::string& error)
+{
+    error.clear();
+    CMutableTransaction winner;
+    try {
+        SpanReader stream{::PROTOCOL_VERSION, proof.Record().winner_transaction};
+        stream >> winner;
+        if (!stream.empty()) throw std::ios_base::failure("trailing conflict winner bytes");
+    } catch (const std::ios_base::failure&) {
+        error = "PAYMASTER_REPLACEMENT_WINNER_ENCODING";
+        return false;
+    }
+    return std::find(family.begin(), family.end(), winner.GetHash()) == family.end();
+}
+
 static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& batch,
-    const ProviderCommitRecord& commit, const PaymasterFeeReplacementHistory& history, int64_t now, std::string& error)
+    const ProviderCommitRecord& commit, const PaymasterFeeReplacementHistory& history, int64_t now,
+    std::vector<uint256>& conflict_candidates, std::string& error)
 {
     using namespace paymaster_store::internal;
     AssertLockHeld(wallet.cs_wallet);
+    conflict_candidates.clear();
     uint256 attempt_id;
     ProviderAttempt attempt;
     ProviderCommitArtifacts artifacts;
@@ -1377,6 +1387,7 @@ static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& ba
         !LoadAttemptAuthorizationArtifacts(attempt, request, quote, original, error) ||
         !ValidatePaymasterFeeReplacementHistory(history, request.intent, quote.quote, original,
             attempt.provider_identity_key, now, variants, error) ||
+        !history.variants.back().response ||
         (commit.HasReplacementAuthorization() && std::find(variants.begin(), variants.end(), commit.final_txid) == variants.end())) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
         return false;
@@ -1407,6 +1418,9 @@ static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& ba
                 return PaymasterStore{wallet}.RecordConfirmedProviderFirstPayment(attempt_id, candidate, current, now, error);
             }
         }
+        // A disconnected payment can also lose to an unrelated spender.
+        // Defer the bounded disk scan until cs_main is released.
+        if (!observation.in_mempool) conflict_candidates = std::move(variants);
     }
 
     ProviderBudgetLedger ledger;
@@ -1416,7 +1430,8 @@ static bool ReconcileCommittedReplacementBudget(CWallet& wallet, WalletBatch& ba
     }
     const auto entry = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
         [&](const ProviderBudgetReservation& reservation) { return reservation.commit_key == commit.commit_key; });
-    if (entry == ledger.reservations.end() || !entry->HasReplacementLiability()) {
+    if (entry == ledger.reservations.end() || !entry->HasReplacementLiability() ||
+        entry->OutstandingNetworkFee() != history.variants.back().approval.terms.network_fee.value) {
         error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
         return false;
     }
@@ -1457,13 +1472,15 @@ bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& c
             continue;
         }
         PaymasterFeeReplacementHistory replacements;
+        std::vector<uint256> conflict_candidates;
         const auto replacement_status = batch.ReadPaymasterFeeReplacementHistory(commit.commit_key, replacements);
         if (replacement_status == DatabaseReadStatus::FOUND) {
-            if (!ReconcileCommittedReplacementBudget(wallet, batch, commit, replacements, now, error)) return false;
-            page.Complete(commit.commit_key);
-            return true;
-        }
-        if (replacement_status != DatabaseReadStatus::NOT_FOUND) {
+            if (!ReconcileCommittedReplacementBudget(wallet, batch, commit, replacements, now, conflict_candidates, error)) return false;
+            if (conflict_candidates.empty()) {
+                page.Complete(commit.commit_key);
+                return true;
+            }
+        } else if (replacement_status != DatabaseReadStatus::NOT_FOUND || commit.HasReplacementAuthorization()) {
             error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
             return false;
         }
@@ -1482,6 +1499,8 @@ bool ReconcilePaymasterProviderConflicts(CWallet& wallet, int64_t now, size_t& c
         if (!error.empty()) return false;
         if (proof) {
             page.Complete(commit.commit_key); // A dependent unresolved commit must not starve independent work.
+            if (!conflict_candidates.empty() &&
+                !paymaster_store::internal::IsExternalProviderConflict(*proof, conflict_candidates, error)) return error.empty();
             if (!PaymasterStore{wallet}.SettleProviderConflict(commit, *proof, now, error)) return false;
             ++closed;
         }

@@ -635,32 +635,46 @@ bool paymaster_store::internal::PrepareProviderReplacementSettlement(CWallet& wa
         !IsActiveChainFinalCopy(wallet, wallet.GetWalletTx(commit.final_txid), CTransaction{artifacts.final_transaction}) ||
         !batch.ReadPaymasterProviderPool(pool) ||
         !ValidateProviderPoolSources(pool, commit.commit_key, commit.provider_inputs, PoolEntryState::COMMITTED, error) ||
-        !batch.ReadPaymasterProviderBudgetLedger(budget) ||
-        !UpdateProviderReplacementBudget(budget, commit.commit_key, artifacts.network_fee, now, error) ||
+        !batch.ReadPaymasterProviderBudgetLedger(budget)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+    return RetireProviderReplacementFamily(attempt, history, variants, commit.final_txid,
+        artifacts.network_fee, now, pool, budget, error);
+}
+
+bool paymaster_store::internal::RetireProviderReplacementFamily(const ProviderAttempt& attempt,
+    const PaymasterFeeReplacementHistory& history, const std::vector<uint256>& variants,
+    const uint256& winning_payment, DGBSatoshis charged_fee, int64_t now,
+    std::vector<ProviderPoolEntry>& pool, ProviderBudgetLedger& budget, std::string& error)
+{
+    if (history.commit_key != attempt.commit_key || variants.empty() ||
+        variants.size() != history.variants.size() || !history.variants.back().response ||
+        !UpdateProviderReplacementBudget(budget, attempt.commit_key, charged_fee, now, error) ||
         !ValidateProviderBudgetState(attempt, ProviderSafetyPolicy{}, budget, BudgetReservationState::SPENT, true, error)) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
         return false;
     }
 
-    // Preserve the actual cost and its original accounting time. Once the
+    // Preserve the charged fee and its original accounting time. Once the
     // entire family is retired the ordinary rolling budget can age it out.
     const auto entry = std::find_if(budget.reservations.begin(), budget.reservations.end(),
-        [&](const auto& reservation) { return reservation.commit_key == commit.commit_key; });
+        [&](const auto& reservation) { return reservation.commit_key == attempt.commit_key; });
     if (entry == budget.reservations.end() ||
         entry->OutstandingNetworkFee() != history.variants.back().approval.terms.network_fee.value) {
         error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
         return false;
     }
-    entry->network_fee = artifacts.network_fee;
+    entry->network_fee = charged_fee;
     entry->version = entry->BaseVersion();
     entry->replacement_network_fee = {};
     entry->settled_replacement_network_fee = {};
     for (auto& row : pool) {
-        if (row.reservation_id == commit.commit_key && row.origin_commit_key != commit.commit_key) {
+        if (!winning_payment.IsNull() && row.reservation_id == attempt.commit_key && row.origin_commit_key != attempt.commit_key) {
             row.state = PoolEntryState::SPENT;
             row.reservation_id.SetNull();
             row.updated_at = std::max(row.updated_at, now);
-        } else if (row.origin_commit_key == commit.commit_key && row.outpoint.hash != commit.final_txid &&
+        } else if (row.origin_commit_key == attempt.commit_key && row.outpoint.hash != winning_payment &&
                    row.state == PoolEntryState::INVALIDATED && row.reservation_id.IsNull() &&
                    (row.outpoint.hash == attempt.unsigned_txid ||
                     std::find(variants.begin(), variants.end(), row.outpoint.hash) != variants.end())) {

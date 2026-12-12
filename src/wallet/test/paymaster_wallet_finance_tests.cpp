@@ -579,6 +579,81 @@ struct RegtestFinanceTestingSetup : FinanceTestingSetup {
 
 BOOST_FIXTURE_TEST_SUITE(paymaster_wallet_finance_tests, FinanceTestingSetup)
 
+BOOST_FIXTURE_TEST_CASE(external_conflict_retires_replacement_hold_and_preserves_charge, RegtestFinanceTestingSetup)
+{
+    using paymaster_store::internal::RetireProviderReplacementFamily;
+    // Accounting boundary after the chain proof and the signed history have
+    // been checked. The last authorized fee need not be the booked fee.
+    auto attempt = Transfer().first;
+    attempt.provider_netgroup_bucket = uint256S("f390");
+    const std::vector<uint256> variants{uint256S("f391"), uint256S("f392")};
+    PaymasterFeeReplacementHistory history;
+    history.commit_key = attempt.commit_key;
+    for (const CAmount fee : {700, 900}) {
+        auto& variant = history.variants.emplace_back();
+        variant.approval.terms.network_fee = DGBSatoshis{fee};
+        variant.response.emplace();
+    }
+    ProviderBudgetReservation exposure;
+    exposure.version |= FEE_REPLACEMENT_VERSION_FLAG;
+    exposure.commit_key = attempt.commit_key;
+    exposure.network_fee = attempt.provider_manifest.network_fee;
+    exposure.replacement_network_fee = history.variants.back().approval.terms.network_fee;
+    exposure.recipient_bucket = uint256S("f393");
+    exposure.netgroup_bucket = attempt.provider_netgroup_bucket;
+    exposure.reserved_at = exposure.updated_at = 2000;
+    ProviderBudgetLedger ledger;
+    ledger.recipient_bucket_secret = uint256S("f394");
+    ledger.accounting_time_high_water = 2000;
+    ledger.reservations.push_back(exposure);
+    ProviderPoolEntry change;
+    change.purpose = PoolPurpose::OPERATIONAL;
+    change.state = PoolEntryState::INVALIDATED;
+    change.script_pub_key = identity.identity_script;
+    change.dgb_value = DGBSatoshis{1000};
+    change.outpoint = COutPoint{attempt.unsigned_txid, 2};
+    change.origin_commit_key = attempt.commit_key;
+    change.updated_at = 2000;
+    auto unrelated = change;
+    unrelated.outpoint.hash = uint256S("f395");
+    unrelated.origin_commit_key = uint256S("f396");
+    for (bool after_commit : {false, true}) {
+        auto budget = ledger;
+        std::vector<ProviderPoolEntry> pool{change, unrelated};
+        attempt.final_txid = after_commit ? variants.front() : uint256{};
+        const auto charge = after_commit ? history.variants.front().approval.terms.network_fee : exposure.network_fee;
+        if (after_commit) {
+            BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(budget, attempt.commit_key, charge, 2100, error), error);
+            BOOST_REQUIRE_MESSAGE(UpdateProviderReplacementBudget(budget, attempt.commit_key, std::nullopt, 2200, error), error);
+        }
+        BOOST_REQUIRE_MESSAGE(RetireProviderReplacementFamily(attempt, history, variants, {}, charge, 2300,
+            pool, budget, error), error);
+        BOOST_REQUIRE_EQUAL(budget.reservations.size(), 1U);
+        const auto& spent = budget.reservations.front();
+        BOOST_CHECK(spent.state == BudgetReservationState::SPENT);
+        BOOST_CHECK(!spent.HasReplacementLiability());
+        BOOST_CHECK(!spent.HasSettledReplacement());
+        BOOST_CHECK_EQUAL(spent.network_fee.value, charge.value);
+        BOOST_CHECK_EQUAL(spent.updated_at, 2300);
+        BOOST_CHECK(pool.front().state == PoolEntryState::RELEASED);
+        BOOST_CHECK(pool.back().state == PoolEntryState::INVALIDATED);
+
+        ProviderBudgetReservation next = exposure;
+        next.commit_key = uint256S("f397");
+        budget.reservations.push_back(next);
+        BOOST_REQUIRE_MESSAGE(SpendProviderBudget(budget, next.commit_key, 2300 + 86401, error), error);
+        BOOST_REQUIRE_EQUAL(budget.reservations.size(), 1U);
+        BOOST_CHECK(budget.reservations.front().commit_key == next.commit_key);
+    }
+
+    std::vector<ProviderPoolEntry> pool{change};
+    ledger.reservations.front().replacement_network_fee = DGBSatoshis{901};
+    BOOST_CHECK(!RetireProviderReplacementFamily(attempt, history, variants, {},
+        history.variants.front().approval.terms.network_fee, 2300, pool, ledger, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_BUDGET_BINDING");
+    BOOST_CHECK(pool.front().state == PoolEntryState::INVALIDATED);
+}
+
 BOOST_AUTO_TEST_CASE(confirmed_fee_replacement_moves_one_finance_event_and_its_transaction_index)
 {
     Drain();

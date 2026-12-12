@@ -1386,8 +1386,8 @@ bool PaymasterStore::SettleProviderConflict(const ProviderCommitRecord& candidat
     return true;
 }
 
-bool paymaster_store::internal::LoadProviderFirstSignedTemplate(
-    const ProviderAttempt& attempt, int64_t now, CMutableTransaction& transaction, uint256& authority, std::string& error)
+static bool LoadProviderFirstExposure(const ProviderAttempt& attempt, int64_t now,
+    const PaymasterInputConflictProof* proof, CMutableTransaction& transaction, uint256& authority, std::string& error)
 {
     error.clear();
     authority.SetNull();
@@ -1408,10 +1408,58 @@ bool paymaster_store::internal::LoadProviderFirstSignedTemplate(
         !ValidateProviderFirstSignatureArtifact(saved, request.intent, quote.quote,
                                                attempt.provider_identity_key, trusted, now, error)) return false;
     transaction = *trusted.psbt.tx;
+    if (proof && proof->Record().witness_hash != CTransaction{transaction}.GetWitnessHash()) {
+        ExactFinalArtifact observed;
+        PartiallySignedTransaction provider_psbt;
+        if (!DecodeExactFinalArtifact(proof->Record().original_transaction, attempt.unsigned_txid, observed, error) ||
+            !ValidateFinalCollaborativeTransaction(observed.transaction, attempt.unsigned_txid,
+                proof->Record().witness_hash, trusted, error) ||
+            !DecodeRawPSBT(provider_psbt, MakeByteSpan(saved.provider_psbt), error) ||
+            !ValidateProviderFirstFinalWitnesses(observed.transaction, trusted, provider_psbt, error)) return false;
+        transaction = std::move(observed.transaction);
+    }
     HashWriter hasher = TaggedHash("DigiByte Paymaster Provider-first Exposure v1");
     hasher << attempt.attempt_id << attempt.commit_key << Hash(attempt.provider_signed_result);
     authority = hasher.GetSHA256();
     return true;
+}
+
+bool paymaster_store::internal::LoadProviderFirstSignedTemplate(
+    const ProviderAttempt& attempt, int64_t now, CMutableTransaction& transaction, uint256& authority, std::string& error)
+{
+    return LoadProviderFirstExposure(attempt, now, nullptr, transaction, authority, error);
+}
+
+static bool PrepareProviderFirstConflictBudget(WalletBatch& batch, const ProviderAttempt& attempt,
+    const PaymasterInputConflictProof& proof, DGBSatoshis charged_fee, int64_t now,
+    std::vector<ProviderPoolEntry>& pool, ProviderBudgetLedger& budget, std::string& error)
+{
+    AssertLockHeld(cs_main);
+    PaymasterFeeReplacementHistory history;
+    std::vector<uint256> variants;
+    if (!LoadFeeReplacementHistory(batch, attempt, now, history, variants, error)) return false;
+    if (variants.empty()) {
+        // A missing history must never turn a replacement hold into an
+        // ordinary spent row. Only an uncommitted single template uses this path.
+        if (!attempt.final_txid.IsNull() || std::any_of(budget.reservations.begin(), budget.reservations.end(),
+                [&](const auto& entry) { return entry.commit_key == attempt.commit_key && entry.HasReplacementLiability(); })) {
+            error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+            return false;
+        }
+        return SpendProviderBudget(budget, attempt.commit_key, now, error);
+    }
+
+    // Every approved variant only changes the DGB change amount. The
+    // conflict therefore defeats them all, unless it is itself a payment.
+    // Rebuild this set here even if the earlier scan already checked it.
+    auto family = variants;
+    family.push_back(attempt.unsigned_txid);
+    if (std::find(family.begin(), family.end(), proof.Record().transaction_id) == family.end() ||
+        !IsExternalProviderConflict(proof, family, error)) {
+        if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+        return false;
+    }
+    return RetireProviderReplacementFamily(attempt, history, variants, {}, charged_fee, now, pool, budget, error);
 }
 
 bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
@@ -1435,7 +1483,7 @@ bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
     }
     CMutableTransaction original;
     uint256 authority;
-    if (!LoadProviderFirstSignedTemplate(attempt, now, original, authority, error) ||
+    if (!LoadProviderFirstExposure(attempt, now, &proof, original, authority, error) ||
         !ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED, true, error)) return false;
 
     auto sources = attempt.provider_manifest.provider_carrier_inputs;
@@ -1454,7 +1502,8 @@ bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
     if (!proof.Recheck(m_wallet, transaction, attempt.provider_id, authority, error) ||
         !PreparePaymasterConflictPool(m_wallet, batch, transaction, sources, attempt.commit_key, now,
                                      /*allow_uncommitted=*/true, pool, error) ||
-        !SpendProviderBudget(ledger, attempt.commit_key, now, error)) return false;
+        !PrepareProviderFirstConflictBudget(batch, attempt, proof, attempt.provider_manifest.network_fee,
+            now, pool, ledger, error)) return false;
     if (!ApplyState(attempt, AttemptState::CONFLICTED, StateRule::PROVIDER_FIRST_CONFLICT) ||
         !ApplyState(session, SessionState::CONFLICTED, StateRule::PROVIDER_FIRST_CONFLICT)) {
         error = "PAYMASTER_PROVIDER_FIRST_ATTEMPT_CONFLICT";
@@ -1627,7 +1676,7 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             PaymasterFeeReplacementHistory history;
             const auto status = batch.ReadPaymasterFeeReplacementHistory(records.attempt.commit_key, history);
             if (status == DatabaseReadStatus::FOUND) {
-                if (session.state != SessionState::CONFIRMED || !session.recovery_txid.IsNull()) return true;
+                if ((!conflict_proof && session.state != SessionState::CONFIRMED) || !session.recovery_txid.IsNull()) return true;
                 if (replacement_family || records.attempt.final_txid != session.final_txid ||
                     records.attempt.SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST) {
                     error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
@@ -1959,11 +2008,31 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         const auto& attempt = attempts.front().attempt;
         if (batch.ReadPaymasterProviderCommitWithStatus(attempt.commit_key, commit) != DatabaseReadStatus::FOUND ||
             !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
-            !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error) ||
-            !ValidateProviderConflictBudget(m_wallet, batch, attempt, commit, *conflict_proof, error) ||
-            !batch.ReadPaymasterProviderPool(settled_pool) ||
+            !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error)) return false;
+        if (replacement_family) {
+            // A reorg restores the live family to RESERVED. Authenticate the
+            // exact former winner and its proof before retaining its charge.
+            ProviderIdentityRecord identity;
+            ProviderSafetyPolicy policy;
+            if (!batch.ReadPaymasterIdentity(identity) || identity.provider_id != attempt.provider_id ||
+                identity.identity_key != attempt.provider_identity_key ||
+                !batch.ReadPaymasterProviderSafetyPolicy(policy) ||
+                !batch.ReadPaymasterProviderBudgetLedger(settled_budget.emplace()) ||
+                !conflict_proof->Recheck(m_wallet, CTransaction{artifacts.final_transaction}, commit.provider_id,
+                    (HashWriter{} << commit).GetHash(), error)) {
+                if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+                return false;
+            }
+        } else if (commit.HasReplacementAuthorization() ||
+                   !ValidateProviderConflictBudget(m_wallet, batch, attempt, commit, *conflict_proof, error)) {
+            if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
+            return false;
+        }
+        if (!batch.ReadPaymasterProviderPool(settled_pool) ||
             !PreparePaymasterConflictPool(m_wallet, batch, CTransaction{artifacts.final_transaction},
                 commit.provider_inputs, commit.commit_key, observation_time, false, settled_pool, error)) return false;
+        if (replacement_family && !PrepareProviderFirstConflictBudget(batch, attempt, *conflict_proof,
+                artifacts.network_fee, observation_time, settled_pool, *settled_budget, error)) return false;
         for (const auto& outpoint : commit.provider_inputs) {
             InputReservation reservation;
             const auto status = batch.ReadPaymasterReservationWithStatus(outpoint, reservation);
