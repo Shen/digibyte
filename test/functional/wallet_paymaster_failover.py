@@ -543,6 +543,19 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", send_invoice,
                                     dict(send_options, fee_mode="auto", prepare_only=True))
 
+        if expected_fee:
+            # Reject locally, then use the same UUID and single-use voucher at
+            # the exact limit. No provider reservation or client order may leak.
+            if self.options.merchant_invoice_form:
+                assert_raises_rpc_error(-8, "PAYMASTER_CLIENT_FEE_LIMIT_EXCEEDED", send_invoice,
+                                        dict(send_options, maximum_paymaster_fee_cents=expected_fee - 1, prepare_only=True))
+            else:
+                assert_raises_rpc_error(-8, "PAYMASTER_CLIENT_FEE_LIMIT_EXCEEDED", client.requestpaymasterquote,
+                                        merchant_id, dict(intent, maximum_paymaster_fee_cents=expected_fee - 1))
+            assert_equal(client.listdigidollarsendsessions({"active_only": False})["count"], 0)
+            assert_equal(client.getpaymasterclientsafetystatus()["available_service_fee_today_cents"], expected_fee)
+            assert_equal(self.reserved_operational_entries(provider), [])
+
         def have_quote():
             if self.options.merchant_invoice_form:
                 terms.update(send_invoice(dict(send_options, prepare_only=True)))
@@ -692,6 +705,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_INVOICE", prepare,
                                     {address: 501 - cents for address, cents in amounts.items()})
             assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", prepare, amounts, merchant_voucher=None)
+            if service_fee:
+                assert_raises_rpc_error(-8, "PAYMASTER_CLIENT_FEE_LIMIT_EXCEEDED", prepare, amounts,
+                                        maximum_paymaster_fee_cents=service_fee - 1)
+                assert_equal(client.listdigidollarsendsessions({"active_only": False})["count"], 0)
+                assert_equal(self.reserved_operational_entries(provider), [])
         quote = {}
 
         def receive_quote():

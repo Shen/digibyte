@@ -958,7 +958,8 @@ void PrepareClientQuoteSponsorship(ClientQuoteOperation& operation)
 }
 
 OfferCandidate SelectMerchantInvoiceOffer(Manager& manager, const ClientPaymentOptions& input,
-                                          const CScript& recipient_script, DDCents payment, int64_t now)
+                                          const CScript& recipient_script, DDCents payment,
+                                          DDCents effective_fee_cap, int64_t now)
 {
     const auto& voucher = *input.merchant_voucher;
     const auto announcements = manager.GetDirectory().List(now);
@@ -975,6 +976,11 @@ OfferCandidate SelectMerchantInvoiceOffer(Manager& manager, const ClientPaymentO
         input.invoice_commitment, recipient_script, payment, now, error, allow_local, batch_commitment);
     if (!offer || !IsEndpointAllowedForPrivacyProfile(offer->endpoint, input.privacy, allow_local)) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, error.empty() ? "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE" : error);
+    }
+    // The issuer's voucher ceiling is independent of the client's order
+    // limit. A quote would already bind this single-use voucher to the order.
+    if (offer->service_fee.value > effective_fee_cap.value) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_CLIENT_FEE_LIMIT_EXCEEDED");
     }
     return *offer;
 }
@@ -1041,7 +1047,8 @@ std::optional<PaymentResult> SelectClientQuoteOffer(ClientQuoteOperation& operat
     for (auto& record : records)
         reputation.emplace(record.provider_id, std::move(record));
     if (operation.input.merchant_voucher) {
-        candidate = SelectMerchantInvoiceOffer(*context.paymaster, operation.input, recipient_script, DDCents{payment}, now);
+        candidate = SelectMerchantInvoiceOffer(*context.paymaster, operation.input, recipient_script,
+                                               DDCents{payment}, effective_fee_cap, now);
         if (requested_offer && candidate.terms.offer_id != *requested_offer) {
             throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_MERCHANT_VOUCHER_UNAVAILABLE");
         }
@@ -2215,7 +2222,8 @@ void SelectAutomaticPaymentOffer(AutomaticPaymentOperation& operation)
         if (operation.input.batch_recipients.empty()) {
             script = GetScriptForDestination(CDigiDollarAddress{operation.input.address}.GetDigiDollarDestination());
         }
-        candidates.push_back(SelectMerchantInvoiceOffer(*context.paymaster, operation.input, script, DDCents{amount}, now));
+        candidates.push_back(SelectMerchantInvoiceOffer(*context.paymaster, operation.input, script,
+                                                        DDCents{amount}, effective_fee_cap, now));
     } else if (restricted) {
         if (!EnsureProviderNotEquivocationBlocked(
                 store, restricted_candidate.provider_id, error)) {
