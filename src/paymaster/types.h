@@ -186,7 +186,11 @@ struct PaymentBatchRecipient {
     DDCents amount;
 
     SERIALIZE_METHODS(PaymentBatchRecipient, obj) { READWRITE(obj.script_pub_key, obj.amount); }
-    friend bool operator==(const PaymentBatchRecipient&, const PaymentBatchRecipient&) = default;
+    friend bool operator==(const PaymentBatchRecipient& a, const PaymentBatchRecipient& b)
+    {
+        return a.script_pub_key == b.script_pub_key && a.amount == b.amount;
+    }
+    friend bool operator!=(const PaymentBatchRecipient& a, const PaymentBatchRecipient& b) { return !(a == b); }
 };
 
 enum class FundingModel : uint8_t { USER_PAID, SPONSORED };

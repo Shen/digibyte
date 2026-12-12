@@ -585,7 +585,7 @@ RPCHelpMan resolvepaymastersession()
             if (!wallet) return UniValue::VNULL;
             const std::string action = request.params[1].get_str();
             constexpr std::string_view replacement_prefix{"replacement_"};
-            if (action.starts_with(replacement_prefix)) {
+            if (action.compare(0, replacement_prefix.size(), replacement_prefix) == 0) {
                 return ResolvePaymasterFeeReplacement(*wallet, request.params[0].get_obj(),
                     std::string_view{action}.substr(replacement_prefix.size()),
                     request.params[2].isNull() ? UniValue{UniValue::VOBJ} : request.params[2].get_obj());

@@ -164,7 +164,7 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
     std::string_view uri, const InvoiceAddressValidator& valid_address, std::string& error, bool allow_batch)
 {
     error = "PAYMASTER_INVOICE_URI_ENCODING";
-    if (uri.size() > DigiDollarInvoiceURI::MAX_BYTES || !uri.starts_with(INVOICE_SCHEME) ||
+    if (uri.size() > DigiDollarInvoiceURI::MAX_BYTES || uri.substr(0, INVOICE_SCHEME.size()) != INVOICE_SCHEME ||
         uri.find('#') != std::string_view::npos || uri.find('\0') != std::string_view::npos) return std::nullopt;
     uri.remove_prefix(INVOICE_SCHEME.size());
     const auto query_start{uri.find('?')};
@@ -215,7 +215,7 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
                 return std::nullopt;
             }
             invoice.requires_sponsorship |= *key == "req-paymaster";
-        } else if (key->starts_with("req-")) {
+        } else if (key->compare(0, 4, "req-") == 0) {
             error = "PAYMASTER_INVOICE_URI_REQUIRED_PARAMETER";
             return std::nullopt;
         }
@@ -227,7 +227,7 @@ std::optional<DigiDollarInvoiceURI> ParseDigiDollarInvoiceURI(
         error = "PAYMASTER_INVOICE_URI_ADDRESS";
         return std::nullopt;
     }
-    if (seen.contains("pm-version") == invoice.sponsor.IsNull()) {
+    if ((seen.count("pm-version") != 0) == invoice.sponsor.IsNull()) {
         error = "PAYMASTER_INVOICE_URI_SPONSOR";
         return std::nullopt;
     }
