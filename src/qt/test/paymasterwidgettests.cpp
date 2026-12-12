@@ -777,6 +777,7 @@ void PaymasterWidgetTests::paymasterLiquidityPolicySavePersistsVisibleValues()
     QStringList commands;
     std::vector<UniValue> parameters;
     bool malformed_ack{false};
+    auto liquidity = PaymasterLiquidityStatus("ready", true, false, 0);
 
     tab.setPaymasterRpcExecutorForTesting(
         [&](const std::string& command, const UniValue& params) {
@@ -786,9 +787,11 @@ void PaymasterWidgetTests::paymasterLiquidityPolicySavePersistsVisibleValues()
                 if (malformed_ack) return UniValue{UniValue::VOBJ};
                 UniValue result = params[0];
                 result.pushKV("updated_at", 1234);
+                liquidity.pushKV("policy", result);
                 return result;
             }
-            if (command == "getpaymasterinfo") {
+            if (command == "getpaymasterliquiditystatus") return liquidity;
+            if (command == "getpaymasteroperatorinfo") {
                 throw std::runtime_error("injected follow-up refresh unavailable");
             }
             return UniValue{UniValue::VOBJ};
@@ -879,16 +882,31 @@ void PaymasterWidgetTests::paymasterLiquidityPolicySavePersistsVisibleValues()
     QVERIFY(target_save_status->text().contains(QStringLiteral("Saved")));
     QVERIFY(commands.contains(QStringLiteral("getpaymasteroperatorinfo")));
 
+    // The failed refresh invalidates the snapshot. Supply a complete read
+    // of the first revision before testing a second write and its readback.
+    liquidity.pushKV("admission_dgb", PaymasterLiquiditySlotStatus(5, 0, 0, 5));
+    liquidity.pushKV("operational_dgb", PaymasterLiquiditySlotStatus(2, 0, 0, 2));
+    liquidity.pushKV("admission_carriers", PaymasterLiquiditySlotStatus(4, 0, 0, 4));
+    liquidity.pushKV("operational_carriers", PaymasterLiquiditySlotStatus(2, 0, 0, 2));
+    tab.setPaymasterLiquidityStatusForTesting(liquidity);
+
     // A transport-level success is not a persistence acknowledgement. Keep
     // the edit dirty when Core does not echo the complete canonical policy.
     malformed_ack = true;
     admission_dgb->setValue(6);
     auto* capital_page = tab.findChild<QWidget*>("paymasterLiquidityPage");
+    QVERIFY(capital_page);
     capital_page->setEnabled(true);
     capital_page->setProperty("paymasterPageAvailable", true);
+    QVERIFY(primary_save->isEnabled());
+    const auto second_save = parameters.size();
     primary_save->click();
-    QVERIFY(status->text().contains(
-        QStringLiteral("did not confirm"), Qt::CaseInsensitive));
+    QCOMPARE(commands.value(second_save), QStringLiteral("setpaymasterliquiditypolicy"));
+    QCOMPARE(parameters.at(second_save)[0].find_value("target_admission_dgb").getInt<int>(), 6);
+    QCOMPARE(parameters.at(second_save)[1].getInt<int>(), 1234);
+    QCOMPARE(commands.value(second_save + 1), QStringLiteral("getpaymasterliquiditystatus"));
+    QCOMPARE(admission_dgb->value(), 6);
+    QVERIFY2(status->text().contains(QStringLiteral("did not confirm"), Qt::CaseInsensitive), qPrintable(status->text()));
     QVERIFY(target_save_status->text().contains(QStringLiteral("Not saved")));
 }
 
@@ -10281,6 +10299,17 @@ void PaymasterWidgetTests::paymasterFeeAmountsAndPercentages()
     QVERIFY(!example->isEnabled());
 }
 
+// Descriptor fixtures own coinbase outputs. Lock them to exercise the
+// zero-spendable-balance path without discarding the wallet's history.
+static bool LockSpendableDGBForOfferTest(wallet::CWallet& wallet)
+{
+    LOCK(wallet.cs_wallet);
+    for (const auto& coin : wallet::AvailableCoins(wallet).All()) {
+        if (!wallet.LockCoin(coin.outpoint)) return false;
+    }
+    return true;
+}
+
 void PaymasterWidgetTests::paymasterClientPreparationRequiresCurrentOffer_data()
 {
     QTest::addColumn<QString>("funding_mode");
@@ -10296,8 +10325,12 @@ void PaymasterWidgetTests::paymasterClientPreparationRequiresCurrentOffer()
     test.m_node.wallet_loader = loader.get();
     m_node.setContext(&test.m_node);
     auto wallet = SetupDescriptorsWallet(m_node, test, "qt-offer-preparation-gate");
+    QVERIFY(LockSpendableDGBForOfferTest(*wallet));
     DigiDollarMiniGUI gui(m_node);
     gui.initModelForWallet(m_node, wallet);
+    DigiDollarTest::SyncDGBBalance(*gui.walletModel);
+    QVERIFY(gui.walletModel->getSpendableDGBBalance().has_value());
+    QCOMPARE(*gui.walletModel->getSpendableDGBBalance(), CAmount{0});
     DigiDollarSendWidget form(gui.platformStyle.get());
     auto* client = form.findChild<PaymasterSendWidget*>();
     auto* timer = client->findChild<QTimer*>("paymasterOfferRefreshTimer");
@@ -17037,7 +17070,12 @@ void PaymasterWidgetTests::paymasterOfferSpendingLimitsReview()
     for (const auto& key : original_safety.getKeys()) {
         if (key != "updated_at") saved_safety.pushKV(key, original_safety.find_value(key));
     }
-    auto saved_offer = original_policy;
+    // The strict write parser accepts editable fields only. Core returns the
+    // policy hash as read-only metadata, reviewed separately on each write.
+    UniValue saved_offer{UniValue::VOBJ};
+    for (const auto& key : original_policy.getKeys()) {
+        if (key != "policy_hash") saved_offer.pushKV(key, original_policy.find_value(key));
+    }
     saved_offer.pushKV("maximum_user_paid_service_fee_cents", 0);
     const auto compatible = [](const UniValue& offer, const UniValue& limits) {
         using namespace wallet::paymaster_rpc::internal;
@@ -17051,10 +17089,12 @@ void PaymasterWidgetTests::paymasterOfferSpendingLimitsReview()
         if (method == "getpaymastersafetystatus") return snapshot.find_value("safety");
         if (method == "setpaymasterpolicy") {
             ++offer_writes;
+            if (params.size() != 2 || params[1].get_str() != original_policy.find_value("policy_hash").get_str())
+                throw std::runtime_error("Missing or stale reviewed offer hash");
             if (!compatible(params[0], saved_safety)) throw ProviderApplicationError("PAYMASTER_PROVIDER_SAFETY_POLICY_CONFLICT");
             saved_offer = params[0];
             auto persisted = params[0];
-            persisted.pushKV("policy_hash", std::string(64, 'b'));
+            persisted.pushKV("policy_hash", std::string(64, 'c'));
             auto provider = snapshot.find_value("provider");
             provider.pushKV("policy", persisted);
             snapshot.pushKV("provider", provider);
@@ -17395,6 +17435,7 @@ void PaymasterWidgetTests::paymasterClientOfferFundingConsistency()
     test.m_node.wallet_loader = loader.get();
     m_node.setContext(&test.m_node);
     auto wallet = SetupDescriptorsWallet(m_node, test, "qt-offer-funding");
+    if (!own_dgb) QVERIFY(LockSpendableDGBForOfferTest(*wallet));
     DigiDollarMiniGUI gui(m_node);
     gui.initModelForWallet(m_node, wallet);
     DigiDollarSendWidget form(gui.platformStyle.get());
@@ -17427,20 +17468,14 @@ void PaymasterWidgetTests::paymasterClientOfferFundingConsistency()
         ++mutations;
         return UniValue{};
     });
-    // AUTO requires a known zero balance before it can select an offer.
-    // An unpolled wallet has unknown DGB availability and must stay blocked.
-    if (!own_dgb) {
-        LOCK(wallet->cs_wallet);
-        wallet->mapWallet.clear();
-        wallet->MarkDirty();
-    }
     wallet->EnsureDDWallet();
     wallet->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 99), balance);
-    form.setWalletModel(gui.walletModel.get());
-    gui.walletModel->updateTransaction();
-    gui.walletModel->pollBalanceChanged();
-    QTRY_VERIFY(gui.walletModel->getSpendableDGBBalance().has_value());
+    // This model has no polling timer. Retry non-blocking balance reads
+    // until the cache matches the wallet before wiring up the send form.
+    DigiDollarTest::SyncDGBBalance(*gui.walletModel);
+    QVERIFY(gui.walletModel->getSpendableDGBBalance().has_value());
     if (!own_dgb) QCOMPARE(*gui.walletModel->getSpendableDGBBalance(), CAmount{0});
+    form.setWalletModel(gui.walletModel.get());
     QCOMPARE(client->hasOwnDgbForFees(), own_dgb);
     form.setAvailableDigiDollarBalanceForTesting(balance);
     auto* mode_combo = form.findChild<QComboBox*>("paymasterFeeMode");
@@ -18296,7 +18331,8 @@ void PaymasterWidgetTests::paymasterClientTimeoutKeepsObserving()
     });
     form.setWalletModel(gui.walletModel.get());
     QVERIFY(client->updatePaymasterSessionView(snapshot));
-    QVERIFY(client->m_paymasterPrimaryButton->text().contains("Prepare return"));
+    QCOMPARE(client->m_paymasterPrimaryAction, PaymasterSendWidget::PaymasterPrimaryAction::RECOVER);
+    QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Cancel payment and return funds…"));
     // A live recovery wait expires without granting a fresh signature or retry.
     client->m_send.m_state.recoveryActive = true;
     client->m_send.m_state.activeRecoveryParams = UniValue{UniValue::VARR};
@@ -18323,7 +18359,8 @@ void PaymasterWidgetTests::paymasterClientTimeoutKeepsObserving()
     unavailable = false;
     client->pollPaymasterSession();
     QVERIFY(client->m_send.view().allowedActionsKnown);
-    QVERIFY(client->m_paymasterPrimaryButton->text().contains("Prepare return"));
+    QCOMPARE(client->m_paymasterPrimaryAction, PaymasterSendWidget::PaymasterPrimaryAction::RECOVER);
+    QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Cancel payment and return funds…"));
     // Decode errors and a response for another request revoke the same
     // capabilities without discarding the signed session being observed.
     for (bool mismatched : {false, true}) {
