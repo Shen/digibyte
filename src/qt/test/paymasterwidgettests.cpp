@@ -11684,7 +11684,7 @@ void PaymasterWidgetTests::paymasterClientCompletionNoticeLifetime_data()
     QTest::addColumn<QString>("boundary");
     for (const bool recovery : {false, true}) {
         for (const auto* boundary : {"wallet-switch", "destruction", "reorg"}) {
-            const auto name = QByteArray(recovery ? "recovery-" : "payment-") + boundary;
+            const QByteArray name = QByteArray(recovery ? "recovery-" : "payment-") + boundary;
             QTest::newRow(name.constData()) << recovery << QString::fromLatin1(boundary);
         }
     }

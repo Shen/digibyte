@@ -1100,7 +1100,7 @@ bool SendController::decodeSnapshot(const UniValue& result,
                                       snapshot.attempt_state == QStringLiteral("QUOTE_EXPIRED") ||
                                       snapshot.attempt_state == QStringLiteral("REJECTED");
         snapshot.unsigned_closed = core_unsigned_closed.isTrue() &&
-            (!result.exists("authorization_may_exist") || result.find_value("authorization_may_exist").isFalse()) &&
+                                   (!result.exists("authorization_may_exist") || result.find_value("authorization_may_exist").isFalse()) &&
                                    snapshot.state == QStringLiteral("FAILED") &&
                                    payment_status == QStringLiteral("failed") && unsigned_attempt &&
                                    snapshot.reported_final && snapshot.artifact == QStringLiteral("none") &&
