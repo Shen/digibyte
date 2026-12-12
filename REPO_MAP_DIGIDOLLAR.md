@@ -627,7 +627,7 @@ API: [RPC groups](doc/digidollar-paymaster.md) and [client contract](doc/digidol
 | `Manager::LeaseResults`, `LeaseRecoveryResults` | Client result leases protect received artifacts until durable acceptance and explicit acknowledgement. |
 | `src/paymaster/help.h` | Informational node/GUI RPC and terminal-assistant help, separate from argument registration. |
 | `src/paymaster/processing.h` | Canonical provider processing disposition and legacy RPC flag mapping. |
-| `src/paymaster/setup.*`, `setupview.cpp`, `cli.*` | `SetupWorkflow` owns shared CLI/Qt step, funding and retry progression; adapters execute typed effects. `setupview.cpp` describes funding, budgets and observed operator progress. `cli.*` owns the interactive terminal prompts, input parsing and setup defaults. |
+| `src/paymaster/setup.*`, `setupview.cpp`, `cli.*` | `SetupWorkflow` owns CLI/Qt funding, retry and reviewed policy updates. `CalculateSetupCapital` checks the fee mode and reuses `SetupCarrierTargetCents` for the DD target. `setupview.cpp` describes funding, budgets and observed operator progress. `cli.*` owns the interactive terminal prompts, input parsing and setup defaults. |
 | `src/rpc/paymaster.cpp` | Preview/apply node configuration and bounded IP/Tor endpoint diagnostics. Diagnostic leases stop at V2/capability negotiation and cannot authorize payment traffic; `rpc_paymaster_endpoint.py` covers TCP and SOCKS5 routes. |
 
 Ordinary DD consensus/history checks remain authoritative. See
@@ -758,7 +758,7 @@ and [client contract](doc/digidollar-paymaster-integration.md).
     - `MintDigiDollar(dd_amount, lock_tier, tx_out)` → creates mint transaction via MintTxBuilder
     - `TransferDigiDollar(to, amount, tx_out)` → creates transfer via TransferTxBuilder
     - `RedeemDigiDollar(dd_timelock_id, amount, tx_out)` → creates redemption via RedeemTxBuilder
-    - `TransferDigiDollar(to, amount, txid, error)` → legacy overload returning txid string
+    - `TransferDigiDollar` / `TransferDigiDollarMany` return the TXID and optional relay-submission result from `CommitDDTransaction` to direct RPC and Qt callers.
   - **Wallet Restore:**
     - `ExtractDDAmountFromOpReturn(tx, dd_amount)` → static: parses OP_RETURN DD amount
     - `ExtractUnlockHeightFromOpReturn(tx, unlock_height)` → static: parses OP_RETURN lock height
@@ -845,7 +845,14 @@ Durable provider/client state, exact authorization, accounting and recovery.
 the common pool-registration operation; a plan grants no independent authority.
 Split provider, client, capacity, finalization, recovery, reconciliation and
 reputation units share internal helpers; `paymasterstore_capacity.cpp` holds
-capacity-proof, capacity-resource and quote-authority validation. `paymasterdb.cpp` persists wallet records;
+capacity-proof, capacity-resource and quote-authority validation.
+`ReadBoundProviderCapacity` authenticates stored proofs for resume, drain and expiry.
+`ReadMerchantRedemption` binds expired attempts to retained voucher evidence.
+`PrepareProviderReplacementSettlement` closes the confirmed fee variant at safety depth.
+`RetireProviderReplacementFamily` clears replacement holds after a confirmed
+winner or a revalidated external conflict. The active transaction for DD history
+comes from `ObserveClientPaymentAlternatives`.
+`paymasterdb.cpp` persists wallet records;
 `paymastercheckpoint.*` maintains an independent rollback checkpoint. See
 [threat model](doc/paymaster-threat-model.md) for retention and restore limits.
 `GetAlternativeRecoveryByIdWithStatus` distinguishes absent recovery IDs from
@@ -951,6 +958,11 @@ maintenance-operation send-history description, including aggregate amounts,
 multiple recipients and comments.
 
 ### src/wallet/paymasterclientview*, paymasterrecoveryservice*
+
+`CanSelectAnotherProvider` in `src/paymaster/client.cpp` supplies the common
+fallback and unsigned expiry decision. `ValidateClientFinalForObservation`
+in `src/paymaster/psbt.cpp` authenticates conflicted history without granting
+execution authority.
 
 Typed current session capabilities, status-aware lookups and shared recovery
 orchestration. RPC/GUI callers cannot substitute displayed state for the backend's
@@ -1417,7 +1429,8 @@ completed session. Revision and wallet/request guards reject overtaken replies.
 - `PaymasterQt::ExecuteSigningRpcAsync()` reads encryption state, signs through
   the existing RPC path and releases temporary unlock authority off Qt.
   Wallet-bound predicates guard the native unlock dialog and dispatch; relocking
-  precedes result delivery and survives model closure. Both client and provider
+  precedes result delivery and survives model closure. Switching back to a
+  wallet cannot revive an invalidated callback. Both client and provider
   reuse this adapter and `WalletModel::UnlockContext`.
 - `RequestUnlock()` preserves the deterministic injected test transport path.
 
@@ -1689,14 +1702,15 @@ oracle P2P proof is `digidollar_wave20_oracle_p2p.py`.
 | `wallet_paymaster_readiness.py` | Feature, activation, storage/index, transport and privacy prerequisite rejection. |
 | `wallet_paymaster_partial_capacity.py` | Serving confirmed free slots below refill target without funding new reserves. |
 | `p2p_paymaster.py` | V2 negotiation, malformed announcements, resource bounds and relay liveness. |
-| `wallet_paymaster_lifecycle.py` | Crash/restart recovery, staged refill, unlock/autostart and duplicate prevention. |
+| `wallet_paymaster_lifecycle.py` | Crash recovery, restored payments with or without change, staged refill, unlock and autostart. |
+| `wallet_paymaster_capacity_restart.py` | Both signing orders across a client restore and provider restart, including expired capacity proofs. |
 | `wallet_paymaster_backup.py` | Stale-provider restore quarantine, retained exact replay and client-only restore. |
 | `wallet_paymaster_backup_exit.py` | Reviewed matching-checkpoint recovery exit, permanent retirement and ordinary DD spending. |
 | `wallet_paymaster_rpc.py` | RPC authorization/scoping, offer-model and reserved-capacity variants, carrier-maintenance approvals. |
 | `wallet_paymaster_auto.py` | Own-DGB AUTO preparation/commitment/concurrent-ID/CLI rejection before signing, with explicit ordinary DGB send and post-confirmation retry coverage. |
 | `wallet_paymaster_provider.py` | Provider policy/pools, full payment and drain-recovery variants, finance, backup, logging and optional old-node relay. |
 | `wallet_paymaster_offer_selection.py` | Two-provider price selection, expiry/replacement and unselected-provider isolation. |
-| `wallet_paymaster_failover.py` | Contended capacity, same-input fallback, provider disconnection before signing and recovery after provider shutdown and client restart. |
+| `wallet_paymaster_failover.py` | Contended capacity, fallback and restart, batch signing order, Regtest replacement renewal, reorgs and final settlement. |
 | `wallet_paymaster_reorg.py` | Client, finance and pool rollback/reconfirmation without duplicate accounting. |
 | `test_framework/paymaster_reference.py` | Shared official-reference selection, binary/version checks, absent-Paymaster RPC check, and RC2 Thaw Day configuration/assertions for the three historical compatibility scripts; twelve runner variants cover v9.26.5 and RC2 before/after activation |
 | `p2p_paymaster_v9_26_5_bridge.py` | Current provider and client separated only by an official v9.26.5 node; proves ordinary DGB/DD relay and old-node mining, no Paymaster-gossip relay or eligible offer across the old bridge, fail-closed selection, and discovery restoration after a direct current-current link |

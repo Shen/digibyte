@@ -399,10 +399,11 @@ signed retry; signing/status outcomes expose the current saved USER PSBT. Both
 artifact views use that same current binding and never import bytes from an
 older operation.
 
-Client quote expiry ends only that attempt. Tip reconciliation keeps the unsigned
-order and its input reservations while its saved attempt limit allows another
-provider and less than 24 hours have passed since creation; only an explicit
-resume or `fallback` contacts another provider. A resume that finds no
+`CanSelectAnotherProvider` governs fallback, expiry and the actions advertised
+by the client. On expiry, tip reconciliation retains unsigned inputs only for
+an unpinned user-first order with proven selection metadata, another attempt
+available and less than 24 hours since creation. Only an explicit resume or
+`fallback` contacts another provider. A resume that finds no
 eligible offer returns RECONCILE and changes nothing. After that window, or
 with no attempts left, the order fails and releases its inputs. A CANDIDATE
 attempt that never received quote data (for example after a crash before the
@@ -411,6 +412,9 @@ Client unsigned cancellation closes only work proven unsigned. Late responses
 cannot revive approval after closure. Signed or ambiguous client work remains
 protected and exposes only Core-permitted actions. Cancel-to-self is an on-chain
 recovery transaction, not an undo guarantee: the original transaction can still win.
+A conflicted original remains authenticated for observation alongside a
+recovery. Execution independently rejects conflicted finals. A confirmed
+recovery never counts as a confirmed recipient payment.
 Client recovery quote expiry applies to unsigned preparation. Client
 `USER_SIGNED` and `FINAL_COMMITTED` remain observable and resumable through
 Core-permitted actions after that deadline; Qt must not request fresh approval
@@ -465,6 +469,11 @@ of each kind after all saved retry/capacity deadlines and the 24-hour replay
 retention interval, including closed USER-only records. Recovery pruning reuses the
 provider-unsigned proof and validates released pool/budget bindings before its
 atomic deletion; unknown or damaged evidence is retained.
+For unsigned merchant quotes the same transaction verifies the signed
+voucher and its redemption against the exact attempt. It prunes the session
+and attempt while retaining the compact `pmsponsor` redemption as a replay
+barrier outside the active history limit. Legacy restricted offers without
+that proof remain protected.
 Expired unsigned client recoveries use the same bounded retention cleanup.
 Cleanup rechecks independent signature/commit evidence and fee liabilities,
 and removes a request locator only if it still belongs to that exact record.
@@ -600,8 +609,10 @@ retain their domain-separated hashes and protocol bindings.
 classification from known zero spendable/reserved amounts. Both balance accessors
 return an empty optional when classification fails. DD selection and send-all
 require a complete output list. Owned confirmed and pending totals remain available.
-CLI and Qt use `CalculateSetupCapital` for checked reserve amounts. Paid-refill
-approval requires a complete current provider offer; Qt binds its reviewed fee
+CLI and Qt use `CalculateSetupCapital` for checked reserve amounts.
+`SetupCarrierTargetCents` checks the same slot counts independently of the DGB
+fee. Qt can display the DD target while the DGB requirement remains unknown.
+Paid refill requires a complete current provider offer. Qt binds its reviewed fee
 basis and liquidity revision atomically with `expected_provider_policy_hash`
 and `expected_revision` on `setpaymasterliquiditypolicy`.
 Their shared `SetupWorkflow` owns step progression, saved-state verification,
@@ -823,6 +834,9 @@ registry lock only locates shared states; it performs no file/database I/O. Path
 come from the single cached network data directory and the genesis/provider filename, normalized
 before lookup, so wallet clones share the same file lock. The OS lock, flush,
 rename and checkpoint-before-database-commit ordering remain mandatory.
+Windows retries only transient access, sharing or lock failures on the same
+flushed file, at most four times under the checkpoint locks. A persistent
+failure still aborts the commit.
 Each checkpoint write exclusively creates a fresh random temporary filename,
 independently of its financial token. Native resume can therefore retain its
 exact token while leaving partial files, complete abandoned files and unrelated
@@ -1118,9 +1132,10 @@ distinguishes a report from a failure without using JSON as an intermediate mode
 `CaptureProviderLifecycleStatus` supplies both provider status RPCs, start results,
 daemon start waiting and automation observations. It combines enabled settings,
 autostart, volatile one-shot intent, runtime state, wallet lock and persisted worker
-status. Disabled providers report stopped; an enabled pending one-shot start can
-report waiting without changing autostart. Capturing status performs no work or
-authority mutation; each caller retains its existing reconciliation behavior.
+status. Disabled providers report stopped. An enabled pending one-shot start can
+report waiting without changing autostart. While a start is pending, the worker's
+last error is shown only if current readiness still reports it. Observation
+does not change startup or signing authority.
 `ClientModel` owns node-status reads through the same generic queue, also in
 wallet-disabled Qt builds. Its destructor drains started reads before Core can
 destroy indexes, oracle state or chainstate. DD Overview callbacks retain their
