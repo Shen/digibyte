@@ -571,6 +571,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(terms["service_fee_cents"], expected_fee)
             assert_equal(terms["user_total_cents"], 500 + expected_fee)
             assert_equal(terms["provider_id"], merchant_id)
+            if self.options.merchant_invoice_form:
+                # A one-entry map resumes the same single-recipient invoice.
+                resumed = client.sendmanydigidollar("", {invoice["address"]: 500}, options=send_options)
+                assert_equal(resumed["session_id"], terms["session_id"])
+                assert_equal(resumed["authorization_commitment"], terms["authorization_commitment"])
             self.wait_until(have_provider_signature)
         if expected_fee:
             assert_equal(client.getpaymasterclientsafetystatus()["available_service_fee_today_cents"], 0)
@@ -680,8 +685,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, subtract_paymaster_fee_from_amount=True)
         assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, send_all_spendable_dd=True)
         if merchant:
+            altered_uri = issuance["invoice_uri"].replace(issuance["batch_commitment"], "aa" * 32)
+            assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_INVOICE", prepare, amounts, invoice_uri=altered_uri)
             assert_raises_rpc_error(-8, "PAYMASTER_MERCHANT_VOUCHER_INVOICE", prepare,
                                     {address: 501 - cents for address, cents in amounts.items()})
+            assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", prepare, amounts, merchant_voucher=None)
         quote = {}
 
         def receive_quote():
@@ -692,8 +700,13 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert_equal(progress.get("rejected", False), False)
             return False
 
-        if self.options.merchant_batch:
-            client, options, quote = self.race_batch_voucher(provider, (client, competitor), amounts, options)
+        if merchant:
+            private = [options["merchant_voucher"]]
+            with node.assert_debug_log([], unexpected_msgs=private), self.nodes[0].assert_debug_log([], unexpected_msgs=private):
+                if self.options.merchant_batch:
+                    client, options, quote = self.race_batch_voucher(provider, (client, competitor), amounts, options)
+                else:
+                    self.wait_until(receive_quote)
         else:
             self.wait_until(receive_quote)
         manifest = quote["authorization_commitment"]
@@ -701,6 +714,12 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             cli = node.cli("-rpcwallet=fallback-client")
             replay = cli.sendmanydigidollar("", amounts, "", None, "cents", options)
             assert_equal(replay["authorization_commitment"], manifest)
+            dollars = {address: Decimal(cents) / 100 for address, cents in amounts.items()}
+            replay = client.sendmanydigidollar("", dollars, amount_unit="dollars", options=options)
+            assert_equal(replay["authorization_commitment"], manifest)
+            assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", prepare, {next(iter(amounts)): 501})
+            assert_raises_rpc_error(-4, "PAYMASTER_REQUEST_ID_CONFLICT", prepare, amounts,
+                                    maximum_paymaster_fee_cents=service_fee + 1)
         assert_raises_rpc_error(-4, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH", prepare,
                                 amounts, authorization_commitment="ff" * 32)
         assert_equal(prepare(dict(reversed(list(amounts.items()))))["authorization_commitment"], manifest)
