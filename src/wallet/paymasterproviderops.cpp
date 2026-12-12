@@ -852,13 +852,16 @@ PoolPreparationResult PreparePaymasterPool(WalletContext& context, CWallet& wall
         setup_authorization.revoked) {
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_POOL_PLAN_CANCELLED");
     }
+    bool retained{false};
     const bool replay = execute && std::any_of(ledger.records.begin(), ledger.records.end(), [&](const auto& record) {
-        return record.IsPreparation() && record.plan_id == requested_plan && record.preparation_request == request_hash &&
-               record.preparation_authorization == authorization;
+        if (!record.IsPreparation() || record.plan_id != requested_plan) return false;
+        retained = true;
+        return record.preparation_request == request_hash && record.preparation_authorization == authorization;
     });
     if (execute && !parameters.cancel && !replay && !requested_plan.IsNull() &&
         setup_authorization.plan_id == requested_plan) {
-        throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_POOL_PLAN_NOT_RETAINED");
+        throw ApplicationError(ErrorKind::INVALID_INPUT,
+            retained ? "PAYMASTER_POOL_PLAN_CHANGED" : "PAYMASTER_POOL_PLAN_NOT_RETAINED");
     }
     CTransactionRef recovery_tx;
     std::vector<ProviderMaintenanceOutput> recovery_outputs;

@@ -81,8 +81,16 @@ class PaymasterProviderBackupExitTest(DigiByteTestFramework):
                                 cli.releasepaymastercapital, {"recovery": True})
         assert restored.lockunspent(True, [outpoint])
         execute = {"recovery": True, "execute": True, "plan_id": preview["plan_id"]}
-        assert_raises_rpc_error(-4, "PAYMASTER_CAPITAL_PLAN_CHANGED", cli.releasepaymastercapital,
-                                dict(execute, plan_id="00" * 32))
+        # A null ID grants no approval. A different nonzero ID must reach
+        # the wallet's comparison against the current recovery plan.
+        wrong_plan = "01" * 32 if preview["plan_id"] != "01" * 32 else "02" * 32
+        for api in (restored, cli):
+            assert_raises_rpc_error(-8, "PAYMASTER_INVALID_OPERATION_APPROVAL", api.releasepaymastercapital,
+                                    dict(execute, plan_id="00" * 32))
+            assert_raises_rpc_error(-4, "PAYMASTER_CAPITAL_PLAN_CHANGED", api.releasepaymastercapital,
+                                    dict(execute, plan_id=wrong_plan))
+        assert_equal(restored.getpaymasterpoolinfo(), before)
+        assert_equal(restored.releasepaymastercapital({"recovery": True}), preview)
 
         self.log.info("Explicit CLI execution retires the identity without a transaction")
         receipt = cli.releasepaymastercapital(execute)
