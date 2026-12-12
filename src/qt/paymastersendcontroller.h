@@ -15,6 +15,7 @@ struct PaymasterSessionSnapshot {
     bool reported_final{false};
     bool unsigned_closed{false};
     bool offer_ready_for_review{false};
+    bool provider_approval_accepted{false};
     bool merchant_voucher_required{false};
     QString request_id;
     QString session_id;
@@ -191,6 +192,7 @@ public:
         bool sessionPersisted{false};
         bool unsignedClosed{false};
         bool offerReadyForReview{false};
+        bool providerApprovalAccepted{false};
         bool merchantVoucherRequired{false};
         bool recoveryActive{false};
         int pollIntervalMs{1500};

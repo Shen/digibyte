@@ -1415,7 +1415,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     } else if (can_abandon_local) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::ABANDON;
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Cancel payment…"));
-    } else if (!m_paymasterClosureReason.isEmpty()) {
+    } else if (m_paymasterRecheckRequired) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::REFRESH;
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Check current status"));
     } else if (ready_to_publish) {
@@ -1540,9 +1540,9 @@ void PaymasterSendWidget::onPaymasterPrimaryAction()
         if (m_privacy || m_send.view().busy || canContinueActivePaymasterSend()) return;
         refreshPaymasterSessionForAction(QStringLiteral("resume_provider_signature"),
             [guard = QPointer<PaymasterSendWidget>(this), commitment = m_send.view().publicationCommitment] {
-                if (!guard || guard->m_privacy || !guard->m_send.resumeProviderSignature(commitment)) return;
+                if (!guard || guard->m_privacy || commitment.isEmpty()) return;
                 guard->executePaymasterTransfer(guard->m_send.view().address, guard->m_send.view().amountCents,
-                    /*allow_unlock=*/false, /*retry_transport=*/true);
+                    /*allow_unlock=*/false, /*retry_transport=*/true, commitment);
             });
         break;
     case PaymasterPrimaryAction::REVIEW_OFFER:
@@ -3435,7 +3435,8 @@ void PaymasterSendWidget::executePaymasterRpcAsyncDetailed(
 }
 
 void PaymasterSendWidget::executePaymasterTransfer(
-    const QString& address, CAmount amount_cents, bool allow_unlock, bool retry_transport)
+    const QString& address, CAmount amount_cents, bool allow_unlock, bool retry_transport,
+    const QString& provider_commitment)
 {
     // The first call prepares and authenticates an offer only. Signing is never
     // inferred from clicking Send: handlePaymasterResult requires the exact
@@ -3472,8 +3473,13 @@ void PaymasterSendWidget::executePaymasterTransfer(
         setPaymasterBusy(false);
         if (voucher.isEmpty() || m_privacy || !m_walletModel) return;
     }
+    // A canceled voucher prompt must not restore a live approval. Check the
+    // original commitment and current capability after any modal interaction.
+    if (!provider_commitment.isEmpty() && !m_send.resumeProviderSignature(provider_commitment)) return;
     const UniValue send_params = buildPaymasterSendParams(address, amount_cents, invoice_uri, voucher);
+    m_invoiceVoucher.clear();
     if (!send_params.isArray() || send_params.size() != 7) {
+        m_send.clearReview();
         reportPaymasterOperationNotStarted(DigiDollarSendWidget::tr(
             "The complete original order is unavailable. Keep this transfer and use its status, safe cancellation or recovery actions; current payment settings cannot reconstruct it."));
         return;
@@ -3782,6 +3788,7 @@ bool PaymasterSendWidget::updatePaymasterSessionView(
         return false;
     }
     if (m_send.view().sessionPersisted) m_unverifiedRequestIds.removeAll(m_send.view().requestId);
+    if (snapshot.authoritative && snapshot.allowed_actions_known) m_paymasterRecheckRequired = false;
     if (m_paymasterNoticeClearOnObservation && snapshot.authoritative &&
         !snapshot.confirmation_state.isEmpty() && snapshot.confirmation_state != QStringLiteral("unknown")) {
         setPaymasterNotice({});
@@ -4169,10 +4176,6 @@ void PaymasterSendWidget::pollPaymasterSession()
 
 void PaymasterSendWidget::refreshPaymasterSessionState()
 {
-    if (!m_paymasterClosureReason.isEmpty()) {
-        closeUnusablePaymasterOffer(m_paymasterClosureReason, /*allow_cancel=*/false);
-        return;
-    }
     // Polling observes durable state only. It does not authorize retries,
     // provider changes, cancellation, or recovery; those actions remain gated
     // by the artifact/state fields returned by resolvepaymastersession.
@@ -4858,7 +4861,6 @@ void PaymasterSendWidget::closeUnusablePaymasterOffer(const QString& reason, boo
     if (!m_walletModel || m_send.view().busy || m_send.view().requestId.isEmpty()) return;
     // This is a continuation of the user's live attempt, never a new payment.
     // A fresh Core capability is required even when the local countdown expired.
-    m_paymasterClosureReason = reason;
     stopPaymasterPolling();
     m_send.clearReview();
     setPaymasterNotice(DigiDollarSendWidget::tr("%1 Checking whether the unsigned request can be closed safely…").arg(reason));
@@ -4897,7 +4899,6 @@ void PaymasterSendWidget::closeUnusablePaymasterOffer(const QString& reason, boo
                 return;
             }
             if (closure.effect == ClosureEffect::COMPLETE) {
-                guard->m_paymasterClosureReason.clear();
                 guard->setPaymasterNotice(QString{});
                 const auto completion_token = guard->m_send.replyToken();
                 guard->handleAuthoritativePaymasterCompletion(result);
@@ -4919,8 +4920,13 @@ void PaymasterSendWidget::closeUnusablePaymasterOffer(const QString& reason, boo
             const auto completion_token = guard->m_send.replyToken();
             guard->handleAuthoritativePaymasterCompletion(result);
             if (!guard || !guard->m_send.accepts(completion_token)) return;
-            guard->setPaymasterNotice(DigiDollarSendWidget::tr(
-                "%1 Core has not confirmed safe unsigned closure. An authorization or transaction may already exist. Keep this transfer and check its status; use only the recovery or cancellation actions shown below.").arg(reason));
+            // A verified, previously approved provider-first order already
+            // has an explicit next action. Otherwise ask for a fresh read
+            // before resuming preparation. Never replay a failed mutation.
+            guard->m_paymasterRecheckRequired = guard->m_send.view().publicationCommitment.isEmpty();
+            guard->setPaymasterNotice(guard->m_paymasterRecheckRequired
+                ? DigiDollarSendWidget::tr("%1 Core has not confirmed safe unsigned closure. An authorization or transaction may already exist. Keep this transfer and check its status before continuing.").arg(reason)
+                : reason, DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
             guard->setPaymasterBusy(false);
         });
 }
@@ -4968,7 +4974,7 @@ void PaymasterSendWidget::clearClosedPaymasterSession()
     const auto request_id = m_send.view().requestId;
     if (!m_send.clearAfterClosure()) return;
     m_unverifiedRequestIds.removeAll(request_id);
-    m_paymasterClosureReason.clear();
+    m_paymasterRecheckRequired = false;
     stopPaymasterPolling();
     m_paymasterStateValue->setText(DigiDollarSendWidget::tr("No active session"));
     m_paymasterIdentityValue->setText(DigiDollarSendWidget::tr("—"));
@@ -5910,7 +5916,7 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
         // Invalidate every wallet-bound callback before touching visible
         // state. This is the Paymaster-local operation token across close and
         // wallet switch boundaries.
-        m_paymasterClosureReason.clear();
+        m_paymasterRecheckRequired = false;
         setPaymasterNotice(QString{});
         m_sessionDiscoveryReady = false;
         m_sessionDiscoveryPending = false;
@@ -6022,7 +6028,7 @@ void PaymasterSendWidget::send(const QString& address, CAmount amount_cents)
         const CAmount active_amount_cents = m_send.view().amountCents;
         const bool new_request = m_send.view().requestId.isEmpty();
         if (new_request) {
-            m_paymasterClosureReason.clear();
+            m_paymasterRecheckRequired = false;
             setPaymasterNotice(QString{});
         }
 
@@ -6091,7 +6097,7 @@ void PaymasterSendWidget::resetEntry()
         m_providerFirstReplacement.reset();
         m_providerFirstCheck->setChecked(false);
     }
-    m_paymasterClosureReason.clear();
+    m_paymasterRecheckRequired = false;
     setPaymasterNotice(QString{});
     m_composeInputIntent = ComposeInputIntent::AMOUNT;
     m_paymasterPreviewRecipientCents = -1;

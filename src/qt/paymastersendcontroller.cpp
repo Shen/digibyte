@@ -281,7 +281,9 @@ SendController::ClosureOperation SendController::unsignedClosure(bool allow_canc
 {
     if (m_state.unsignedClosed) return {ClosureEffect::CLOSED, {}};
     if (IsTerminalPaymasterState(m_state.sessionState)) return {ClosureEffect::COMPLETE, {}};
-    if (!allow_cancel || privacy || !m_state.observationAvailable ||
+    // Failed preparation may seek unsigned closure. Once an approval is
+    // accepted, keep the user's resume, publish and manual cancellation choices.
+    if (!allow_cancel || privacy || !m_state.observationAvailable || m_state.providerApprovalAccepted ||
         m_state.artifact != QLatin1String("none") || !allows(QStringLiteral("abandon_unsigned")))
         return {ClosureEffect::OBSERVE, {}};
     // Only the capability from the just-applied observation selects a mutation.
@@ -587,6 +589,7 @@ void SendController::setSnapshotForTesting(const PaymasterSessionSnapshot& snaps
     m_state.pendingPhase = snapshot.pending_phase;
     m_state.allowedActions = snapshot.allowed_actions;
     m_state.allowedActionsKnown = snapshot.allowed_actions_known;
+    m_state.providerApprovalAccepted = snapshot.provider_approval_accepted;
     m_state.publicationCommitment = snapshot.publication_commitment;
     m_state.recoveryExpiresAt = snapshot.recovery_expires_at;
     m_state.recoverySigned = snapshot.recovery_signed;
@@ -1236,8 +1239,11 @@ bool SendController::decodeSnapshot(const UniValue& result,
     const bool pending = snapshot.allowed_actions.contains(QStringLiteral("resume_provider_signature"));
     // Generic preparation cannot collect a signature for accepted terms. When
     // Core cannot currently offer the next step, wait for a fresh observation.
-    if (session.find_value("authorization_accepted").isTrue() &&
-        (publish || unlock || pending || IsProviderFirst(session.find_value("resume_order")))) {
+    // An outage can remove every signature/publication action without
+    // revoking the approval. Keep this fact separate from permission to act.
+    snapshot.provider_approval_accepted = session.find_value("authorization_accepted").isTrue() &&
+        (publish || unlock || pending || IsProviderFirst(session.find_value("resume_order")));
+    if (snapshot.provider_approval_accepted) {
         snapshot.allowed_actions.removeAll(QStringLiteral("resume"));
         snapshot.offer_ready_for_review = false;
     }
@@ -1373,6 +1379,7 @@ bool SendController::applySnapshot(const PaymasterSessionSnapshot& snapshot, QSt
     m_state.attemptState = snapshot.attempt_state;
     m_state.allowedActions = snapshot.allowed_actions;
     m_state.allowedActionsKnown = snapshot.allowed_actions_known;
+    m_state.providerApprovalAccepted = snapshot.provider_approval_accepted;
     m_state.publicationCommitment = snapshot.publication_commitment;
     m_state.restoredSendParams = snapshot.resume_params;
     m_state.merchantVoucherRequired = snapshot.merchant_voucher_required;
@@ -1421,6 +1428,7 @@ void SendController::observationFailed()
     m_state.observationAvailable = false;
     m_state.allowedActions.clear();
     m_state.allowedActionsKnown = false;
+    m_state.providerApprovalAccepted = false;
     m_state.publicationCommitment.clear();
     m_state.offerReadyForReview = false;
     clearReview();
@@ -1477,6 +1485,7 @@ void SendController::resetSession()
     m_state.sendTemplate = UniValue{};
     m_state.restoredSendParams = UniValue{};
     m_state.merchantVoucherRequired = false;
+    m_state.providerApprovalAccepted = false;
     m_state.publicationCommitment.clear();
     m_state.requestId.clear();
     m_state.sessionId.clear();

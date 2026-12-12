@@ -164,7 +164,8 @@ private:
     void executePaymasterRpcAsyncDetailed(
         std::string command, UniValue params, WalletModel::DetailedRpcCallback callback, bool needs_unlock = false);
     void executePaymasterTransfer(
-        const QString& address, CAmount amount_cents, bool allow_unlock, bool retry_transport = false);
+        const QString& address, CAmount amount_cents, bool allow_unlock, bool retry_transport = false,
+        const QString& provider_commitment = {});
     void handlePaymasterResult(const UniValue& result, const QString& error,
                                const QString& address, CAmount amount_cents);
     void handlePaymasterResult(const UniValue& result, const WalletModel::RpcError& error,
@@ -257,7 +258,7 @@ private:
     // Fee section
     QLabel* m_paymasterNotice{nullptr};
     bool m_paymasterNoticeClearOnObservation{false};
-    QString m_paymasterClosureReason;
+    bool m_paymasterRecheckRequired{false};
     QFrame* m_feeFrame{nullptr};
     QGridLayout* m_feeLayout{nullptr};
     QLabel* m_feeHeading{nullptr};

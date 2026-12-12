@@ -135,6 +135,7 @@ private Q_SLOTS:
     void paymasterClientProviderFirstPublication_data();
     void paymasterClientProviderFirstPublication();
     void paymasterClientBatchDiscoveryLeavesFormAvailable();
+    void paymasterClientProviderSignatureResume_data();
     void paymasterClientProviderSignatureResume();
     void paymasterClientMerchantResume();
     void paymasterClientHighPrivacySigningOrder();

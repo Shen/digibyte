@@ -4955,8 +4955,18 @@ void PaymasterWidgetTests::paymasterClientBatchDiscoveryLeavesFormAvailable()
     QCOMPARE(actions, 0);
 }
 
+void PaymasterWidgetTests::paymasterClientProviderSignatureResume_data()
+{
+    QTest::addColumn<QString>("interruption");
+    for (const auto* outcome : {"none", "network_inactive", "connection_failed", "refresh_failed",
+                                "approval_changed", "late_signature", "offline_direct", "offline_proxy_changed"}) {
+        QTest::newRow(outcome) << QString::fromLatin1(outcome);
+    }
+}
+
 void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
 {
+    QFETCH(QString, interruption);
     TestChain100Setup test;
     auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
     test.m_node.wallet_loader = loader.get();
@@ -4970,6 +4980,9 @@ void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
     std::vector<UniValue> sends;
     const std::string commitment(64, 'd');
     bool processed{false};
+    bool fail_read{false};
+    bool offline{false};
+    bool change_commitment{false};
     int publications{0};
     client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
         if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
@@ -4979,11 +4992,19 @@ void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
         auto order = session.find_value("resume_order");
         order.pushKV("signing_order", "provider_first");
         session.pushKV("resume_order", order);
-        session.pushKV("authorization_commitment", commitment);
+        session.pushKV("authorization_commitment", change_commitment ? std::string(64, 'e') : commitment);
         session.pushKV("authorization_accepted", true);
         session.pushKV("authorization_required", false);
         if (command == "senddigidollar") {
             sends.push_back(params);
+            if (sends.size() == 2 && interruption != "none") {
+                fail_read = interruption == "refresh_failed";
+                processed = interruption == "late_signature";
+                offline = interruption == "offline_direct" || interruption == "offline_proxy_changed";
+                if (interruption == "offline_proxy_changed") throw ProviderApplicationError("PAYMASTER_PROXY_OR_ENDPOINT_UNREACHABLE");
+                throw ProviderApplicationError(offline || interruption == "connection_failed"
+                    ? "PAYMASTER_DIRECT_CONNECTION_FAILED" : "PAYMASTER_NETWORK_INACTIVE");
+            }
             processed = sends.size() > 1;
             session.pushKV("processed", processed);
             session.pushKV("queued", !processed);
@@ -4994,9 +5015,11 @@ void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
             ++publications;
             throw std::runtime_error("unexpected mutation");
         }
+        if (fail_read) throw ProviderApplicationError("PAYMASTER_SESSION_DATABASE_READ");
         UniValue actions{UniValue::VARR};
         actions.push_back("refresh");
-        actions.push_back(processed ? "publish" : "resume_provider_signature");
+        actions.push_back("resume"); // Core also reports preparation for this order.
+        if (!offline) actions.push_back(processed ? "publish" : "resume_provider_signature");
         actions.push_back("abandon_unsigned");
         view.pushKV("session", std::move(session));
         view.pushKV("allowed_actions", std::move(actions));
@@ -5015,13 +5038,56 @@ void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
     client->pollPaymasterSession();
     QCOMPARE(sends.size(), size_t{2});
     QVERIFY(!sends[1][6].exists("retry_transport"));
+    if (interruption != "none") {
+        QVERIFY(!client->canContinueActivePaymasterSend());
+        QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
+        QVERIFY(!client->m_send.allows(QStringLiteral("resume")));
+        QCOMPARE(publications, 0);
+        if (offline) {
+            QVERIFY(client->m_send.view().providerApprovalAccepted);
+            QVERIFY(client->m_send.view().publicationCommitment.isEmpty());
+            QVERIFY(client->m_send.allows(QStringLiteral("abandon_unsigned")));
+            QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Check current status"));
+            client->m_paymasterPrimaryButton->click();
+            QCOMPARE(publications, 0);
+            QCOMPARE(sends.size(), size_t{2});
+            offline = false;
+            client->m_paymasterPrimaryButton->click();
+            QCOMPARE(sends.size(), size_t{2});
+        }
+        if (fail_read) {
+            QVERIFY(!client->m_send.view().observationAvailable);
+            QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Check current status"));
+            fail_read = false;
+            client->m_paymasterPrimaryButton->click();
+        }
+        if (!processed) {
+            QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Resume approved signature request"));
+            client->pollPaymasterSession();
+            QCOMPARE(sends.size(), size_t{2});
+            QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
+            if (interruption == "approval_changed" || interruption == "offline_proxy_changed") {
+                change_commitment = true;
+                client->m_paymasterPrimaryButton->click();
+                QCOMPARE(sends.size(), size_t{2});
+                QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
+                change_commitment = false;
+                client->refreshPaymasterSessionState();
+            }
+            client->m_paymasterPrimaryButton->click();
+            QCOMPARE(sends.size(), size_t{3});
+            QVERIFY(sends.back()[6].find_value("retry_transport").isTrue());
+        }
+    }
     for (const auto& params : sends) {
+        QCOMPARE(params[6].find_value("request_id").get_str(), std::string{"00000000-0000-4000-8000-000000000001"});
         QCOMPARE(params[6].find_value("authorization_commitment").get_str(), commitment);
         QCOMPARE(params[6].find_value("signing_order").get_str(), std::string{"provider_first"});
         QVERIFY(!params[6].exists("prepare_only"));
     }
     QVERIFY(!client->canContinueActivePaymasterSend());
     QVERIFY(client->m_send.allows(QStringLiteral("publish")));
+    QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Publish payment…"));
     QCOMPARE(publications, 0);
 }
 
@@ -5136,6 +5202,9 @@ void PaymasterWidgetTests::paymasterClientMerchantResume()
         auto* client = form.findChild<PaymasterSendWidget*>();
         QVERIFY(client);
         std::vector<UniValue> sends;
+        const std::string commitment(64, 'd');
+        bool approved{false};
+        bool processed{false};
         form.setDialogHandlerForTesting([](QMessageBox::Icon, const QString&, const QString&,
                                            QMessageBox::StandardButtons, QMessageBox::StandardButton) {
             return QMessageBox::Cancel;
@@ -5156,8 +5225,24 @@ void PaymasterWidgetTests::paymasterClientMerchantResume()
             session.pushKV("to_address", invoice.address);
             session.pushKV("service_fee_cents", discounted ? 2 : 0);
             session.pushKV("user_total_cents", discounted ? 327 : 325);
+            if (approved) {
+                session.pushKV("authorization_commitment", commitment);
+                session.pushKV("authorization_accepted", true);
+                session.pushKV("authorization_required", false);
+                UniValue actions{UniValue::VARR};
+                actions.push_back("refresh");
+                actions.push_back("abandon_unsigned");
+                actions.push_back(processed ? "publish" : "resume_provider_signature");
+                view.pushKV("allowed_actions", std::move(actions));
+            }
             if (command == "senddigidollar") {
                 sends.push_back(params);
+                if (approved) {
+                    if (sends.size() == 2) throw ProviderApplicationError("PAYMASTER_NETWORK_INACTIVE");
+                    processed = true;
+                    session.pushKV("processed", true);
+                    session.pushKV("attempt_state", "QUOTED");
+                }
                 return session;
             }
             if (command != "resolvepaymastersession" || params[1].get_str() != "refresh") throw std::runtime_error("unexpected mutation");
@@ -5199,6 +5284,34 @@ void PaymasterWidgetTests::paymasterClientMerchantResume()
         QVERIFY(options.find_value("merchant_voucher").get_str() == private_value.toStdString());
         QCOMPARE(options.find_value("preferred_provider_id").get_str(), voucher.provider_id.GetHex());
         QCOMPARE(options.find_value("request_id").get_str(), std::string{"00000000-0000-4000-8000-000000000001"});
+
+        // On reload Core reports an approved order, but neither an old
+        // approval nor a voucher can be replayed automatically after failure.
+        form.setWalletModel(nullptr);
+        approved = true;
+        form.setWalletModel(gui.walletModel.get());
+        client->activatePersistedPaymasterSession(QStringLiteral("00000000-0000-4000-8000-000000000001"));
+        input.start(5);
+        client->m_paymasterPrimaryButton->click();
+        QCOMPARE(prompts, 5);
+        QCOMPARE(sends.size(), size_t{2});
+        QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Resume approved signature request"));
+        QVERIFY(client->m_send.view().sendTemplate.isNull());
+        QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
+        cancel = true;
+        client->m_paymasterPrimaryButton->click();
+        QCOMPARE(prompts, 6);
+        QCOMPARE(sends.size(), size_t{2});
+        QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
+        cancel = false;
+        client->m_paymasterPrimaryButton->click();
+        input.stop();
+        QCOMPARE(prompts, 8);
+        QCOMPARE(sends.size(), size_t{3});
+        QVERIFY(sends.back().write() == sends[1].write());
+        QCOMPARE(sends.back()[6].find_value("authorization_commitment").get_str(), commitment);
+        QVERIFY(sends.back()[6].find_value("merchant_voucher").get_str() == private_value.toStdString());
+        QCOMPARE(client->m_paymasterPrimaryButton->text(), QStringLiteral("Publish payment…"));
     }
 }
 
