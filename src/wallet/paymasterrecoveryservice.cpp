@@ -1128,10 +1128,6 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
         result.txid = txid;
         result.raw_transaction = paymaster_store::internal::CanonicalBytes(*executed.transaction);
         result.broadcast = executed.relay_submitted;
-        std::string history_error;
-        if (!store.ReconcileClientPaymentHistory(session.request_id, history_error)) {
-            wallet->WalletLogPrintf("Paymaster published payment history update deferred: %s\n", history_error);
-        }
         return result;
     }
 
@@ -1213,8 +1209,8 @@ ClientRecoveryResult ResolvePaymasterSession(WalletContext& context, CWallet& ta
         ClientRecoveryResult result = CaptureClientSession(
             store, session, action);
         std::string history_error;
-        if (!store.ReconcileClientPaymentHistory(session.request_id, history_error))
-            wallet->WalletLogPrintf("Paymaster retried payment history update deferred: %s\n", history_error);
+        if (action != "retry_same" && !store.ReconcileClientPaymentHistory(session.request_id, history_error))
+            wallet->WalletLogPrintf("Paymaster observed payment history update deferred: %s\n", history_error);
         result.raw_transaction = attempt.final_transaction;
         result.txid = attempt.final_txid;
         result.broadcast = broadcast;

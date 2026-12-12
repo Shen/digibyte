@@ -1905,6 +1905,12 @@ ClientFinalExecutionResult ExecuteDurableClientFinal(
             observation.presence == ExactFinalTransactionPresence::MEMPOOL, now, error)) {
         throw ApplicationError(ErrorKind::WALLET, error);
     }
+    // Receipt alone can precede wallet insertion. A sweep has no owned
+    // change output to create a provisional DD history row, so reconcile
+    // after durable execution on every publication and exact retry path.
+    if (!recovery && !store.ReconcileClientPaymentHistory(session.request_id, error)) {
+        wallet.WalletLogPrintf("Paymaster executed payment history update deferred: %s\n", error);
+    }
     if (store.GetSessionByRequestId(session.request_id, session)) ReleaseClosedClientConnections(wallet, session);
     result.already_confirmed = observation.presence == ExactFinalTransactionPresence::CONFIRMED;
     return result;

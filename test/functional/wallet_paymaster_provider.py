@@ -355,10 +355,23 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
             "quote_ttl": 60,
             "maximum_network_fee_dgb_satoshis": 20000000,
         }
-        persisted_policy = self.provider_rpc(cli.setpaymasterpolicy, policy)
+        no_offer = "0" * 64
+        persisted_policy = self.provider_rpc(cli.setpaymasterpolicy, policy, no_offer)
         for key, value in policy.items():
             assert_equal(persisted_policy[key], value)
         assert_equal(len(persisted_policy["policy_hash"]), 64)
+
+        self.log.info("Reject stale guided writes after a concurrent merchant offer update")
+        merchant = dict(policy, sponsorship_scope="merchant_voucher")
+        saved = self.provider_rpc(wallet.setpaymasterpolicy, merchant, expected_provider_policy_hash=persisted_policy["policy_hash"])
+        assert_equal(saved["sponsorship_scope"], "merchant_voucher")
+        for stale in (no_offer, persisted_policy["policy_hash"]):
+            assert_raises_rpc_error(-4, "PAYMASTER_PROVIDER_POLICY_CHANGED", self.provider_rpc,
+                                    cli.setpaymasterpolicy, policy, stale)
+            assert_equal(wallet.getpaymasterinfo()["policy"], saved)
+        assert_equal(self.provider_rpc(cli.setpaymasterpolicy, policy, saved["policy_hash"]), persisted_policy)
+        # Existing callers can still issue a complete, unconditional update.
+        assert_equal(self.provider_rpc(wallet.setpaymasterpolicy, policy), persisted_policy)
 
         assert_raises_rpc_error(
             -4,
@@ -883,9 +896,8 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
             {"request_id": multiple_attempt_request_id},
         )
 
-        observed_paymaster_psbts = []
-        provider_wallets = {identity["provider_id"]: wallet}
-
+        reviewed_templates = {}
+        signed_payments = {}
         transport_retries = {}
 
         def with_transport_retry(call, options, operation_id):
@@ -939,12 +951,48 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
             if extra_options is not None:
                 options.update(extra_options)
 
+            # The automatic transfers run with the single advertised wallet.
+            # Multi-provider cases supply the expected wallet independently.
+            if provider_wallet is None:
+                provider_wallet = wallet
+            expected_provider_id = provider_wallet.getpaymasterinfo()["provider_id"]
             client_result = {}
+            initial_request = None
+            candidate_id = None
 
             def resume_client_send():
-                nonlocal client_result
+                nonlocal client_result, candidate_id
                 response = send_with_transport_retry(
                     transfer_client, transfer_recipient, amount_cents, options)
+                assert_equal(response["request_id"], request_id)
+                if initial_request is not None:
+                    for field in ("session_id", "canonical_request_hash"):
+                        assert_equal(response[field], initial_request[field])
+                # Direct transport may still be opening before a candidate
+                # and its inputs have been durably reserved.
+                if response["session_state"] == "CREATED":
+                    assert candidate_id is None
+                    assert_equal(response["provider_attempts"], 0)
+                    assert_equal(response["reserved_user_inputs"], [])
+                    assert_equal(response["connection_pending"], True)
+                    assert_equal(response["capacity_pending"], True)
+                    assert_equal(response["queued"], False)
+                    assert "provider_id" not in response
+                    return response
+                # Only a verified quote binds provider terms in the send
+                # result. Check the unquoted candidate via its durable attempt.
+                if candidate_id is None:
+                    candidate_id = response["attempt_id"]
+                    candidate = transfer_client.resolvepaymastersession(
+                        {"request_id": request_id}, "refresh")["attempt"]
+                    assert_equal(candidate["attempt_id"], candidate_id)
+                    assert_equal(candidate["provider_id"], expected_provider_id)
+                assert_equal(response["attempt_id"], candidate_id)
+                if response["attempt_state"] == "CANDIDATE":
+                    assert "provider_id" not in response
+                    assert "authorization_commitment" not in response
+                else:
+                    assert_equal(response["provider_id"], expected_provider_id)
                 # Any exact retry can consume the one unread signed result,
                 # including the policy-change check below. Later retries return
                 # durable session status, not another processed=True event.
@@ -955,10 +1003,7 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
                 return response
 
             initial_request = resume_client_send()
-            assert_equal(initial_request["request_id"], request_id)
             assert_equal(initial_request["status"], "pending")
-            if provider_wallet is None:
-                provider_wallet = provider_wallets[initial_request["provider_id"]]
 
             provider_quote = {}
             capacity_proof_processed = False
@@ -1051,6 +1096,7 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
                 authorization = resume_client_send()
                 if authorization.get("authorization_required", False):
                     commitment = authorization["authorization_commitment"]
+                    reviewed_templates[request_id] = authorization["psbt"]
                     approved_exact_authorization = {
                         field: authorization[field]
                         for field in (
@@ -1099,8 +1145,8 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
             assert authorization["session_state"] in (
                 ("PENDING_PROVIDER", "MEMPOOL") if automatic_provider else
                 ("PENDING_PROVIDER",))
-            if "psbt" in authorization:
-                observed_paymaster_psbts.append(authorization["psbt"])
+            signed_payments[request_id] = authorization["psbt"]
+            assert signed_payments[request_id] != reviewed_templates[request_id]
             if stop_after_authorization:
                 return authorization
             if after_authorization is not None:
@@ -1567,8 +1613,8 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
         self.wait_until(lambda: client.getdigidollarsendsession(
             user_paid_lookup)["session_state"] == "CONFIRMED")
         finalized_user_paid = client.getdigidollarsendsession(user_paid_lookup)
-        # The session-view endpoint adds the time of this read. Quote replay
-        # returns the same durable session without that endpoint-only field.
+        # A confirmed session retains its signed payment until the safety
+        # depth. The quote RPC replays only the original unsigned template.
         observed_at = finalized_user_paid.pop("observed_at")
         assert_equal(type(observed_at), int)
         assert observed_at > 0
@@ -1576,36 +1622,33 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
         assert_equal(finalized_user_paid["txid"], final_txid)
         assert_equal(len(finalized_user_paid["reserved_user_inputs"]), 1)
 
-        tombstone_retry = client.requestpaymasterquote(
-            identity["provider_id"], {
-                "request_id": user_paid_request_id,
-                "address": recipient,
-                "amount_cents": 500,
-                "maximum_paymaster_fee_cents": 3,
-                "fee_mode": "paymaster",
-                "privacy": "standard",
-                "selection": "lowest_total_cost",
-                "maximum_provider_attempts": 3,
-                "selected_inputs": finalized_user_paid[
-                    "reserved_user_inputs"],
-            })
-        assert_equal(tombstone_retry, finalized_user_paid)
-        assert_equal(tombstone_retry["provider_id"], identity["provider_id"])
-        assert_equal(tombstone_retry["funding_model"], "user_paid")
-        assert_equal(tombstone_retry["payment_cents"], 500)
-        assert_equal(tombstone_retry["service_fee_cents"], 3)
-        assert_equal(tombstone_retry["user_total_cents"], 503)
-        assert_equal(tombstone_retry["requested_amount_cents"], 500)
-        assert_equal(
-            tombstone_retry["subtract_paymaster_fee_from_amount"], False)
-        assert_equal(tombstone_retry["send_all_spendable_dd"], False)
-        for quote_field in (
-                "expires_at", "queued", "connection_pending",
-                "capacity_pending", "capacity_snapshot_id", "quote_id",
-                "unsigned_txid", "template_commitment",
-                "authorization_commitment", "authorization_accepted",
-                "authorization_accepted_at", "psbt"):
-            assert quote_field not in tombstone_retry
+        user_paid_quote = {
+            "request_id": user_paid_request_id,
+            "address": recipient,
+            "amount_cents": 500,
+            "maximum_paymaster_fee_cents": 3,
+            "fee_mode": "paymaster",
+            "privacy": "standard",
+            "selection": "lowest_total_cost",
+            "maximum_provider_attempts": 3,
+            "selected_inputs": finalized_user_paid["reserved_user_inputs"],
+        }
+        confirmed_retry = client.requestpaymasterquote(identity["provider_id"], user_paid_quote)
+        assert_equal(finalized_user_paid["psbt"], signed_payments[user_paid_request_id])
+        assert_equal(confirmed_retry, dict(finalized_user_paid, psbt=reviewed_templates[user_paid_request_id]))
+        assert_equal(confirmed_retry["provider_id"], identity["provider_id"])
+        assert_equal(confirmed_retry["funding_model"], "user_paid")
+        assert_equal(confirmed_retry["payment_cents"], 500)
+        assert_equal(confirmed_retry["service_fee_cents"], 3)
+        assert_equal(confirmed_retry["user_total_cents"], 503)
+        assert_equal(confirmed_retry["requested_amount_cents"], 500)
+        assert_equal(confirmed_retry["subtract_paymaster_fee_from_amount"], False)
+        assert_equal(confirmed_retry["send_all_spendable_dd"], False)
+        assert_equal(confirmed_retry["payment_confirmed"], True)
+        assert_equal(confirmed_retry["authorization_required"], False)
+        assert_equal(confirmed_retry["authorization_accepted"], True)
+        for field in ("queued", "connection_pending", "capacity_pending", "transport"):
+            assert field not in confirmed_retry
         observed_after_retry = client.getdigidollarsendsession(user_paid_lookup)
         retry_observed_at = observed_after_retry.pop("observed_at")
         assert_equal(type(retry_observed_at), int)
@@ -1967,7 +2010,6 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
         shadow = node.get_wallet_rpc("paymaster-shadow")
         shadow_cli = node.cli("-rpcwallet=paymaster-shadow")
         shadow_identity = shadow.createpaymasteridentity("Functional Shadow Provider")
-        provider_wallets[shadow_identity["provider_id"]] = shadow
         # Keep enough confirmed DGB outside the first sponsored pool for the
         # later model switch to build carrier outputs and replenish a slot if
         # this provider was selected for the sponsored transfer.
@@ -2269,7 +2311,13 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
             if entry["request_id"] == recovery_request_id)
         assert_equal(restarted_summary["artifact"], "alternative_recovery")
         assert_equal(restarted_summary["requires_attention"], True)
-        assert "cancel_to_self" in restarted_summary["allowed_actions"]
+        # The inbox exposes only refresh. Revalidate the persisted evidence
+        # before offering or exercising a financial action after restart.
+        assert_equal(restarted_summary["allowed_actions"], ["refresh"])
+        restarted_detail = client.resolvepaymastersession(recovery_lookup, "refresh")
+        assert_equal(restarted_detail["artifact"], "alternative_recovery")
+        assert_equal(restarted_detail["session"]["reserved_user_inputs"], original_inputs)
+        assert "cancel_to_self" in restarted_detail["allowed_actions"]
         restarted_prepared = resolve_recovery(prepare_recovery_options)
         assert_equal(restarted_prepared["recovery"]["authorization_commitment"],
                      recovery_commitment)
@@ -2396,6 +2444,36 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
         assert_equal(settled_recovery_safety["spent_service_fee_last_day_cents"], 7)
         assert_equal(settled_recovery_safety["available_service_fee_today_cents"], 9993)
 
+        self.log.info("Replay the original USER_PAID order again after detail pruning")
+        pruned = client.resolvepaymastersession(user_paid_lookup, "refresh")
+        assert_equal(pruned["artifact"], "pruned_session")
+        assert_equal(pruned["allowed_actions"], ["refresh", "dismiss"])
+        tombstone = client.getdigidollarsendsession(user_paid_lookup)
+        assert tombstone.pop("observed_at") > 0
+        tombstone_retry = client.requestpaymasterquote(identity["provider_id"], user_paid_quote)
+        assert_equal(tombstone_retry, tombstone)
+        for field in ("session_id", "canonical_request_hash", "txid", "requested_amount_cents",
+                      "subtract_paymaster_fee_from_amount", "send_all_spendable_dd"):
+            assert_equal(tombstone_retry[field], finalized_user_paid[field])
+        assert_equal(tombstone_retry["provider_attempts"], 0)
+        assert_equal(tombstone_retry["reserved_user_inputs"], [])
+        assert_equal(tombstone_retry["observation_available"], False)
+        assert_equal(tombstone_retry["confirmation_state"], "unknown")
+        assert_equal(tombstone_retry["payment_confirmed"], False)
+        assert_equal(tombstone_retry["authorization_required"], False)
+        for quote_field in (
+                "created_at", "updated_at", "provider_id", "offer_id", "policy_hash",
+                "funding_model", "payment_cents", "service_fee_cents",
+                "user_total_cents", "expires_at", "queued", "connection_pending",
+                "capacity_pending", "capacity_snapshot_id", "quote_id",
+                "unsigned_txid", "template_commitment",
+                "authorization_commitment", "authorization_accepted",
+                "authorization_accepted_at", "psbt"):
+            assert quote_field not in tombstone_retry
+        after_replay = client.getdigidollarsendsession(user_paid_lookup)
+        assert after_replay.pop("observed_at") > 0
+        assert_equal(after_replay, tombstone)
+
         self.log.info("Restricted new service is disabled without altering the saved public offer")
         saved_public_policy = wallet.getpaymasterinfo()["policy"]
         disabled_policy = dict(policy, sponsorship_scope="restricted")
@@ -2413,13 +2491,37 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
         # Preserve the public-provider restart fixture after the preceding
         # transfers. Legacy Restricted codecs/capabilities remain covered by
         # paymaster_sponsorship_tests; no new Restricted payment is permitted.
-        restart_target = {"admission_dgb_slots": 3, "operational_dgb_slots": 2}
+        # Add a slot above the original two so that either sponsor selection
+        # exercises the post-recovery preparation and its exact retry.
+        restart_target = {"admission_dgb_slots": 3, "operational_dgb_slots": 3}
         restart_preview = self.provider_rpc(cli.preparepaymasterpool, restart_target)
-        if (restart_preview["missing_admission_dgb_slots"] > 0 or
-                restart_preview["missing_operational_dgb_slots"] > 0):
-            restart_target.update(execute=True, plan_id=restart_preview["plan_id"])
-            assert_equal(self.provider_rpc(cli.preparepaymasterpool, restart_target)["executed"], True)
-            self.generatetoaddress(node, 1, wallet.getnewaddress())
+        assert restart_preview["missing_operational_dgb_slots"] > 0
+        restart_target.update(execute=True, plan_id=restart_preview["plan_id"])
+        restart_pool = {}
+
+        def execute_restart_plan():
+            nonlocal restart_pool
+            # The 240 blocks mined to this wallet can push its journal
+            # reconciliation past one bounded pass. Resume the same durable
+            # approval, with the original plan ID and no new preview.
+            try:
+                restart_pool = self.provider_rpc(cli.preparepaymasterpool, restart_target)
+            except JSONRPCException as error:
+                if (error.error["code"] == -4 and
+                        error.error["message"] == "PAYMASTER_MAINTENANCE_RECONCILING"):
+                    return False
+                raise
+            return True
+
+        self.wait_until(execute_restart_plan)
+        assert_equal(restart_pool["plan_id"], restart_preview["plan_id"])
+        assert_equal(restart_pool["accepted"], True)
+        assert_equal(restart_pool["executed"], True)
+        restart_retry = self.provider_rpc(cli.preparepaymasterpool, restart_target)
+        assert_equal(restart_retry["plan_id"], restart_pool["plan_id"])
+        assert_equal(restart_retry["txid"], restart_pool["txid"])
+        assert_equal(restart_retry["executed"], False)
+        self.generatetoaddress(node, 1, wallet.getnewaddress())
         assert_equal(self.provider_rpc(wallet.startpaymaster)["ready"], True)
         assert_equal(self.provider_rpc(wallet.stoppaymaster)["running"], False)
         persisted_sequence = wallet.getpaymasterinfo()["announcement_sequence"]
@@ -2536,7 +2638,7 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
             "recovery transaction": recovery_hex,
             "wallet passphrase": "paymaster test passphrase",
         }
-        for index, psbt in enumerate(set(observed_paymaster_psbts)):
+        for index, psbt in enumerate(set(reviewed_templates.values()) | set(signed_payments.values())):
             sensitive_artifacts[f"Paymaster PSBT {index}"] = psbt
         for artifact_name, artifact in sensitive_artifacts.items():
             assert artifact not in debug_logs, \
