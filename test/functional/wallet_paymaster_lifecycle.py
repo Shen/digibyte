@@ -336,6 +336,8 @@ class PaymasterLifecycleTest(DigiByteTestFramework):
                         # Read-only reconciliation still creates no provider receipt.
                         snapshot = api.resolvepaymastersession(lookup, "refresh")
                         assert snapshot["result_status"] is None
+                        assert_equal(snapshot["authorization_may_exist"], True)
+                        assert_equal(snapshot["unsigned_closed"], False)
                         # Repeated result processing returns the known txid even without
                         # another provider envelope and never spends the fee twice.
                         repeated = api.processpaymasterresult(request_id)

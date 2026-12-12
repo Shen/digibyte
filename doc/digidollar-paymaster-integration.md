@@ -530,7 +530,9 @@ commit, result and recovery records are rechecked as well. Contradicting
 evidence sets `requires_attention` instead. Close an order and offer a new
 transfer only on this value; never infer it from `FAILED`, an empty
 `allowed_actions` list or other display fields. Session list summaries omit
-the field. If a new session reserves an old input, the bounded list can
+the field. The action envelope also reports `authorization_may_exist`.
+Live holds and restore uncertainty can set this flag. A false value alone
+does not authorize a retry. If a new session reserves an old input, the bounded list can
 still flag the earlier session for review. Refresh that session by ID to
 check closure. This read leaves the new owner's reservation intact.
 

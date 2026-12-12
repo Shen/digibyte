@@ -90,6 +90,7 @@ class PaymasterCapacityRestartTest(DigiByteTestFramework):
         assert_equal(client.getdigidollarbalance()["total"], 0)
         closed = client.resolvepaymastersession(lookup, "abandon_unsigned")
         assert_equal(closed["unsigned_closed"], True)
+        assert_equal(closed["authorization_may_exist"], False)
         assert_equal(client.getdigidollarbalance()["total"], 300)
         assert_equal(client.getpaymasterclientsafetystatus(), safety)
 
