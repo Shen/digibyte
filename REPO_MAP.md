@@ -1457,7 +1457,8 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 - `transactiontablemodel.cpp` → displays transaction history in table view
 - `overviewpage.cpp` → main wallet overview (ordinary DGB availability, provider reserves, other unavailable, pending, immature and ownership totals; privacy and watch-only columns; recent transactions). Overview amount labels remove leading formatter padding and use right-aligned columns in both themes, matching DigiDollar balance typography without changing accounting.
 - `optionsdialog.cpp` → node settings dialog (network, wallet, display)
-- `rpcconsole.cpp` → built-in RPC console and peer info panel
+- `rpcconsole.cpp` → built-in RPC console and peer info panel. Its `historyFilter`
+  also suppresses replies for [Paymaster commands carrying payment artifacts](doc/digidollar-paymaster-integration.md#response-handling-for-applications).
 - `paymentserver.cpp` → BIP 21 URI and payment protocol handler
 - `notificator.cpp` → OS-native desktop notifications
 - `splashscreen.cpp` → startup splash with initialization progress

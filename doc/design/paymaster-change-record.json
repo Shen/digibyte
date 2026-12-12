@@ -3,10 +3,10 @@
   "official_baseline": "d7265fb05e26e1e799876bcd526225e4826c3ba8",
   "shared_changes": {
     "src/qt/rpcconsole.cpp": {
-      "purpose": "Protect batch payment arguments and merchant voucher issuance results in the Qt RPC console. The operator approved this shared filter for the sendmanydigidollar integration. Timed unlocks must outlive the requesting Qt worker.",
+      "purpose": "Keep vouchers, PSBTs, private replacement approvals and signed transactions out of the Qt RPC console on send, submission, processing and session lookup. The operator approved this shared filter for the sendmanydigidollar integration. Timed unlocks must outlive the requesting Qt worker.",
       "reused_api": "The existing historyFilter controls command history, nested input redaction and reply suppression. RPCTimerInterface schedules a precise deadline on a persistent QThread.",
-      "ordinary_callers": "Ordinary sendmanydigidollar calls in the Qt console also have their transcript hidden. Authenticated wallet RPC clients still receive the result. Includes ordinary walletpassphrase from the Qt console and other Qt RPC callers.",
-      "regressions": "Check nested batch and issuance commands using synthetic voucher data and an ordinary non-sensitive command. Check short, replaced and cancelled deadlines in paymasterTimedUnlockRelocks and the operating lease in paymasterOperatingUnlock."
+      "ordinary_callers": "Ordinary sendmanydigidollar calls in the Qt console also have their transcript hidden. The five Paymaster submission, processing and session commands also hide replies and errors. Session lists, ordinary DGB commands and authenticated RPC or CLI results are unchanged. Includes ordinary walletpassphrase from the Qt console and other Qt RPC callers.",
+      "regressions": "Check nested batch, issuance, submission, result and session commands in paymasterBatchConsoleRedaction, including argument-free processing, the visible session list and getblockcount. Check short, replaced and cancelled deadlines in paymasterTimedUnlockRelocks and the operating lease in paymasterOperatingUnlock."
     },
     "src/qt/qrimagewidget.cpp": {
       "purpose": "Support the bounded DigiDollar invoice size in the approved receive QR flow. The commitment fields alone exceed the ordinary 255-character URI limit.",

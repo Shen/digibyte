@@ -640,7 +640,9 @@ UniValue FinanceTestSnapshot()
 
 void PaymasterWidgetTests::paymasterBatchConsoleRedaction()
 {
-    for (const std::string command : {"sendmanydigidollar", "issuemerchantpaymastervoucher"}) {
+    for (const std::string command : {"sendmanydigidollar", "issuemerchantpaymastervoucher",
+                                      "submitpaymasterdigidollar", "processpaymasterresult",
+                                      "getdigidollarsendsession", "resolvepaymastersession"}) {
         const std::string input = "help(" + command + "(SYNTHETIC_VOUCHER))";
         std::string result, filtered;
         QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, input, false, &filtered));
@@ -648,6 +650,11 @@ void PaymasterWidgetTests::paymasterBatchConsoleRedaction()
         QVERIFY(filtered.find(command) != std::string::npos);
     }
     std::string result, filtered;
+    // Even a command with no arguments can return a signed transaction.
+    QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, "processpaymastersubmits", false, &filtered));
+    QVERIFY(filtered == "processpaymastersubmits(…)");
+    QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, "listdigidollarsendsessions", false, &filtered));
+    QVERIFY(filtered == "listdigidollarsendsessions");
     QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, "getblockcount", false, &filtered));
     QVERIFY(filtered == "getblockcount");
 }

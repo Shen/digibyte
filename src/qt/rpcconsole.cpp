@@ -81,14 +81,18 @@ const QStringList historyFilter = QStringList()
     << "sethdseed"
     << "signmessagewithprivkey"
     << "signrawtransactionwithkey"
-    // Paymaster calls can contain a one-payment sponsorship capability or a
-    // partially signed transaction. Hide the complete invocation in both the
-    // console transcript and command history.
+    // Arguments or results can carry a voucher, signed PSBT, replacement
+    // approval or transaction, including replies to a session lookup.
     << "requestpaymasterquote"
     << "senddigidollar"
     << "sendmanydigidollar"
     << "issuemerchantpaymastervoucher"
     << "walletprocesspaymasterpsbt"
+    << "submitpaymasterdigidollar"
+    << "processpaymastersubmits"
+    << "processpaymasterresult"
+    << "getdigidollarsendsession"
+    << "resolvepaymastersession"
     << "walletpassphrase"
     << "walletpassphrasechange"
     << "encryptwallet";
