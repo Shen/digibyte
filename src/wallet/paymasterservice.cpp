@@ -65,17 +65,17 @@
 
 namespace wallet::paymaster_app {
 using namespace DigiDollar::Paymaster;
-ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool wait_for_readiness, ExecutionMode mode)
+static ProviderStartResult StartPaymasterImpl(WalletContext& context, CWallet& target, bool wait_for_readiness,
+                                              ExecutionMode mode, const PaymasterId* scheduled_provider)
 {
     CWallet* const wallet = &target;
     const bool automatic_autostart = mode == ExecutionMode::AUTOMATIC;
-    // An explicit operator start ends a previous operator stop hold;
-    // automatic autostart never does.
-    if (!automatic_autostart && context.paymaster) context.paymaster->ReleaseProviderStopHold(wallet->GetName());
-    if (automatic_autostart && context.paymaster && context.paymaster->IsProviderStopHeld(wallet->GetName())) {
-        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_STOPPED_BY_OPERATOR");
-    }
     if (automatic_autostart) {
+        // Avoid starting recovery work for an already stopped wallet. Recheck
+        // after acquiring the transition slot in case a stop intervenes.
+        if (context.paymaster && context.paymaster->IsProviderStopHeld(wallet->GetName())) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_STOPPED_BY_OPERATOR");
+        }
         if (!AutomaticProviderStateIsSynchronized(*wallet)) {
             throw ApplicationError(ErrorKind::WALLET,
                                "PAYMASTER_PROVIDER_SYNCING");
@@ -106,9 +106,25 @@ ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool
             throw ApplicationError(ErrorKind::WALLET,
                                "PAYMASTER_PROVIDER_BUSY");
         }
+        // Only an explicit start owning the transition may lift a stop hold.
+        if (!automatic_autostart) {
+            context.paymaster->ReleaseProviderStopHold(wallet->GetName());
+        } else if (context.paymaster->IsProviderStopHeld(wallet->GetName())) {
+            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_STOPPED_BY_OPERATOR");
+        }
     }
     const ProviderReadiness readiness =
         GetProviderReadiness(*wallet, context, !automatic_autostart);
+    // A stop or policy update may have completed since the scheduler's
+    // observation. Recheck saved autostart and the one-shot request under
+    // the same guard that protects publication and start completion.
+    if (scheduled_provider &&
+        (!start_guard || guarded_identity.provider_id != *scheduled_provider ||
+         !readiness.have_identity || readiness.identity.provider_id != *scheduled_provider ||
+         !readiness.have_settings || !readiness.settings.enabled ||
+         (!readiness.settings.autostart && !context.paymaster->HasRequestedProviderStart(wallet->GetName(), *scheduled_provider)))) {
+        throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_STOPPED_BY_OPERATOR");
+    }
     if (wait_for_readiness) {
         if (!readiness.have_settings || !readiness.settings.enabled || !readiness.wallet_eligible ||
             !start_guard || !context.paymaster->RequestProviderStart(wallet->GetName(), readiness.identity.provider_id)) {
@@ -244,6 +260,11 @@ ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool
     return result;
 }
 
+ProviderStartResult StartPaymaster(WalletContext& context, CWallet& target, bool wait_for_readiness, ExecutionMode mode)
+{
+    return StartPaymasterImpl(context, target, wait_for_readiness, mode, /*scheduled_provider=*/nullptr);
+}
+
 ProviderStopResult StopPaymaster(WalletContext& context, CWallet& target, bool persistent, bool pause_setup)
 {
     if (pause_setup && !persistent) {
@@ -372,7 +393,8 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
         }
 
         try {
-            const ProviderStartResult result = StartPaymaster(context, wallet, false, ExecutionMode::AUTOMATIC);
+            const ProviderStartResult result = StartPaymasterImpl(context, wallet, false, ExecutionMode::AUTOMATIC,
+                                                                  &identity.provider_id);
             running = result.running;
             if (!running) {
                 std::string error{"PAYMASTER_PROVIDER_NOT_READY"};
@@ -389,6 +411,7 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
             }
         } catch (const ApplicationError& failure) {
             const std::string& error = failure.code;
+            if (error == "PAYMASTER_PROVIDER_STOPPED_BY_OPERATOR") return;
             manager->SetProviderServiceStatus(
                 wallet.GetName(),
                 error == "PAYMASTER_WALLET_LOCKED"
