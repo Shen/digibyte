@@ -3059,6 +3059,10 @@ QString ProviderOverview::formatActivityResult(const UniValue& result, bool subm
         type_description = tr("recovery-provider request");
     } else if (view.message_type == QLatin1String("recovery_submit")) {
         type_description = tr("recovery submission");
+    } else if (view.message_type == QLatin1String("provider_first_signature")) {
+        type_description = tr("provider-first signature request");
+    } else if (view.message_type == QLatin1String("provider_first_cancel")) {
+        type_description = tr("provider-first cancellation");
     } else if (view.message_type == QLatin1String("submit") ||
                (view.message_type.isEmpty() && submitted_payment)) {
         type_description = tr("submitted payment");
@@ -3079,7 +3083,9 @@ QString ProviderOverview::formatActivityResult(const UniValue& result, bool subm
         }
     } else {
         lines.push_back(tr("Processed one %1.").arg(type_description));
-        if (!view.queued.has_value()) {
+        if (view.message_type == QLatin1String("provider_first_cancel") && view.queued == false) {
+            lines.push_back(tr("This cancellation requires no reply to the client."));
+        } else if (!view.queued.has_value()) {
             lines.push_back(tr("The provider response delivery status was not reported. See the technical result."));
         } else {
             lines.push_back(*view.queued
@@ -3154,9 +3160,9 @@ void ProviderOverview::processActivitySubmit()
     m_panel.setRpcBusyState(true);
     const auto answer = PaymasterWidgetImpl::askPlainTextQuestion(
             widget(), tr("Process one submitted Paymaster payment?"),
-            tr("Core will validate one waiting client-signed submission. If it exactly "
-               "matches the durable authorization, this action may sign provider inputs, "
-               "spend reserved DGB within your safety policy, and broadcast the transaction.\n\n"
+            tr("Core will check one payment, recovery, or cancellation against the saved authorization. "
+               "In a provider-first payment, Core may sign before the client and reserve funds until settlement. "
+               "For a client-signed transaction, Core may spend reserved DGB within your safety policy and broadcast the transaction.\n\n"
                "Continue?"));
     if (generation != m_panel.walletGeneration()) return;
     m_panel.setRpcBusyState(false);
@@ -4086,19 +4092,19 @@ void ProviderOverview::buildActivity(PageBindings& pages)
     activity_layout->addWidget(m_request_processing_group);
 
     m_submit_processing_group = new QGroupBox(
-        tr("2. Complete one submitted payment"), activity);
+        tr("2. Process one submission"), activity);
     m_submit_processing_group->setObjectName("paymasterManualSubmitGroup");
     auto* submit_layout = new QVBoxLayout(m_submit_processing_group);
     auto* submit_explanation = new QLabel(tr(
-        "Handles one client-signed payment or recovery submission. Core revalidates the "
-        "exact authorized transaction before signing provider inputs. A successful action "
-        "can spend reserved provider DGB, commit the transaction durably, and broadcast it."),
+        "Handles one client-signed payment or recovery, provider-first signature request, or cancellation. "
+        "Core checks the saved authorization before signing. A provider-first signature can keep funds reserved "
+        "after expiry. Completing a transaction can spend reserved provider DGB and broadcast the payment."),
         m_submit_processing_group);
     submit_explanation->setObjectName("paymasterSubmitProcessingExplanation");
     submit_explanation->setWordWrap(true);
     submit_layout->addWidget(submit_explanation);
     m_process_submits = new QPushButton(
-        tr("Review and process one submitted payment…"), m_submit_processing_group);
+        tr("Review and process one submission…"), m_submit_processing_group);
     m_process_submits->setObjectName("paymasterProcessOneSubmit");
     submit_layout->addWidget(m_process_submits, 0, Qt::AlignLeft);
     activity_layout->addWidget(m_submit_processing_group);

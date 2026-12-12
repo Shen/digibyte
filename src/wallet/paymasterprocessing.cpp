@@ -1345,6 +1345,7 @@ ProviderProcessingResult ProcessProviderFirstSignatureSubmit(
     std::string error;
     std::vector<unsigned char> response_bytes;
     const bool cancel{approval.action == ProviderFirstAction::CANCEL};
+    const char* message_type = cancel ? "provider_first_cancel" : "provider_first_signature";
     if (!store.CommitProviderFirstSignature(approval, nullptr, genesis, GetTime(), response_bytes, error)) {
         if (error == "PAYMASTER_INVALID_PROVIDER_FIRST_APPROVAL" ||
             error == "PAYMASTER_PROVIDER_FIRST_QUOTE_MISMATCH" ||
@@ -1353,7 +1354,7 @@ ProviderProcessingResult ProcessProviderFirstSignatureSubmit(
             error == "PAYMASTER_PROVIDER_FIRST_INVALID_INPUT_APPROVAL" ||
             error == "PAYMASTER_PROVIDER_FIRST_RESPONSE_MISMATCH" ||
             (cancel && error == "PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST")) {
-            return RejectProviderMessage(manager, direct, error, "provider_first_signature");
+            return RejectProviderMessage(manager, direct, error, message_type);
         }
         if (error != "PAYMASTER_PROVIDER_FIRST_SIGNATURE_REQUIRED") {
             throw ApplicationError(ErrorKind::WALLET, error);
@@ -1377,7 +1378,7 @@ ProviderProcessingResult ProcessProviderFirstSignatureSubmit(
         LOCK(wallet.cs_wallet);
         LOCK(cs_main);
         if (!TemplateInputsAvailable(wallet, *trusted.psbt.tx)) {
-            return RejectProviderMessage(manager, direct, "PAYMASTER_TEMPLATE_INPUT_UNAVAILABLE", "provider_first_signature");
+            return RejectProviderMessage(manager, direct, "PAYMASTER_TEMPLATE_INPUT_UNAVAILABLE", message_type);
         }
         const int64_t signing_time{GetTime()};
         // Run the durable gate again under the signing lock. A replay can
@@ -1429,7 +1430,7 @@ ProviderProcessingResult ProcessProviderFirstSignatureSubmit(
 
     ProviderProcessingResult result;
     result.disposition = ProviderProcessingDisposition::PROCESSED;
-    result.message_type = cancel ? "provider_first_cancel" : "provider_first_signature";
+    result.message_type = message_type;
     result.request_id = approval.request_id;
     result.session_id = approval.session_id;
     result.provider_id = approval.provider_id;
