@@ -79,6 +79,9 @@ for the selected signing order. Reordering the JSON keys resumes the order.
 Changing an amount or destination needs a new request and approval. Reconcile
 every output against the same confirmed `txid`. Each contacted quote provider
 learns the complete recipient group.
+When the saved order is readable, `listdigidollarsendsessions` includes
+`is_batch`. Qt lists batch work as RPC-managed and leaves its single-payment
+form available. A missing flag gives no proof of the original order type.
 
 ### Provider-first signing
 
@@ -129,7 +132,11 @@ Pass the same address and cent amount as the link and supply `invoice_uri` and
 `merchant_voucher` with `fee_mode: paymaster` and
 `signing_order: provider_first`. Prepare with `prepare_only: true`, review the
 returned terms, then repeat the exact request with its
-`authorization_commitment`.
+`authorization_commitment`. A known discounted fee above the customer's
+ceiling fails locally before voucher submission. On replay,
+`resume_order.merchant_voucher_required=true` means the caller must supply
+the original invoice and private voucher again. The wallet never returns
+the private voucher in the order.
 
 For a merchant batch, supply `recipients` as an array of
 `{"address":"DD_FIRST","amount_cents":100}` entries to
@@ -208,6 +215,17 @@ wallet broadcasting and a ready node. High privacy remains unavailable for
 publication because the current Dandelion relay can fall back to ordinary
 relay. Use the session status to check for confirmation.
 
+For provider-first orders, check `resolvepaymastersession` with `refresh`.
+Two entries in `allowed_actions` describe the next step without granting a
+new signature or adding a resolve method.
+
+* `resume_provider_signature` means the wallet has validated the saved
+  approval and still needs the provider response. Repeat the original send
+  with that exact commitment. A prepare-only call cannot collect the response.
+* `unlock_to_publish` means the response passed preflight while the wallet
+  was locked. Review the payment and unlock for publication. Core repeats
+  preflight before signing. An already finalized retry needs no new signature.
+
 On Regtest, enable **Paymaster signs first** in the advanced Qt options,
 then select a compatible offer. After the provider's signature arrives, use
 **Publish payment** when Core offers the action. The confirmation shows the
@@ -233,10 +251,12 @@ selection and honors explicit selected inputs.
 new `auto` request with suitable own DGB, Core returns
 `PAYMASTER_AUTO_DIRECT_REQUIRES_EXPLICIT_DGB` before payment signing. Use a separate
 ordinary send with only `{"fee_mode":"dgb"}` as options, removing Paymaster
-authorization and selection fields. That ordinary
+authorization and selection fields, including `request_id`. That ordinary
 API does not provide Paymaster request-ID idempotency; reconcile a lost reply
 before retrying it. Without suitable DGB, `auto` can prepare the collaborative
-flow below. An existing collaborative `auto` session always resumes its saved
+flow below. If the direct plan also leaves change below the minimum DD
+output, only an offer that absorbs that exact remainder within the fee cap
+can qualify. An existing collaborative `auto` session always resumes its saved
 order, including after the wallet receives DGB.
 
 1. Persist a canonical lowercase UUID `request_id` and complete order before

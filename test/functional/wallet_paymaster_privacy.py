@@ -77,6 +77,17 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert_raises_rpc_error(-4, "PAYMASTER_AUTHORIZATION_COMMITMENT_REQUIRED",
                                 client.walletprocesspaymasterpsbt, unsigned)
         assert_equal(wait_for_paymaster_idle(self, provider.processpaymastersubmits)["processed"], False)
+        lookup = {"request_id": request}
+        before = client.resolvepaymastersession(lookup, "refresh")
+        assert "resume_provider_signature" not in before["allowed_actions"]
+        assert "unlock_to_publish" not in before["allowed_actions"]
+        assert not client.walletprocesspaymasterpsbt(unsigned, approval).get("processed")
+        waiting = client.resolvepaymastersession(lookup, "refresh")
+        assert_equal(waiting["attempt"]["authorization_commitment"], approval)
+        assert_equal(waiting["attempt"]["authorization_accepted"], True)
+        assert "resume_provider_signature" in waiting["allowed_actions"], waiting
+        assert "publish" not in waiting["allowed_actions"]
+        assert "unlock_to_publish" not in waiting["allowed_actions"]
         signed = {}
 
         def have_provider_signature():
@@ -116,6 +127,8 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             client = client_node.get_wallet_rpc("client")
             blocked = client.resolvepaymastersession(lookup, "refresh")
             assert "publish" not in blocked["allowed_actions"], blocked
+            assert "unlock_to_publish" not in blocked["allowed_actions"]
+            assert "resume_provider_signature" not in blocked["allowed_actions"]
             assert "abandon_unsigned" in blocked["allowed_actions"], blocked
             assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
                                     client.resolvepaymastersession, lookup, "publish", options)
@@ -124,8 +137,21 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             self.connect_nodes(1, 0)
             client = client_node.get_wallet_rpc("client")
             merchant = client_node.get_wallet_rpc("merchant")
+        if self.options.publish_provider_first and not self.options.sponsored:
+            # Simulate the temporary signing unlock ending after the provider reply.
+            client.walletlock()
+            locked = client.resolvepaymastersession(lookup, "refresh")
+            assert "unlock_to_publish" in locked["allowed_actions"], locked
+            assert "publish" not in locked["allowed_actions"]
+            assert "resume_provider_signature" not in locked["allowed_actions"]
+            assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
+                                    client.resolvepaymastersession, lookup, "publish", options)
+            assert_equal(client.getwalletinfo()["unlocked_until"], 0)
+            client.walletpassphrase("provider-first-test", 120)
         status = client.resolvepaymastersession(lookup, "refresh")
         assert "publish" in status["allowed_actions"], status
+        assert "unlock_to_publish" not in status["allowed_actions"]
+        assert "resume_provider_signature" not in status["allowed_actions"]
         assert "abandon_unsigned" in status["allowed_actions"], status
         assert_equal(self.nodes[1].getrawmempool(), [])
         assert_raises_rpc_error(-4, "PAYMASTER_AUTHORIZATION_COMMITMENT_MISMATCH",
@@ -235,6 +261,9 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
 
         request = "550e8400-e29b-41d4-a716-446655440070"
         if self.options.provider_first or self.options.publish_provider_first or self.options.dandelion_publish:
+            if self.options.publish_provider_first and not self.options.sponsored:
+                client.encryptwallet("provider-first-test")
+                client.walletpassphrase("provider-first-test", 120)
             balances = self.balances(provider, client, merchant)
             selected, approval = self.exchange_provider_first(provider, client, merchant, offer, request, pool)
             if self.options.publish_provider_first or self.options.dandelion_publish:

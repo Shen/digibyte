@@ -150,6 +150,7 @@ struct PaymasterSessionObservation {
 };
 
 enum class ClientAuthorizationState { NONE, ACCEPTED_UNSIGNED, CLOSED_UNSIGNED, SIGNED, FINAL };
+enum class ClientProviderFirstStep { UNAVAILABLE, AWAIT_RESPONSE, UNLOCK_TO_PUBLISH, PUBLISH };
 
 struct ClientFeeReplacementReview {
     uint256 predecessor_txid;
@@ -455,7 +456,7 @@ public:
     bool StoreClientProviderFirstResponse(
         const uint256& attempt_id, const DigiDollar::Paymaster::ProviderFirstSignatureResponse& response,
         int64_t now, std::string& error);
-    bool CanPublishClientProviderFirstPayment(const DigiDollar::Paymaster::PaymentSession& session,
+    ClientProviderFirstStep GetClientProviderFirstStep(const DigiDollar::Paymaster::PaymentSession& session,
         const DigiDollar::Paymaster::ProviderAttempt& attempt, int64_t now) const;
     /** Sign under the cancellation lock and commit the exact final before its
      * transaction ID can be handed to the node's durable execution path. */

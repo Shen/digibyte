@@ -1776,6 +1776,7 @@ namespace {
 struct ProviderFirstClientSigning {
     CollaborativePSBTTemplate trusted_template;
     PartiallySignedTransaction provider_psbt;
+    bool awaiting_response{false};
     int64_t deadline{0};
     ClientFeeLedger ledger;
     bool write_ledger{false};
@@ -1804,10 +1805,6 @@ bool PrepareProviderFirstClientSigning(CWallet& wallet, WalletBatch& batch, cons
         error = "PAYMASTER_WALLET_BROADCAST_DISABLED";
         return false;
     }
-    if (wallet.IsLocked()) {
-        error = "PAYMASTER_WALLET_LOCKED";
-        return false;
-    }
     auto* node = wallet.chain().context();
     if (!node || !node->connman || !node->connman->GetNetworkActive() ||
         !node->chainman || !wallet.chain().isReadyToBroadcast()) {
@@ -1822,13 +1819,20 @@ bool PrepareProviderFirstClientSigning(CWallet& wallet, WalletBatch& batch, cons
     }
     ProviderFirstSignatureResponse response;
     const auto status{batch.ReadPaymasterProviderFirstResponse(attempt.commit_key, response)};
-    if (status != DatabaseReadStatus::FOUND) {
-        error = status == DatabaseReadStatus::NOT_FOUND ? "PAYMASTER_PROVIDER_FIRST_RESPONSE_PENDING"
-                                                       : "PAYMASTER_PROVIDER_FIRST_RESPONSE_CONFLICT";
-        return false;
-    }
     PaymasterQuoteRequest request;
     PaymasterQuoteResponse quote;
+    if (status == DatabaseReadStatus::NOT_FOUND) {
+        ProviderFirstSignatureRequest approval;
+        if (!LoadClientProviderFirstApproval(batch, session, attempt, approval, now, request, quote,
+                                             signing.trusted_template, error)) return false;
+        signing.awaiting_response = true;
+        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_PENDING";
+        return false;
+    }
+    if (status != DatabaseReadStatus::FOUND) {
+        error = "PAYMASTER_PROVIDER_FIRST_RESPONSE_CONFLICT";
+        return false;
+    }
     if (!ValidateClientProviderFirstResponse(batch, session, attempt, response, now, request, quote,
             signing.trusted_template, error) ||
         !DecodeRawPSBT(signing.provider_psbt, MakeByteSpan(response.provider_psbt), error) ||
@@ -1888,14 +1892,17 @@ bool PrepareProviderFirstClientSigning(CWallet& wallet, WalletBatch& batch, cons
 }
 } // namespace
 
-bool PaymasterStore::CanPublishClientProviderFirstPayment(const PaymentSession& session,
+ClientProviderFirstStep PaymasterStore::GetClientProviderFirstStep(const PaymentSession& session,
     const ProviderAttempt& attempt, int64_t now) const
 {
     LOCK(m_wallet.cs_wallet);
     WalletBatch batch{m_wallet.GetDatabase()};
     ProviderFirstClientSigning signing;
     std::string error;
-    return PrepareProviderFirstClientSigning(m_wallet, batch, session, attempt, now, signing, error);
+    if (!PrepareProviderFirstClientSigning(m_wallet, batch, session, attempt, now, signing, error)) {
+        return signing.awaiting_response ? ClientProviderFirstStep::AWAIT_RESPONSE : ClientProviderFirstStep::UNAVAILABLE;
+    }
+    return m_wallet.IsLocked() ? ClientProviderFirstStep::UNLOCK_TO_PUBLISH : ClientProviderFirstStep::PUBLISH;
 }
 
 bool PaymasterStore::CommitClientProviderFirstPayment(const std::string& request_id, const uint256& manifest_id,
@@ -1926,6 +1933,12 @@ bool PaymasterStore::CommitClientProviderFirstPayment(const std::string& request
     if (!CheckClientRestoreUncertainty(session, restore_uncertain, error)) return false;
     if (restore_uncertain) {
         error = "PAYMASTER_CLIENT_RESTORE_AUTHORIZATION_UNCERTAIN";
+        return false;
+    }
+    // Read-only preflight can report the need to unlock. Signing always
+    // requires an unlocked wallet and repeats every check under the lock.
+    if (m_wallet.IsLocked()) {
+        error = "PAYMASTER_WALLET_LOCKED";
         return false;
     }
     LOCK(cs_main);

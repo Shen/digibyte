@@ -482,12 +482,12 @@ bool LoadClientSessionView(PaymasterStore& store,
         session.state == SessionState::AUTHORIZED;
     // An empty draft can resume preparation without granting payment authority.
     // Bound unsigned work must pass the same firewall as signing and release.
+    ClientAuthorizationState authorization{ClientAuthorizationState::NONE};
     if (view.artifact == "none" && early_session && !view.recovery &&
         (!session.attempt_ids.empty() || !session.user_inputs.empty())) {
         if (summary_only) {
             if (!store.CheckClientSessionSummaryEvidence(session, error)) return false;
         } else if (view.attempt) {
-            ClientAuthorizationState authorization;
             if (!store.GetClientAuthorizationState(session, *view.attempt, now, authorization, error)) return false;
         } else if (!store.ValidateUnsignedClientSession(session, error)) return false;
     }
@@ -532,10 +532,24 @@ bool LoadClientSessionView(PaymasterStore& store,
              std::all_of(attempts.begin(), attempts.end(), IsUnsignedAttempt))) {
             view.allowed_actions.push_back("abandon_unsigned");
         }
-        if (view.attempt && view.attempt->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST &&
-            (view.has_retriable_final ||
-             (!restore_uncertain && store.CanPublishClientProviderFirstPayment(session, *view.attempt, now)))) {
-            view.allowed_actions.push_back("publish");
+        if (view.attempt && view.attempt->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
+            if (view.has_retriable_final) {
+                view.allowed_actions.push_back("publish");
+            } else if (!restore_uncertain && authorization == ClientAuthorizationState::ACCEPTED_UNSIGNED) {
+                switch (store.GetClientProviderFirstStep(session, *view.attempt, now)) {
+                case ClientProviderFirstStep::AWAIT_RESPONSE:
+                    view.allowed_actions.push_back("resume_provider_signature");
+                    break;
+                case ClientProviderFirstStep::UNLOCK_TO_PUBLISH:
+                    view.allowed_actions.push_back("unlock_to_publish");
+                    break;
+                case ClientProviderFirstStep::PUBLISH:
+                    view.allowed_actions.push_back("publish");
+                    break;
+                case ClientProviderFirstStep::UNAVAILABLE:
+                    break;
+                }
+            }
         }
         if (view.attempt && view.artifact == "user_psbt" &&
             (view.attempt->retry_until <= 0 || now <= view.attempt->retry_until)) {

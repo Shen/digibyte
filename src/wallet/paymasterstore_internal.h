@@ -113,6 +113,10 @@ bool CheckIndexedClientAuthorizationEvidence(WalletBatch& batch, const PaymentSe
 /** Historical acceptance binding; expiry now never invalidates an old proof.
  * This predicate alone does not establish an active attempt or permit signing. */
 bool HasAcceptedClientManifest(const ProviderAttempt& attempt, int64_t observation_time);
+bool LoadClientProviderFirstApproval(WalletBatch& batch, const PaymentSession& session,
+    const ProviderAttempt& attempt, ProviderFirstSignatureRequest& approval,
+    int64_t now, PaymasterQuoteRequest& quote_request, PaymasterQuoteResponse& quote_response,
+    CollaborativePSBTTemplate& trusted, std::string& error);
 /** Recheck the accepted approval and the exact authenticated provider-only
  * PSBT. The observation time applies to the reply, not to new USER signing. */
 bool ValidateClientProviderFirstResponse(WalletBatch& batch, const PaymentSession& session,

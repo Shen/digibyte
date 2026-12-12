@@ -1429,28 +1429,40 @@ bool PaymasterStore::AcceptClientAuthorization(
     return true;
 }
 
-bool paymaster_store::internal::ValidateClientProviderFirstResponse(
+bool paymaster_store::internal::LoadClientProviderFirstApproval(
     WalletBatch& batch, const PaymentSession& session, const ProviderAttempt& attempt,
-    const ProviderFirstSignatureResponse& response, int64_t now, PaymasterQuoteRequest& quote_request,
+    ProviderFirstSignatureRequest& approval, int64_t now, PaymasterQuoteRequest& quote_request,
     PaymasterQuoteResponse& quote_response, CollaborativePSBTTemplate& trusted, std::string& error)
 {
-    ProviderFirstSignatureRequest approval;
     if (attempt.version != ProviderAttempt::PROVIDER_FIRST_VERSION || session.provider_side ||
         session.session_id != attempt.session_id || session.user_inputs != attempt.client_manifest.user_dd_inputs ||
         session.canonical_request_hash != attempt.client_manifest.canonical_request_hash ||
         std::count(session.attempt_ids.begin(), session.attempt_ids.end(), attempt.attempt_id) != 1 ||
         !HasAcceptedClientManifest(attempt, now) || attempt.client_manifest_accepted_at > session.updated_at ||
         batch.ReadPaymasterProviderFirstApproval(attempt.commit_key, approval) != DatabaseReadStatus::FOUND ||
-        approval.client_manifest_id != attempt.accepted_client_manifest_id) {
+        approval.action != ProviderFirstAction::APPROVE || approval.client_manifest_id != attempt.accepted_client_manifest_id) {
         error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
         return false;
     }
     if (!LoadAttemptAuthorizationArtifacts(attempt, quote_request, quote_response, trusted, error) ||
         !ValidateClientAuthorizationManifest(attempt.client_manifest, quote_request.intent, quote_response.quote,
                                              attempt.capacity_snapshot, trusted, error) ||
-        response.signed_at >= attempt.capacity_snapshot.expires_at ||
         !ValidateProviderFirstApprovalAgainstTemplate(approval, quote_request.intent, quote_response.quote,
-                                                      trusted, attempt.client_manifest_accepted_at, error) ||
+                                                      trusted, attempt.client_manifest_accepted_at, error)) {
+        if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
+        return false;
+    }
+    return true;
+}
+
+bool paymaster_store::internal::ValidateClientProviderFirstResponse(
+    WalletBatch& batch, const PaymentSession& session, const ProviderAttempt& attempt,
+    const ProviderFirstSignatureResponse& response, int64_t now, PaymasterQuoteRequest& quote_request,
+    PaymasterQuoteResponse& quote_response, CollaborativePSBTTemplate& trusted, std::string& error)
+{
+    ProviderFirstSignatureRequest approval;
+    if (!LoadClientProviderFirstApproval(batch, session, attempt, approval, now, quote_request, quote_response, trusted, error) ||
+        response.signed_at >= attempt.capacity_snapshot.expires_at ||
         !ValidateProviderFirstSignatureResponse(response, approval, quote_request.intent, quote_response.quote,
                                                attempt.provider_identity_key, trusted, now, error)) {
         if (error.empty()) error = "PAYMASTER_PROVIDER_FIRST_INVALID_RESPONSE";
