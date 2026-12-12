@@ -40,8 +40,9 @@ bool WritePaymasterProviderBackupReminder(WalletBatch& batch,
                                           std::string& error)
 {
     ProviderBackupStatus status;
-    if (!batch.ReadPaymasterBackupStatus(status)) {
-        if (batch.HasPaymasterBackupStatus()) {
+    const auto read = batch.ReadPaymasterBackupStatusWithStatus(status);
+    if (read != DatabaseReadStatus::FOUND) {
+        if (read != DatabaseReadStatus::NOT_FOUND) {
             error = "PAYMASTER_INVALID_BACKUP_STATUS";
             return false;
         }
@@ -343,6 +344,16 @@ bool CreatePaymasterIdentity(CWallet& wallet,
     return false;
 }
 
+static bool StoreStandaloneBackupStatus(const CWallet& wallet, const ProviderBackupStatus& status,
+                                        bool overwrite, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (WalletBatch{wallet.GetDatabase()}.WritePaymasterBackupStatus(status, overwrite)) return true;
+    error = PaymasterCheckpointIntentMayBeCommitted(wallet.GetDatabase())
+        ? "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED" : "PAYMASTER_BACKUP_STATUS_DATABASE_WRITE";
+    return false;
+}
+
 bool GetPaymasterProviderBackupStatus(const CWallet& wallet,
                                       ProviderBackupStatus& status,
                                       int64_t now,
@@ -352,11 +363,13 @@ bool GetPaymasterProviderBackupStatus(const CWallet& wallet,
     LOCK(wallet.cs_wallet);
     WalletBatch batch{wallet.GetDatabase()};
     ProviderIdentityRecord identity;
-    if (!batch.ReadPaymasterIdentity(identity)) {
-        error = "PAYMASTER_IDENTITY_NOT_FOUND";
+    const auto identity_read = batch.ReadPaymasterIdentityWithStatus(identity);
+    if (identity_read != DatabaseReadStatus::FOUND) {
+        error = identity_read == DatabaseReadStatus::NOT_FOUND ? "PAYMASTER_IDENTITY_NOT_FOUND" : "PAYMASTER_INVALID_IDENTITY";
         return false;
     }
-    if (batch.ReadPaymasterBackupStatus(status)) {
+    const auto read = batch.ReadPaymasterBackupStatusWithStatus(status);
+    if (read == DatabaseReadStatus::FOUND) {
         if (status.genesis_hash != Params().GenesisBlock().GetHash() ||
             status.provider_id != identity.provider_id) {
             error = "PAYMASTER_BACKUP_STATUS_BINDING_MISMATCH";
@@ -364,21 +377,18 @@ bool GetPaymasterProviderBackupStatus(const CWallet& wallet,
         }
         return true;
     }
-    if (batch.HasPaymasterBackupStatus()) {
+    if (read != DatabaseReadStatus::NOT_FOUND) {
         error = "PAYMASTER_INVALID_BACKUP_STATUS";
         return false;
     }
     // Wallets created before the reminder feature have no trustworthy proof
     // of a post-identity backup. Start with a visible, non-blocking reminder.
+    status = {};
     status.genesis_hash = Params().GenesisBlock().GetHash();
     status.provider_id = identity.provider_id;
     status.identity_created_at = identity.created_at;
     status.reminder_updated_at = std::max(identity.created_at, now);
-    if (persist && !batch.WritePaymasterBackupStatus(status, false)) {
-        error = "PAYMASTER_BACKUP_STATUS_DATABASE_WRITE";
-        return false;
-    }
-    return true;
+    return !persist || StoreStandaloneBackupStatus(wallet, status, /*overwrite=*/false, error);
 }
 
 bool MarkPaymasterProviderBackupCompleted(const CWallet& wallet,
@@ -387,19 +397,14 @@ bool MarkPaymasterProviderBackupCompleted(const CWallet& wallet,
 {
     LOCK(wallet.cs_wallet);
     ProviderBackupStatus status;
-    if (!GetPaymasterProviderBackupStatus(wallet, status, now, error)) {
+    if (!GetPaymasterProviderBackupStatus(wallet, status, now, error, /*persist=*/false)) {
         // A wallet without a provider identity has no Paymaster reminder to
         // update; its ordinary backup remains successful.
         return error == "PAYMASTER_IDENTITY_NOT_FOUND";
     }
     status.last_successful_backup_at = std::max(
         status.last_successful_backup_at, now);
-    if (!WalletBatch{wallet.GetDatabase()}.WritePaymasterBackupStatus(status)) {
-        error = "PAYMASTER_BACKUP_STATUS_DATABASE_WRITE";
-        return false;
-    }
-    error.clear();
-    return true;
+    return StoreStandaloneBackupStatus(wallet, status, /*overwrite=*/true, error);
 }
 
 bool AcknowledgePaymasterProviderExternalBackup(CWallet& wallet,
@@ -408,15 +413,10 @@ bool AcknowledgePaymasterProviderExternalBackup(CWallet& wallet,
 {
     LOCK(wallet.cs_wallet);
     ProviderBackupStatus status;
-    if (!GetPaymasterProviderBackupStatus(wallet, status, now, error)) return false;
+    if (!GetPaymasterProviderBackupStatus(wallet, status, now, error, /*persist=*/false)) return false;
     status.external_backup_acknowledged_at = std::max(
         status.external_backup_acknowledged_at, now);
-    if (!WalletBatch{wallet.GetDatabase()}.WritePaymasterBackupStatus(status)) {
-        error = "PAYMASTER_BACKUP_STATUS_DATABASE_WRITE";
-        return false;
-    }
-    error.clear();
-    return true;
+    return StoreStandaloneBackupStatus(wallet, status, /*overwrite=*/true, error);
 }
 
 } // namespace wallet

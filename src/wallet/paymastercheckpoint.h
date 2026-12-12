@@ -75,7 +75,7 @@ bool PaymasterCheckpointJournalIsAbsent(DatabaseBatch& batch);
 /** True while a durable intent exists whose external checkpoint may already
  * have advanced, or whose state cannot be read. Its next load replays the
  * captured rows only against their exact prior bytes, so a write outside that
- * intent must not change a captured manual coin lock or the wallet flags
+ * intent must not change a captured manual coin lock, wallet flags or reminder
  * meanwhile. An intent whose checkpoint provably never advanced returns false:
  * it is discarded and ordinary writes win. Reads the journal row, and the
  * external checkpoint file only when a journal exists. */

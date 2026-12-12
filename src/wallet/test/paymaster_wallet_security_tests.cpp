@@ -1803,6 +1803,15 @@ BOOST_AUTO_TEST_CASE(committed_checkpoint_intent_refuses_manual_lock_and_flag_ch
     BOOST_CHECK(db.m_records == pending);
 
     wallet::CWallet wallet{m_node.chain.get(), "committed-intent-fence", std::move(database)};
+    // A legacy identity can still display its conservative reminder. Even
+    // the implicit creation of a missing status row waits for replay.
+    ProviderBackupStatus reminder;
+    std::string backup_error;
+    BOOST_REQUIRE(GetPaymasterProviderBackupStatus(wallet, reminder, 200001, backup_error, /*persist=*/false));
+    BOOST_CHECK(ProviderBackupRequired(reminder));
+    BOOST_CHECK(!GetPaymasterProviderBackupStatus(wallet, reminder, 200001, backup_error));
+    BOOST_CHECK_EQUAL(backup_error, "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED");
+    BOOST_CHECK(db.m_records == pending);
     {
         LOCK(wallet.cs_wallet);
         WalletBatch batch{wallet.GetDatabase()};
@@ -2879,6 +2888,64 @@ BOOST_AUTO_TEST_CASE(checkpoint_sqlite_commit_failure_retains_independent_high_w
     BOOST_REQUIRE(WalletBatch{*database}.ReadPaymasterSettings(recovered));
     BOOST_CHECK(recovered.enabled == environment.settings.enabled);
     BOOST_CHECK(recovered.policy_hash == environment.settings.policy_hash);
+}
+
+BOOST_AUTO_TEST_CASE(checkpoint_sqlite_backup_preserves_committed_reminder_intent)
+{
+    const auto environment = MakeProviderEnvironment(200000, 2000);
+    const auto path = m_path_root / "backup-intent";
+    const auto backup = m_path_root / "provider.bak";
+    DatabaseOptions options;
+    DatabaseStatus status;
+    bilingual_str database_error;
+    std::string error;
+    {
+        auto database = MakeSQLiteDatabase(path, options, status, database_error);
+        BOOST_REQUIRE_MESSAGE(database, database_error.original);
+        auto& db = *database;
+        wallet::CWallet provider{m_node.chain.get(), "backup-intent", std::move(database)};
+        BOOST_REQUIRE(WalletBatch{db}.WritePaymasterIdentity(environment.identity));
+        BOOST_REQUIRE(MarkPaymasterProviderBackupCompleted(provider, 199999, error));
+        const auto before = SQLiteRecordDigest(db);
+        {
+            SQLiteCommitFailure failure{db.m_db, /*deny_commit=*/2};
+            WalletBatch batch{db};
+            BOOST_REQUIRE(batch.TxnBegin());
+            BOOST_REQUIRE(batch.WritePaymasterSettings(environment.settings));
+            BOOST_REQUIRE(WritePaymasterProviderBackupReminder(batch, environment.identity, 200000, error));
+            BOOST_CHECK(!batch.TxnCommit());
+            BOOST_REQUIRE_EQUAL(failure.denied_commits, 1U);
+        }
+        BOOST_REQUIRE(PaymasterCheckpointIntentMayBeCommitted(db));
+        BOOST_CHECK(SQLiteRecordDigest(db, /*omit_checkpoint_intent=*/true) == before);
+        const auto pending = SQLiteRecordDigest(db);
+        BOOST_CHECK(!provider.BackupWallet(fs::PathToString(backup)));
+        BOOST_CHECK(!fs::exists(backup));
+        BOOST_CHECK(!MarkPaymasterProviderBackupCompleted(provider, 200001, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED");
+        BOOST_CHECK(!AcknowledgePaymasterProviderExternalBackup(provider, 200002, error));
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_CHECKPOINT_REVIEW_REQUIRED");
+        BOOST_CHECK(SQLiteRecordDigest(db) == pending);
+    }
+
+    auto reopened = MakeSQLiteDatabase(path, options, status, database_error);
+    BOOST_REQUIRE_MESSAGE(reopened, database_error.original);
+    wallet::CWallet provider{m_node.chain.get(), "backup-intent", std::move(reopened)};
+    BOOST_REQUIRE(provider.LoadWallet() == DBErrors::LOAD_OK);
+    BOOST_REQUIRE_MESSAGE(CheckPaymasterCheckpoint(provider.GetDatabase(), error), error);
+    ProviderBackupStatus reminder;
+    BOOST_REQUIRE(GetPaymasterProviderBackupStatus(provider, reminder, 200003, error));
+    BOOST_CHECK_EQUAL(reminder.reminder_updated_at, 200000);
+    BOOST_CHECK_EQUAL(reminder.last_successful_backup_at, 199999);
+    BOOST_CHECK_EQUAL(reminder.external_backup_acknowledged_at, 0);
+    BOOST_CHECK(ProviderBackupRequired(reminder));
+    BOOST_REQUIRE(provider.BackupWallet(fs::PathToString(backup)));
+    BOOST_CHECK(fs::exists(backup));
+    BOOST_REQUIRE(AcknowledgePaymasterProviderExternalBackup(provider, 200004, error));
+    BOOST_REQUIRE(GetPaymasterProviderBackupStatus(provider, reminder, 200005, error));
+    BOOST_CHECK(!ProviderBackupRequired(reminder));
+    BOOST_CHECK_EQUAL(reminder.external_backup_acknowledged_at, 200004);
+    BOOST_CHECK_MESSAGE(CheckPaymasterCheckpoint(provider.GetDatabase(), error), error);
 }
 
 BOOST_AUTO_TEST_CASE(checkpoint_sqlite_initial_native_commit_recovers_exact_intent)

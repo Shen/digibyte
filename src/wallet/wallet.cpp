@@ -4038,6 +4038,12 @@ bool CWallet::BackupWallet(const std::string& strDest) const
     // The completion marker must describe the configuration actually copied,
     // including callers through the GUI interface rather than the locked RPC.
     LOCK(cs_wallet);
+    // A restore installs its own guard before load-time journal replay. Never
+    // export a pending intent, even one still awaiting local discard.
+    if (!PaymasterCheckpointJournalIsAbsent(*GetDatabase().MakeBatch())) {
+        WalletLogPrintf("Paymaster checkpoint recovery pending or unreadable. Reload the wallet before backing up.\n");
+        return false;
+    }
     if (!GetDatabase().Backup(strDest)) return false;
     std::string backup_status_error;
     if (!MarkPaymasterProviderBackupCompleted(

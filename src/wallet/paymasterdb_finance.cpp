@@ -907,9 +907,11 @@ bool WalletBatch::WritePaymasterBackupStatus(
     // This is a non-blocking reminder, never financial authority. In
     // particular, recording success AFTER BackupWallet copied the database
     // must not make that otherwise current backup's checkpoint obsolete.
-    // Financial transitions which also update the reminder still track their
-    // other writes in the caller's atomic transaction.
+    // A material change can include this row in its exact checkpoint journal.
+    // Preserve its before-image until replay, including when a legacy wallet
+    // has no reminder yet and a status read would create one.
     return DigiDollar::Paymaster::ValidateProviderBackupStatus(status, error) &&
+           !PaymasterCheckpointIntentMayBeCommitted(*m_batch) &&
            WriteIC(DBKeys::PAYMASTER_BACKUP_STATUS, status, overwrite);
 }
 
