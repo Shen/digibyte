@@ -255,7 +255,8 @@ bool ValidateProviderBudgetLedger(const ProviderBudgetLedger& ledger, std::strin
             reservation.commit_key.IsNull() || !commit_keys.insert(reservation.commit_key).second ||
             reservation.network_fee.value <= 0 ||
             (reservation.HasReplacementLiability()
-                ? (!MoneyRange(reservation.replacement_network_fee.value) ||
+                ? (reservation.state == BudgetReservationState::RELEASED ||
+                   !MoneyRange(reservation.replacement_network_fee.value) ||
                    reservation.replacement_network_fee.value <= reservation.network_fee.value)
                 : reservation.replacement_network_fee.value != 0) ||
             (reservation.HasSettledReplacement()
@@ -1203,6 +1204,10 @@ bool ReleaseProviderBudget(ProviderBudgetLedger& ledger,
     for (ProviderBudgetReservation& reservation : ledger.reservations) {
         if (reservation.commit_key != commit_key) continue;
         if (reservation.state == BudgetReservationState::RELEASED) return true;
+        if (reservation.HasReplacementLiability()) {
+            error = "PAYMASTER_REPLACEMENT_BUDGET_BINDING";
+            return false;
+        }
         if (reservation.state != BudgetReservationState::RESERVED) {
             error = "PAYMASTER_BUDGET_ALREADY_SPENT";
             return false;

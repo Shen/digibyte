@@ -493,6 +493,13 @@ BOOST_AUTO_TEST_CASE(first_replacement_after_disconnect_reopens_only_the_bound_o
     BOOST_CHECK_EQUAL(entry.updated_at, 1003);
     BOOST_CHECK_EQUAL(entry.network_fee.value, 100);
     BOOST_CHECK_EQUAL(entry.OutstandingNetworkFee(), 150);
+    const auto signed_budget = SerializedPaymasterHash(ledger);
+    BOOST_CHECK(!ReleaseProviderBudget(ledger, original, 1004, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_BUDGET_BINDING");
+    BOOST_CHECK(SerializedPaymasterHash(ledger) == signed_budget);
+    auto malformed = ledger;
+    malformed.reservations.front().state = BudgetReservationState::RELEASED;
+    BOOST_CHECK(!ValidateProviderBudgetLedger(malformed, error));
     BOOST_REQUIRE(UpdateProviderReplacementBudget(ledger, original, DGBSatoshis{100}, 1004, error));
     BOOST_CHECK(!bump(151, BudgetReservationState::SPENT));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_REPLACEMENT_BUDGET_BINDING");
