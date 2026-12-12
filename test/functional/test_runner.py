@@ -411,6 +411,8 @@ BASE_SCRIPTS = [
     'wallet_paymaster_failover.py --descriptors --merchant-batch --estimate-network-fee --replaceable',
     'wallet_paymaster_failover.py --descriptors --merchant-batch --estimate-network-fee --fee-replacement',
     'wallet_paymaster_failover.py --descriptors --merchant-batch --estimate-network-fee --fee-replacement=latest',
+    'wallet_paymaster_failover.py --descriptors --merchant-batch --estimate-network-fee --fee-replacement=conflict-before',
+    'wallet_paymaster_failover.py --descriptors --merchant-batch --estimate-network-fee --fee-replacement=conflict-after',
     'wallet_paymaster_rbf_compatibility.py --descriptors',
     'wallet_paymaster_rbf_compatibility.py --descriptors --reject-replacement',
     'wallet_paymaster_privacy.py --descriptors',
