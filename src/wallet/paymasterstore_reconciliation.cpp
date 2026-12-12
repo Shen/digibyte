@@ -597,10 +597,12 @@ bool PaymasterStore::ListClientDurableFinalTransactions(
                                        error)) {
             return false;
         }
-        // A locally observed payment can outlive the provider's replay journal.
-        // Keep it available for exact chain/reorg observation, but never turn
-        // the absence of a signed provider result into rebroadcast authority.
+        // A user-first payment observed on chain without a signed result
+        // is observation-only. Provider-first commits use a separate signed
+        // response, checked with the user authorization before submission in
+        // ValidateClientDurableFinalForBroadcast.
         if (recovery_artifact.txid.IsNull() && observed_attempt &&
+            observed_attempt->SigningOrder() != CollaborativeSigningOrder::PROVIDER_FIRST &&
             !batch.HasPaymasterResult(observed_attempt->commit_key)) continue;
         const ExactFinalArtifact& selected =
             !recovery_artifact.txid.IsNull() ? recovery_artifact : payment_artifact;

@@ -169,6 +169,20 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
             self.connect_nodes(1, 0)
             client = client_node.get_wallet_rpc("client")
             merchant = client_node.get_wallet_rpc("merchant")
+        else:
+            # Only the payer can restore this final. A loaded recipient wallet
+            # can independently resubmit the same transaction during startup.
+            client_node.unloadwallet("merchant", False)
+            for enabled in (0, 1):
+                self.restart_node(1, client_args + ["-persistmempool=0", f"-walletbroadcast={enabled}"])
+                client = client_node.get_wallet_rpc("client")
+                assert "merchant" not in client_node.listwallets()
+                assert_equal(client_node.getconnectioncount(), 0)
+                assert_equal(client_node.getrawmempool(), [published["txid"]] if enabled else [])
+            assert_equal(client_node.getrawtransaction(published["txid"]), published["raw_transaction"])
+            client_node.loadwallet("merchant")
+            merchant = client_node.get_wallet_rpc("merchant")
+            self.connect_nodes(1, 0)
         retried = client.resolvepaymastersession(lookup, "publish", options)
         assert_equal(retried["raw_transaction"], published["raw_transaction"])
         assert_equal(retried["txid"], published["txid"])
