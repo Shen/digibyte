@@ -11,6 +11,7 @@ the private payment protocol, and the resulting transfer is accounted once.
 """
 
 from test_framework.paymaster import (
+    assert_session_unchanged,
     confirm_pool_preparation,
     default_liquidity_policy,
     paymaster_node_args,
@@ -605,7 +606,7 @@ class PaymasterOfferSelectionTest(DigiByteTestFramework):
         assert "abandon_unsigned" in pinned["allowed_actions"], pinned
         assert_raises_rpc_error(-4, "PAYMASTER_SESSION_ACTION_NOT_ALLOWED",
                                 client.resolvepaymastersession, lookup, "fallback")
-        assert_equal(client.resolvepaymastersession(lookup, "refresh"), pinned)
+        assert_session_unchanged(pinned, client.resolvepaymastersession(lookup, "refresh"))
         assert_equal(send_chosen()["authorization_required"], True)
         client.resolvepaymastersession(lookup, "abandon_unsigned")
         wait_for_paymaster_idle(self, lambda: expensive.cancelpaymasterquote(chosen_quote["attempt_id"]))

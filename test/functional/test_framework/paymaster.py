@@ -181,6 +181,18 @@ def value_snapshot(provider_node, provider_wallet, client_wallet,
     )
 
 
+def assert_session_unchanged(before, after):
+    """Compare every session field and check the two RPC observation times separately."""
+    first = before.copy()
+    second = after.copy()
+    earlier = first.pop("observed_at")
+    later = second.pop("observed_at")
+    assert_equal(type(earlier), int)
+    assert_equal(type(later), int)
+    assert 0 < earlier <= later, (earlier, later)
+    assert_equal(second, first)
+
+
 def assert_snapshot_equal(before, after):
     """Assert that a preview or rejected operation moved no value or budget."""
     assert_equal(after.client_dd, before.client_dd)

@@ -22,6 +22,7 @@ from urllib.parse import quote, urlsplit
 
 from test_framework.paymaster import (
     PaymasterFunctionalHarness,
+    assert_session_unchanged,
     assert_snapshot_equal,
     confirm_pool_preparation,
     default_liquidity_policy,
@@ -802,7 +803,7 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
                 other_client.resolvepaymastersession, lookup, "abandon_unsigned")
         assert_equal(other_client.listdigidollarsendsessions()["count"], 0)
         assert_equal(other_client.listpaymasterreservations(), [])
-        assert_equal(client.getdigidollarsendsession(first_lookup), session_before)
+        assert_session_unchanged(session_before, client.getdigidollarsendsession(first_lookup))
         assert_equal(client.listpaymasterreservations(), reservations_before)
         self.nodes[1].unloadwallet("other_client")
 
