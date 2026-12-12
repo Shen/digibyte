@@ -15,6 +15,7 @@ struct PaymasterSessionSnapshot {
     bool reported_final{false};
     bool unsigned_closed{false};
     bool offer_ready_for_review{false};
+    bool merchant_voucher_required{false};
     QString request_id;
     QString session_id;
     QString state;
@@ -118,6 +119,7 @@ public:
     bool requestCancellation();
     bool observeAbsence(const RpcError& error);
     bool acceptReview(const QString& commitment, uint64_t wallet_generation);
+    bool resumeProviderSignature(const QString& commitment);
     void setBusy(bool busy) { m_state.busy = busy; }
     void clearReview();
     void clearRecoveryReview();
@@ -184,6 +186,7 @@ public:
         bool sessionPersisted{false};
         bool unsignedClosed{false};
         bool offerReadyForReview{false};
+        bool merchantVoucherRequired{false};
         bool recoveryActive{false};
         int pollIntervalMs{1500};
         bool allowedActionsKnown{false};

@@ -85,6 +85,12 @@ UniValue RecoveryReturnInputs(const UniValue& recovery, const QString& confirmed
     return inputs;
 }
 
+bool IsProviderFirst(const UniValue& options)
+{
+    const auto& order = options.find_value("signing_order");
+    return order.isStr() && order.get_str() == "provider_first";
+}
+
 UniValue DecodeResumeOrder(const UniValue& session)
 {
     const auto& order = session.find_value("resume_order");
@@ -143,9 +149,16 @@ UniValue DecodeResumeOrder(const UniValue& session)
         options.pushKV("preferred_offer_id", offer);
     }
     if (!signing_order.isNull()) {
-        if (!signing_order.isStr() || signing_order.get_str() != "provider_first") return {};
+        if (!IsProviderFirst(order)) return {};
         options.pushKV("signing_order", signing_order);
     }
+    if (order.exists("merchant_voucher_required") &&
+        (!order.find_value("merchant_voucher_required").isBool() ||
+         (order.find_value("merchant_voucher_required").isTrue() &&
+          (signing_order.isNull() || provider.isNull() || !previous.isNull())))) return {};
+    // senddigidollar cannot replay the Regtest-only requestpaymasterquote
+    // replacement ceiling. Keep status and publication available separately.
+    if (order.exists("maximum_replacement_fee_satoshis")) return {};
     if (!previous.isNull()) {
         if (!previous.isStr() || !IsCanonicalNonNullPaymasterHash(QString::fromStdString(previous.get_str())) ||
             signing_order.isNull() || provider.isNull() || attempts != 1) return {};
@@ -302,6 +315,17 @@ bool SendController::acceptReview(const QString& commitment, uint64_t wallet_gen
     if (wallet_generation != m_state.walletGeneration || m_state.preparationCancelRequested ||
         !IsCanonicalNonNullPaymasterHash(commitment)) return false;
     return m_state.confirmationGuard.HasAcceptedSelection() && commitment == m_state.authorizationCommitment;
+}
+
+bool SendController::resumeProviderSignature(const QString& commitment)
+{
+    // Called only for an explicit retry of Core's previously accepted approval.
+    // Loading a session or running a timer never restores signing permission.
+    if (!allows(QStringLiteral("resume_provider_signature")) || !m_state.observationAvailable ||
+        !IsCanonicalNonNullPaymasterHash(commitment) || commitment != m_state.publicationCommitment ||
+        (!m_state.authorizationCommitment.isEmpty() && commitment != m_state.authorizationCommitment)) return false;
+    m_state.authorizationCommitment = commitment;
+    return true;
 }
 
 void SendController::clearReview()
@@ -581,7 +605,9 @@ SendController::PreparedDecision SendController::preparedReply(const UniValue& r
     }
     if (m_state.activeSendParams.isArray() && !m_state.authorizationCommitment.isEmpty() &&
         m_state.artifact.isEmpty() &&
-        (m_state.sessionState == QLatin1String("AUTHORIZED") || m_state.sessionState == QLatin1String("PENDING_PROVIDER")))
+        (m_state.sessionState == QLatin1String("AUTHORIZED") || m_state.sessionState == QLatin1String("PENDING_PROVIDER") ||
+         (result.find_value("processed").isFalse() && result.find_value("authorization_accepted").isTrue() &&
+          authorization.isFalse() && m_state.sessionState == QLatin1String("AWAITING_USER_SIGNATURE"))))
         return {PreparedEffect::RECONCILE_ARTIFACT, commitment};
     if (!canContinue(true)) {
         m_state.activeSendParams = UniValue{};
@@ -698,6 +724,8 @@ bool IsKnownPaymasterAction(const QString& action)
         action == QStringLiteral("fallback") ||
         action == QStringLiteral("abandon_unsigned") ||
         action == QStringLiteral("publish") ||
+        action == QStringLiteral("unlock_to_publish") ||
+        action == QStringLiteral("resume_provider_signature") ||
         action == QStringLiteral("recover") ||
         action == QStringLiteral("cancel_to_self");
 }
@@ -734,6 +762,7 @@ bool SendController::decodeSnapshot(const UniValue& result,
     snapshot.confirmation_state = read_string(session, "confirmation_state");
     snapshot.recipient = read_string(session, "to_address");
     snapshot.resume_params = DecodeResumeOrder(session);
+    snapshot.merchant_voucher_required = session.find_value("resume_order").find_value("merchant_voucher_required").isTrue();
     if (snapshot.recipient.isEmpty() && snapshot.resume_params.isArray())
         snapshot.recipient = QString::fromStdString(snapshot.resume_params[0].get_str());
     if (!wrapped && snapshot.recipient.isEmpty()) {
@@ -1167,11 +1196,24 @@ bool SendController::decodeSnapshot(const UniValue& result,
                                       (snapshot.attempt_state == QStringLiteral("QUOTED") ||
                                        (result.find_value("authorization_required").isTrue() &&
                                         IsCanonicalNonNullPaymasterHash(read_string(result, "authorization_commitment"))));
-    if (snapshot.allowed_actions.contains(QStringLiteral("publish"))) {
+    const bool publish = snapshot.allowed_actions.contains(QStringLiteral("publish"));
+    const bool unlock = snapshot.allowed_actions.contains(QStringLiteral("unlock_to_publish"));
+    const bool pending = snapshot.allowed_actions.contains(QStringLiteral("resume_provider_signature"));
+    // Generic preparation cannot collect a signature for accepted terms. When
+    // Core cannot currently offer the next step, wait for a fresh observation.
+    if (session.find_value("authorization_accepted").isTrue() &&
+        (publish || unlock || pending || IsProviderFirst(session.find_value("resume_order")))) {
+        snapshot.allowed_actions.removeAll(QStringLiteral("resume"));
+        snapshot.offer_ready_for_review = false;
+    }
+    if (publish || unlock || pending) {
         snapshot.publication_commitment = read_string(session, "authorization_commitment");
         if (!wrapped || !attempt.isObject() || !snapshot.has_costs ||
             !session.find_value("authorization_accepted").isTrue() ||
             !IsCanonicalNonNullPaymasterHash(snapshot.publication_commitment) ||
+            ((unlock || pending) && (publish || (unlock && pending) || snapshot.artifact != QStringLiteral("none") ||
+                snapshot.attempt_state != QStringLiteral("QUOTED") ||
+                (snapshot.state != QStringLiteral("AWAITING_USER_SIGNATURE") && snapshot.state != QStringLiteral("AUTHORIZED")))) ||
             (snapshot.artifact != QStringLiteral("none") && snapshot.artifact != QStringLiteral("final_transaction"))) {
             error = QStringLiteral("publication requires an accepted payment commitment and exact terms");
             return false;
@@ -1223,11 +1265,15 @@ bool SendController::canContinue(bool wallet_available) const
                 m_state.sessionState == QStringLiteral("INPUTS_RESERVED") ||
                 m_state.sessionState == QStringLiteral("AWAITING_USER_SIGNATURE"));
     }
-    // After explicit exact-offer approval, only finish the already signed
-    // artifact. Never infer permission to sign from a restored status snapshot.
-    return commitment.isStr() && !m_state.authorizationCommitment.isEmpty() &&
-           commitment.get_str() == m_state.authorizationCommitment.toStdString() &&
-           m_state.artifact == QStringLiteral("user_psbt") &&
+    if (!commitment.isStr() || m_state.authorizationCommitment.isEmpty() ||
+        commitment.get_str() != m_state.authorizationCommitment.toStdString()) return false;
+    // Only the active, explicitly approved request may collect a late provider
+    // signature. Core must still report that exact approval as pending.
+    if (IsProviderFirst(options)) {
+        return allows(QStringLiteral("resume_provider_signature")) && m_state.artifact == QStringLiteral("none") &&
+               m_state.publicationCommitment == m_state.authorizationCommitment;
+    }
+    return m_state.artifact == QStringLiteral("user_psbt") &&
            (m_state.sessionState == QStringLiteral("AUTHORIZED") ||
             m_state.sessionState == QStringLiteral("PENDING_PROVIDER"));
 }
@@ -1294,6 +1340,11 @@ bool SendController::applySnapshot(const PaymasterSessionSnapshot& snapshot, QSt
     m_state.allowedActionsKnown = snapshot.allowed_actions_known;
     m_state.publicationCommitment = snapshot.publication_commitment;
     m_state.restoredSendParams = snapshot.resume_params;
+    m_state.merchantVoucherRequired = snapshot.merchant_voucher_required;
+    const auto& original = m_state.sendTemplate.isArray() ? m_state.sendTemplate : m_state.restoredSendParams;
+    if (!original.isArray() || original.size() != 7 || !IsProviderFirst(original[6])) {
+        m_state.allowedActions.removeAll(QStringLiteral("resume_provider_signature"));
+    }
     if (!m_state.sendTemplate.isArray() && !m_state.restoredSendParams.isArray()) {
         // Legacy or unreadable replay metadata does not invalidate payment or
         // recovery observations. It only prohibits guessed new preparation.
@@ -1381,6 +1432,8 @@ void SendController::resetSession()
     m_state.preparationCancelRequested = false;
     m_state.sendTemplate = UniValue{};
     m_state.restoredSendParams = UniValue{};
+    m_state.merchantVoucherRequired = false;
+    m_state.publicationCommitment.clear();
     m_state.requestId.clear();
     m_state.sessionId.clear();
     m_state.sessionState.clear();
@@ -1423,6 +1476,7 @@ SendController::FailureDecision SendController::failedReply(const RpcError& erro
     const bool unsigned_preparation = canCancelPreparation() ||
         (m_state.artifact == QLatin1String("none") && allows(QStringLiteral("abandon_unsigned")));
     const auto decision = failure(error, m_state.sessionPersisted, unsigned_preparation);
+    if (error.failed && m_state.merchantVoucherRequired) m_state.sendTemplate = UniValue{};
     if (error.failed) observationFailed();
     if (decision.invalidate_review) {
         clearReview();

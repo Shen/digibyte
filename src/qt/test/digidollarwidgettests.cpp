@@ -1259,6 +1259,17 @@ void DigiDollarWidgetTests::sendSuccessDialogDoesNotPromiseNextBlockConfirmation
              qPrintable(plain));
     QVERIFY2(!plain.contains(QStringLiteral("will be confirmed in the next block"), Qt::CaseInsensitive),
              qPrintable(plain));
+
+    const QString txid(64, QLatin1Char('a'));
+    const QString confirmed = sendWidget.successMessageForTesting(txid, 12.34, true);
+    QVERIFY(confirmed.contains(QStringLiteral("payment confirmed")));
+    QVERIFY(!confirmed.contains(QStringLiteral("pending")));
+    QVERIFY(confirmed.contains(txid));
+    sendWidget.setPrivacy(true);
+    const QString hidden = sendWidget.successMessageForTesting(txid, 12.34, true);
+    QVERIFY(hidden.contains(QStringLiteral("payment confirmed")));
+    QVERIFY(!hidden.contains(txid));
+    QVERIFY(!hidden.contains(QStringLiteral("12")));
 }
 
 void DigiDollarWidgetTests::sendWidgetCoinControlLabelsMirrorDgb()

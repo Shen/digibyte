@@ -1153,7 +1153,11 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
         m_send.view().sessionState == QStringLiteral("CANCELED_SAFE")) {
         return DigiDollarSendWidget::tr("This session is closed. A current payment or recovery confirmation is unavailable.");
     }
-    if (m_send.view().artifact == QStringLiteral("none") && m_send.allows(QStringLiteral("publish"))) {
+    if (m_send.allows(QStringLiteral("resume_provider_signature"))) {
+        return DigiDollarSendWidget::tr("Waiting for the Paymaster to sign the approved offer. Publishing the payment requires separate confirmation.");
+    }
+    if (m_send.view().artifact == QStringLiteral("none") &&
+        (m_send.allows(QStringLiteral("publish")) || m_send.allows(QStringLiteral("unlock_to_publish")))) {
         return DigiDollarSendWidget::tr("The Paymaster has signed. You can publish this payment or cancel it.");
     }
     if (m_send.view().sessionState == QStringLiteral("AWAITING_USER_SIGNATURE")) {
@@ -1329,9 +1333,12 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
         m_send.view().artifact == QStringLiteral("user_psbt") &&
         m_send.view().pendingPhase == QStringLiteral("CLIENT_SIGNATURE_LOCAL") &&
         !completed && core_allows(QStringLiteral("abandon_unsigned"));
+    const bool unlock_to_publish = core_allows(QStringLiteral("unlock_to_publish"));
     const bool ready_to_publish = m_send.view().sessionPersisted && artifact_none && !completed &&
-        core_allows(QStringLiteral("publish")) &&
+        (core_allows(QStringLiteral("publish")) || unlock_to_publish) &&
         IsCanonicalNonNullPaymasterHash(m_send.view().publicationCommitment);
+    const bool provider_pending = m_send.view().sessionPersisted && artifact_none && !completed &&
+        core_allows(QStringLiteral("resume_provider_signature"));
     const bool recovered = m_send.view().confirmationState == QStringLiteral("recovery_confirmed");
     const bool replacement_available = !m_send.view().recoveryInputs.empty() &&
         IsCanonicalNonNullPaymasterHash(m_send.view().providerId);
@@ -1348,7 +1355,12 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Check current status"));
     } else if (ready_to_publish) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::PUBLISH;
-        m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Publish payment…"));
+        m_paymasterPrimaryButton->setText(unlock_to_publish
+            ? DigiDollarSendWidget::tr("Unlock and publish payment…")
+            : DigiDollarSendWidget::tr("Publish payment…"));
+    } else if (provider_pending) {
+        m_paymasterPrimaryAction = PaymasterPrimaryAction::RESUME_PROVIDER_SIGNATURE;
+        m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Resume approved signature request"));
     } else if (exact_offer_reviewable) {
         m_paymasterPrimaryAction = PaymasterPrimaryAction::REVIEW_OFFER;
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Review exact offer"));
@@ -1389,7 +1401,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     const bool no_pending_provider_action =
         m_send.view().pendingPhase.isEmpty() || m_send.view().pendingPhase == QStringLiteral("NONE");
     const bool can_fallback = safe_fallback;
-    const bool can_abandon = have_persisted && artifact_none && (abandon_state || ready_to_publish) &&
+    const bool can_abandon = have_persisted && artifact_none && (abandon_state || ready_to_publish || provider_pending) &&
                              no_pending_provider_action && !completed &&
                              core_allows(QStringLiteral("abandon_unsigned"));
     const bool can_recover = safe_recovery;
@@ -1413,6 +1425,10 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     switch (m_paymasterPrimaryAction) {
     case PaymasterPrimaryAction::PUBLISH:
         primary_allowed = ready_to_publish;
+        break;
+    case PaymasterPrimaryAction::RESUME_PROVIDER_SIGNATURE:
+        primary_allowed = provider_pending && !canContinueActivePaymasterSend();
+        if (!primary_allowed) m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Waiting for Paymaster signature…"));
         break;
     case PaymasterPrimaryAction::REFRESH:
         primary_allowed = !m_send.view().allowedActionsKnown ||
@@ -1459,6 +1475,15 @@ void PaymasterSendWidget::onPaymasterPrimaryAction()
     case PaymasterPrimaryAction::PUBLISH:
         publishPaymasterSession();
         break;
+    case PaymasterPrimaryAction::RESUME_PROVIDER_SIGNATURE:
+        if (m_privacy || m_send.view().busy || canContinueActivePaymasterSend()) return;
+        refreshPaymasterSessionForAction(QStringLiteral("resume_provider_signature"),
+            [guard = QPointer<PaymasterSendWidget>(this), commitment = m_send.view().publicationCommitment] {
+                if (!guard || guard->m_privacy || !guard->m_send.resumeProviderSignature(commitment)) return;
+                guard->executePaymasterTransfer(guard->m_send.view().address, guard->m_send.view().amountCents,
+                    /*allow_unlock=*/false, /*retry_transport=*/true);
+            });
+        break;
     case PaymasterPrimaryAction::REVIEW_OFFER:
     case PaymasterPrimaryAction::RESUME:
         refreshPaymasterSessionForAction(
@@ -1495,8 +1520,10 @@ void PaymasterSendWidget::onPaymasterPrimaryAction()
 void PaymasterSendWidget::publishPaymasterSession()
 {
     if (!m_walletModel || m_privacy || m_send.view().busy) return;
-    refreshPaymasterSessionForAction(QStringLiteral("publish"),
-        [guard = QPointer<PaymasterSendWidget>(this)] {
+    const QString action = m_send.allows(QStringLiteral("unlock_to_publish"))
+        ? QStringLiteral("unlock_to_publish") : QStringLiteral("publish");
+    refreshPaymasterSessionForAction(action,
+        [guard = QPointer<PaymasterSendWidget>(this), action] {
             if (!guard || guard->m_privacy || guard->m_send.view().artifact != QStringLiteral("none")) return;
             const auto token = guard->m_send.replyToken();
             const auto commitment = guard->m_send.view().publicationCommitment;
@@ -1508,7 +1535,7 @@ void PaymasterSendWidget::publishPaymasterSession()
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
             if (!guard || !guard->m_send.accepts(token) || !guard->m_walletModel) return;
             if (answer != QMessageBox::Yes || guard->m_privacy ||
-                !guard->m_send.allows(QStringLiteral("publish")) ||
+                !guard->m_send.allows(action) ||
                 commitment != guard->m_send.view().publicationCommitment) {
                 guard->setPaymasterBusy(false);
                 return;
@@ -1522,9 +1549,16 @@ void PaymasterSendWidget::publishPaymasterSession()
             params.push_back(std::move(lookup));
             params.push_back("publish");
             params.push_back(std::move(options));
+            // Hold the temporary unlock only for publication. Core rechecks
+            // the actual publish action and commitment under the wallet lock.
             guard->executePaymasterRpcAsync("resolvepaymastersession", std::move(params),
                 [guard](UniValue result, QString error) {
                     if (!guard) return;
+                    if (error == QStringLiteral("PAYMASTER_WALLET_UNLOCK_CANCELLED")) {
+                        guard->setPaymasterBusy(false);
+                        guard->refreshPaymasterSessionState();
+                        return;
+                    }
                     if (error.isEmpty() && guard->updatePaymasterSessionView(result, &error)) {
                         const auto completion_token = guard->m_send.replyToken();
                         const bool complete = guard->handleAuthoritativePaymasterCompletion(result);
@@ -1537,7 +1571,7 @@ void PaymasterSendWidget::publishPaymasterSession()
                     guard->setPaymasterBusy(false);
                     guard->showPaymasterWarning(DigiDollarSendWidget::tr("Paymaster publication status unavailable"),
                         DigiDollarSendWidget::tr("Check the payment status before trying again.\n\nTechnical details: %1").arg(error));
-                });
+                }, /*needs_unlock=*/true);
         });
 }
 
@@ -1945,6 +1979,7 @@ void PaymasterSendWidget::discoverPersistedPaymasterSessions(bool user_requested
     m_sessionDiscoveryProgress->show();
     DigiDollarStatus::SetBanner(m_persistedPaymasterSessionsFrame, DigiDollarStatus::Kind::WAITING);
     m_loadPersistedPaymasterSessionButton->setText(DigiDollarSendWidget::tr("Loading transfers…"));
+    m_loadPersistedPaymasterSessionButton->show();
     m_loadPersistedPaymasterSessionButton->setEnabled(false);
     m_form.updateSendButton();
 
@@ -2032,6 +2067,7 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
             std::vector<ListedSession> decoded;
             decoded.reserve(sessions.size());
             QStringList request_ids;
+            bool have_batches{false};
             for (const UniValue& session : sessions.getValues()) {
                 if (!session.isObject()) {
                     failed(QStringLiteral("PAYMASTER_SESSION_LIST_INVALID_ENTRY"));
@@ -2070,7 +2106,17 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
                     failed(QStringLiteral("PAYMASTER_SESSION_LIST_INVALID_ENTRY"));
                     return;
                 }
-                decoded.push_back(std::move(entry));
+                if (session.exists("is_batch") && !session.find_value("is_batch").isBool()) {
+                    failed(QStringLiteral("PAYMASTER_SESSION_LIST_INVALID_ENTRY"));
+                    return;
+                }
+                // This form can only restore single-recipient orders. Keep
+                // batch reservations in Core and leave ordinary DD available.
+                if (session.find_value("is_batch").isTrue()) {
+                    have_batches = true;
+                } else {
+                    decoded.push_back(std::move(entry));
+                }
             }
 
             guard->m_sessionDiscoveryReady = true;
@@ -2079,16 +2125,19 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
             DigiDollarStatus::SetBanner(guard->m_persistedPaymasterSessionsFrame, DigiDollarStatus::Kind::INFO);
             guard->m_persistedPaymasterSessionsFrame->hide();
             guard->m_form.updateSendButton();
-            if (decoded.empty()) return;
-            if (decoded.size() == 1) {
+            if (decoded.empty() && !have_batches) return;
+            if (decoded.size() == 1 && !have_batches) {
                 guard->activatePersistedPaymasterSession(
                     decoded.front().request_id);
                 return;
             }
 
-            guard->m_persistedSessionsStatus->setText(DigiDollarSendWidget::tr("Interrupted Paymaster transfers:"));
+            guard->m_persistedSessionsStatus->setText(have_batches
+                ? DigiDollarSendWidget::tr("Saved batch payments remain protected. Manage them by RPC using listdigidollarsendsessions. Only single payments can be reviewed here.")
+                : DigiDollarSendWidget::tr("Interrupted Paymaster transfers:"));
             guard->m_loadPersistedPaymasterSessionButton->setText(DigiDollarSendWidget::tr("Review selected transfer"));
-            guard->m_persistedPaymasterSessions->show();
+            guard->m_loadPersistedPaymasterSessionButton->setVisible(!decoded.empty());
+            guard->m_persistedPaymasterSessions->setVisible(!decoded.empty());
             guard->m_persistedPaymasterSessions->clear();
             for (const ListedSession& entry : decoded) {
                 const QString amount = entry.amount_cents > 0 ? guard->formatCents(entry.amount_cents) : DigiDollarSendWidget::tr("amount unavailable");
@@ -2880,7 +2929,7 @@ void PaymasterSendWidget::requestPaymasterOffers(bool background)
     preview_options.pushKV("maximum_paymaster_fee_cents", m_feeCapSpin->value());
     preview_options.pushKV("privacy", m_privacyCombo->currentData().toString().toStdString());
     preview_options.pushKV("include_fee_rejected", true);
-    if (m_providerFirstCheck->isChecked()) {
+    if (Params().GetChainType() == ChainType::REGTEST && m_providerFirstCheck->isChecked()) {
         preview_options.pushKV("signing_order", "provider_first");
     }
     const bool subtract_from_amount =
@@ -3089,7 +3138,38 @@ bool PaymasterSendWidget::matchesProviderFirstReplacement(const QString& address
         !m_subtractPaymasterFeeCheck->isChecked() && !sendsAllSpendableDD() && paymasterOnlySelected();
 }
 
-UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, CAmount amount_cents) const
+QString PaymasterSendWidget::requestInvoiceVoucher(const QString& uri, const QString& address, CAmount amount_cents)
+{
+    const auto invoice = PaymasterQt::ParseInvoiceLink(uri);
+    if (!invoice || !invoice->amount || invoice->address != address.toStdString() ||
+        invoice->amount->value != amount_cents) {
+        m_form.showWarning(DigiDollarSendWidget::tr("DigiDollar invoice"),
+            DigiDollarSendWidget::tr("This payment must use the recipient and amount in the invoice."));
+        return {};
+    }
+    const QPointer<PaymasterSendWidget> guard{this};
+    const auto token = m_send.replyToken();
+    bool accepted{false};
+    const QString voucher = QInputDialog::getText(this, DigiDollarSendWidget::tr("Merchant voucher"),
+        DigiDollarSendWidget::tr("Enter the private voucher supplied with this invoice."),
+        QLineEdit::Password, {}, &accepted).trimmed();
+    if (!guard || !m_send.accepts(token) || !accepted) return {};
+    DigiDollar::Paymaster::MerchantVoucher decoded;
+    std::string error;
+    const std::string encoded = voucher.toStdString();
+    const auto script = GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination());
+    if (encoded.size() > DigiDollar::Paymaster::MerchantVoucher::MAX_SERIALIZED_SIZE * 2 ||
+        !IsHex(encoded) || !DigiDollar::Paymaster::DecodeMerchantVoucher(ParseHex(encoded), decoded, error) ||
+        !DigiDollar::Paymaster::ValidateMerchantVoucherReference(decoded, *invoice, script, error)) {
+        m_form.showWarning(DigiDollarSendWidget::tr("Invalid merchant voucher"),
+            DigiDollarSendWidget::tr("The voucher does not match this invoice. The payment was not authorized."));
+        return {};
+    }
+    return voucher;
+}
+
+UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, CAmount amount_cents,
+                                                      const QString& invoice_uri, const QString& voucher) const
 {
     // Keep the exact original order through review, unlock, retries and
     // provider fallback. Re-reading editable controls here can change the
@@ -3107,6 +3187,11 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
             if (key != "prepare_only" && key != "authorization_commitment" && key != "retry_transport") {
                 options.pushKV(key, original[6].find_value(key));
             }
+        }
+        if (m_send.view().merchantVoucherRequired && !m_send.view().sendTemplate.isArray()) {
+            if (invoice_uri.isEmpty() || voucher.isEmpty()) return {};
+            options.pushKV("invoice_uri", invoice_uri.toStdString());
+            options.pushKV("merchant_voucher", voucher.toStdString());
         }
         if (m_send.view().authorizationCommitment.isEmpty())
             options.pushKV("prepare_only", true);
@@ -3155,7 +3240,7 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
         options.pushKV("preferred_provider_id", m_selectedOfferProvider.toStdString());
         options.pushKV("preferred_offer_id", m_selectedOfferId.toStdString());
     }
-    if (invoice || (m_providerFirstCheck->isChecked() && paymasterModeSelected())) {
+    if (invoice || (Params().GetChainType() == ChainType::REGTEST && m_providerFirstCheck->isChecked() && paymasterModeSelected())) {
         options.pushKV("signing_order", "provider_first");
     }
     if (invoice) {
@@ -3275,7 +3360,23 @@ void PaymasterSendWidget::executePaymasterTransfer(
     }
     // Reserve the operation before a wallet-unlock dialog can re-enter the
     // event loop. No Paymaster button or poll may start a second operation.
-    const UniValue send_params = buildPaymasterSendParams(address, amount_cents);
+    QString invoice_uri, voucher;
+    if (m_send.view().merchantVoucherRequired && !m_send.view().sendTemplate.isArray()) {
+        if (m_privacy || !m_send.view().restoredSendParams.isArray()) return;
+        const QPointer<PaymasterSendWidget> lifetime{this};
+        const auto token = m_send.replyToken();
+        setPaymasterBusy(true);
+        bool accepted{false};
+        invoice_uri = QInputDialog::getText(this, DigiDollarSendWidget::tr("Resume merchant payment"),
+            DigiDollarSendWidget::tr("Enter the original DigiDollar invoice link. You will also need its private voucher."),
+            QLineEdit::Normal, {}, &accepted).trimmed();
+        if (!lifetime || !m_send.accepts(token)) return;
+        if (accepted && !m_privacy) voucher = requestInvoiceVoucher(invoice_uri, address, amount_cents);
+        if (!lifetime || !m_send.accepts(token)) return;
+        setPaymasterBusy(false);
+        if (voucher.isEmpty() || m_privacy || !m_walletModel) return;
+    }
+    const UniValue send_params = buildPaymasterSendParams(address, amount_cents, invoice_uri, voucher);
     if (!send_params.isArray() || send_params.size() != 7) {
         reportPaymasterOperationNotStarted(DigiDollarSendWidget::tr(
             "The complete original order is unavailable. Keep this transfer and use its status, safe cancellation or recovery actions; current payment settings cannot reconstruct it."));
@@ -3715,8 +3816,8 @@ bool PaymasterSendWidget::handleAuthoritativePaymasterCompletion(
         }
         setPaymasterNotice(QString{});
         if (m_walletModel) Q_EMIT m_walletModel->digiDollarChanged();
-        if (!current()) return true;
-        m_form.showSuccess(m_send.view().transactionId, completion.recipient_cents / 100.0);
+        if (!current() || observation_revision != m_sessionObservationRevision) return true;
+        m_form.showSuccess(m_send.view().transactionId, completion.recipient_cents / 100.0, /*confirmed=*/true);
         if (!current()) return true;
         m_send.markNoticeShown();
         if (observation_revision != m_sessionObservationRevision) return true;
@@ -4708,7 +4809,8 @@ void PaymasterSendWidget::clearUnsignedPaymasterSession(const QString& previous_
     const auto& state = m_send.view();
     const auto& original = state.restoredSendParams;
     m_providerFirstReplacement.reset();
-    if (original.isArray() && original[6].find_value("signing_order").isStr() &&
+    if (Params().GetChainType() == ChainType::REGTEST && !state.merchantVoucherRequired && !hasInvoiceLink() &&
+        original.isArray() && original[6].find_value("signing_order").isStr() &&
         original[6].find_value("signing_order").get_str() == "provider_first" &&
         !original[6].find_value("subtract_paymaster_fee_from_amount").isTrue() &&
         IsCanonicalNonNullPaymasterHash(state.sessionId) && IsCanonicalNonNullPaymasterHash(state.providerId) &&
@@ -5788,31 +5890,10 @@ void PaymasterSendWidget::send(const QString& address, CAmount amount_cents)
         const QPointer<PaymasterSendWidget> lifetime{this};
         const uint64_t wallet_generation = m_send.view().walletGeneration;
         if (new_request && hasInvoiceLink()) {
-            const auto invoice = PaymasterQt::ParseInvoiceLink(m_invoiceLink);
-            if (!invoice || !invoice->amount || invoice->address != address.toStdString() ||
-                invoice->amount->value != amount_cents) {
-                m_form.showWarning(DigiDollarSendWidget::tr("DigiDollar invoice"),
-                    DigiDollarSendWidget::tr("This payment must use the recipient and amount in the invoice."));
-                return;
-            }
             const QString uri = m_invoiceLink;
-            bool accepted{false};
-            const QString voucher = QInputDialog::getText(this, DigiDollarSendWidget::tr("Merchant voucher"),
-                DigiDollarSendWidget::tr("Enter the private voucher supplied with this invoice."),
-                QLineEdit::Password, {}, &accepted).trimmed();
+            const QString voucher = requestInvoiceVoucher(uri, address, amount_cents);
             if (!lifetime || wallet_generation != m_send.view().walletGeneration ||
-                uri != m_invoiceLink || !canOpenInvoice() || !accepted) return;
-            DigiDollar::Paymaster::MerchantVoucher decoded;
-            std::string error;
-            const std::string encoded = voucher.toStdString();
-            const auto script = GetScriptForDestination(CDigiDollarAddress{invoice->address}.GetDigiDollarDestination());
-            if (encoded.size() > DigiDollar::Paymaster::MerchantVoucher::MAX_SERIALIZED_SIZE * 2 ||
-                !IsHex(encoded) || !DigiDollar::Paymaster::DecodeMerchantVoucher(ParseHex(encoded), decoded, error) ||
-                !DigiDollar::Paymaster::ValidateMerchantVoucherReference(decoded, *invoice, script, error)) {
-                m_form.showWarning(DigiDollarSendWidget::tr("Invalid merchant voucher"),
-                    DigiDollarSendWidget::tr("The voucher does not match this invoice. The payment was not authorized."));
-                return;
-            }
+                uri != m_invoiceLink || !canOpenInvoice() || voucher.isEmpty()) return;
             m_invoiceVoucher = voucher;
         }
         if (new_request && (!preparesPaymasterPayment() || m_privacy) && !showConfirmationDialog(address, amount)) {
@@ -5844,6 +5925,7 @@ void PaymasterSendWidget::resetEntry()
         m_replacementInputs = UniValue{UniValue::VARR};
         m_replacedProvider.clear();
         m_providerFirstReplacement.reset();
+        m_providerFirstCheck->setChecked(false);
     }
     m_paymasterClosureReason.clear();
     setPaymasterNotice(QString{});

@@ -27,6 +27,7 @@
 #include <qt/optionsmodel.h>
 #include <qt/rpcconsole.h>
 #include <qt/paymasterconfirmation.h>
+#include <qt/paymasterinvoice.h>
 #include <qt/paymasteramount.h>
 #include <qt/paymastersendwidget.h>
 #include <qt/paymastersendcontroller.h>
@@ -39,6 +40,7 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/paymasterwallet.h>
 #include <script/standard.h>
+#include <streams.h>
 #include <rpc/server.h>
 #include <support/allocators/secure.h>
 #include <test/util/setup_common.h>
@@ -4747,15 +4749,31 @@ void PaymasterWidgetTests::paymasterClientComposeInputSelection()
     QVERIFY(client->buildPaymasterSendParams(recipient, 900)[6].find_value("send_all_spendable_dd").isFalse());
 }
 
+void PaymasterWidgetTests::paymasterClientProviderFirstPublication_data()
+{
+    QTest::addColumn<bool>("locked");
+    QTest::newRow("unlocked") << false;
+    QTest::newRow("temporary-unlock") << true;
+}
+
 void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
 {
+    QFETCH(bool, locked);
     TestChain100Setup test;
     auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
     test.m_node.wallet_loader = wallet_loader.get();
     m_node.setContext(&test.m_node);
     const auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-client-publication");
+    const SecureString passphrase{"qt-publication-test"};
+    if (locked) QVERIFY(wallet->EncryptWallet(passphrase));
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
+    int unlocks{0};
+    bool allow_unlock{false};
+    QObject::connect(mini_gui.walletModel.get(), &WalletModel::requireUnlock, [&] {
+        ++unlocks;
+        if (allow_unlock) QVERIFY(mini_gui.walletModel->setWalletLocked(false, passphrase));
+    });
 
     DigiDollarSendWidget send_widget(mini_gui.platformStyle.get());
     auto* paymaster = send_widget.findChild<PaymasterSendWidget*>();
@@ -4765,6 +4783,7 @@ void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
     const std::string commitment(64, 'e');
     bool accept{false};
     bool core_allows_publish{true};
+    bool locked_during_publication{false};
     int confirmation_dialogs{0};
     send_widget.setDialogHandlerForTesting(
         [&](QMessageBox::Icon icon, const QString&, const QString&, QMessageBox::StandardButtons,
@@ -4775,8 +4794,10 @@ void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
         });
     paymaster->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
         if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command == "listdigidollarsendsessions") return EmptyPaymasterSessionList();
         if (command != "resolvepaymastersession") throw std::runtime_error("unexpected Paymaster RPC");
         if (params[1].get_str() == "publish") {
+            locked_during_publication = wallet->IsLocked();
             publications.push_back(params);
             return PaymasterSessionView("MEMPOOL", "final_transaction", "MEMPOOL");
         }
@@ -4784,11 +4805,20 @@ void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
         UniValue actions{UniValue::VARR};
         actions.push_back("refresh");
         actions.push_back("abandon_unsigned");
-        if (core_allows_publish) actions.push_back("publish");
+        if (core_allows_publish) actions.push_back(wallet->IsLocked() ? "unlock_to_publish" : "publish");
         result.pushKV("allowed_actions", std::move(actions));
         auto session = result.find_value("session");
         session.pushKV("authorization_commitment", commitment);
         session.pushKV("authorization_accepted", true);
+        auto order = session.find_value("resume_order");
+        order.pushKV("signing_order", "provider_first");
+        if (locked) {
+            order.pushKV("merchant_voucher_required", true);
+            order.pushKV("maximum_provider_attempts", 1);
+            order.pushKV("preferred_provider_id", std::string(64, 'b'));
+            order.pushKV("preferred_offer_id", std::string(64, 'a'));
+        }
+        session.pushKV("resume_order", order);
         result.pushKV("session", std::move(session));
         return result;
     });
@@ -4800,7 +4830,7 @@ void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
         return QMetaObject::invokeMethod(paymaster, "refreshPaymasterSessionState", Qt::DirectConnection);
     };
     QVERIFY(refresh());
-    QCOMPARE(primary->text(), QStringLiteral("Publish payment…"));
+    QCOMPARE(primary->text(), locked ? QStringLiteral("Unlock and publish payment…") : QStringLiteral("Publish payment…"));
     primary->click();
     QCOMPARE(confirmation_dialogs, 1);
     QVERIFY(publications.empty());
@@ -4810,11 +4840,273 @@ void PaymasterWidgetTests::paymasterClientProviderFirstPublication()
     QVERIFY(publications.empty());
     core_allows_publish = accept = true;
     QVERIFY(refresh());
+    QCOMPARE(unlocks, 0);
+    if (locked) {
+        primary->click();
+        QCOMPARE(unlocks, 1);
+        QVERIFY(publications.empty());
+        QVERIFY(wallet->IsLocked());
+        QVERIFY(primary->isEnabled());
+    }
+    allow_unlock = true;
     primary->click();
-    QCOMPARE(confirmation_dialogs, 2);
+    QCOMPARE(confirmation_dialogs, locked ? 3 : 2);
+    QCOMPARE(unlocks, locked ? 2 : 0);
+    QVERIFY(!locked_during_publication);
+    QCOMPARE(wallet->IsLocked(), locked);
     QCOMPARE(publications.size(), size_t{1});
     QCOMPARE(publications.front()[0].find_value("request_id").get_str(), std::string{"00000000-0000-4000-8000-000000000001"});
     QCOMPARE(publications.front()[2].find_value("authorization_commitment").get_str(), commitment);
+}
+
+void PaymasterWidgetTests::paymasterClientBatchDiscoveryLeavesFormAvailable()
+{
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-batch-discovery");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    DigiDollarSendWidget form(gui.platformStyle.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    QVERIFY(client);
+    bool include_single{false};
+    int actions{0};
+    client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue&) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command != "listdigidollarsendsessions") {
+            ++actions;
+            throw std::runtime_error("batch discovery must not activate a single payment");
+        }
+        auto result = EmptyPaymasterSessionList();
+        UniValue sessions{UniValue::VARR};
+        auto entry = PaymasterSessionView("AWAITING_USER_SIGNATURE", "none", "QUOTED", false).find_value("session");
+        entry.pushKV("is_batch", true);
+        entry.pushKV("requested_amount_cents", 325);
+        sessions.push_back(entry);
+        if (include_single) {
+            entry.pushKV("request_id", "00000000-0000-4000-8000-000000000002");
+            entry.pushKV("session_id", std::string(64, '2'));
+            entry.pushKV("is_batch", false);
+            sessions.push_back(entry);
+        }
+        result.pushKV("count", static_cast<int>(sessions.size()));
+        result.pushKV("sessions", std::move(sessions));
+        return result;
+    });
+    form.setWalletModel(gui.walletModel.get());
+    QVERIFY(client->sessionDiscoveryReady());
+    QVERIFY(client->m_send.view().requestId.isEmpty());
+    QVERIFY(client->m_paymasterSessionFrame->isHidden());
+    QVERIFY(!client->m_feeChoicesFrame->isHidden());
+    QVERIFY(client->m_loadPersistedPaymasterSessionButton->isHidden());
+    QVERIFY(client->m_persistedSessionsStatus->text().contains("listdigidollarsendsessions"));
+    include_single = true;
+    client->discoverPersistedPaymasterSessions();
+    QCOMPARE(client->m_persistedPaymasterSessions->count(), 1);
+    QCOMPARE(client->m_persistedPaymasterSessions->currentData().toString(), QStringLiteral("00000000-0000-4000-8000-000000000002"));
+    QVERIFY(!client->m_loadPersistedPaymasterSessionButton->isHidden());
+    QVERIFY(client->m_send.view().requestId.isEmpty());
+    QCOMPARE(actions, 0);
+}
+
+void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
+{
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-provider-signature-resume");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    DigiDollarSendWidget form(gui.platformStyle.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    QVERIFY(client);
+    std::vector<UniValue> sends;
+    const std::string commitment(64, 'd');
+    bool processed{false};
+    int publications{0};
+    client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command == "listdigidollarsendsessions") return EmptyPaymasterSessionList();
+        auto view = PaymasterSessionView("AWAITING_USER_SIGNATURE", "none", "QUOTED");
+        auto session = view.find_value("session");
+        auto order = session.find_value("resume_order");
+        order.pushKV("signing_order", "provider_first");
+        session.pushKV("resume_order", order);
+        session.pushKV("authorization_commitment", commitment);
+        session.pushKV("authorization_accepted", true);
+        session.pushKV("authorization_required", false);
+        if (command == "senddigidollar") {
+            sends.push_back(params);
+            processed = sends.size() > 1;
+            session.pushKV("processed", processed);
+            session.pushKV("queued", !processed);
+            session.pushKV("attempt_state", "QUOTED");
+            return session;
+        }
+        if (command != "resolvepaymastersession" || params[1].get_str() != "refresh") {
+            ++publications;
+            throw std::runtime_error("unexpected mutation");
+        }
+        UniValue actions{UniValue::VARR};
+        actions.push_back("refresh");
+        actions.push_back(processed ? "publish" : "resume_provider_signature");
+        actions.push_back("abandon_unsigned");
+        view.pushKV("session", std::move(session));
+        view.pushKV("allowed_actions", std::move(actions));
+        return view;
+    });
+    form.setWalletModel(gui.walletModel.get());
+    client->activatePersistedPaymasterSession(QStringLiteral("00000000-0000-4000-8000-000000000001"));
+    client->pollPaymasterSession();
+    QVERIFY(sends.empty());
+    QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
+    client->m_paymasterPrimaryButton->click();
+    QCOMPARE(sends.size(), size_t{1});
+    QVERIFY(client->canContinueActivePaymasterSend());
+    QVERIFY(sends[0][6].find_value("retry_transport").isTrue());
+    QVERIFY(!client->m_send.allows(QStringLiteral("publish")));
+    client->pollPaymasterSession();
+    QCOMPARE(sends.size(), size_t{2});
+    QVERIFY(!sends[1][6].exists("retry_transport"));
+    for (const auto& params : sends) {
+        QCOMPARE(params[6].find_value("authorization_commitment").get_str(), commitment);
+        QCOMPARE(params[6].find_value("signing_order").get_str(), std::string{"provider_first"});
+        QVERIFY(!params[6].exists("prepare_only"));
+    }
+    QVERIFY(!client->canContinueActivePaymasterSend());
+    QVERIFY(client->m_send.allows(QStringLiteral("publish")));
+    QCOMPARE(publications, 0);
+}
+
+void PaymasterWidgetTests::paymasterClientMerchantResume()
+{
+    using namespace DigiDollar::Paymaster;
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-merchant-resume");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    CDigiDollarAddress address;
+    QVERIFY(address.SetDigiDollar(CTxDestination{WitnessV1Taproot{XOnlyPubKey{uint256S("42")}}},
+        CChainParams::DIGIDOLLAR_ADDRESS_REGTEST));
+    for (const bool discounted : {false, true}) {
+        // The widget checks the invoice reference. The real RPC separately
+        // verifies the issuer's signature and the stored order commitment.
+        MerchantVoucher voucher;
+        voucher.provider_id = uint256S(std::string(64, 'b'));
+        voucher.invoice_commitment = uint256S("02");
+        voucher.amount = DDCents{325};
+        voucher.recipient_script = GetScriptForDestination(address.GetDigiDollarDestination());
+        if (discounted) {
+            voucher.version = MerchantVoucher::DISCOUNTED_TARIFF_VERSION;
+            voucher.funding_model = FundingModel::USER_PAID;
+            voucher.terms_commitment = uint256S("03");
+        }
+        CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
+        stream << voucher;
+        const QString private_value = QString::fromStdString(HexStr(MakeUCharSpan(stream)));
+        DigiDollarInvoiceURI invoice;
+        invoice.address = address.ToString();
+        invoice.amount = voucher.amount;
+        invoice.sponsor = voucher.provider_id;
+        invoice.invoice_commitment = voucher.invoice_commitment;
+        invoice.voucher_commitment = GetMerchantVoucherSignatureHash(voucher);
+        invoice.requires_sponsorship = !discounted;
+        const QString link = PaymasterQt::FormatInvoiceLink(invoice);
+        QVERIFY(!link.isEmpty());
+        DigiDollarSendWidget form(gui.platformStyle.get());
+        auto* client = form.findChild<PaymasterSendWidget*>();
+        QVERIFY(client);
+        std::vector<UniValue> sends;
+        form.setDialogHandlerForTesting([](QMessageBox::Icon, const QString&, const QString&,
+                                           QMessageBox::StandardButtons, QMessageBox::StandardButton) {
+            return QMessageBox::Cancel;
+        });
+        client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
+            if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+            if (command == "listdigidollarsendsessions") return EmptyPaymasterSessionList();
+            auto view = PaymasterSessionView("AWAITING_USER_SIGNATURE", "none", "QUOTED");
+            auto session = view.find_value("session");
+            auto order = session.find_value("resume_order");
+            order.pushKV("to_address", invoice.address);
+            order.pushKV("merchant_voucher_required", true);
+            order.pushKV("signing_order", "provider_first");
+            order.pushKV("maximum_provider_attempts", 1);
+            order.pushKV("preferred_provider_id", voucher.provider_id.GetHex());
+            order.pushKV("preferred_offer_id", std::string(64, 'a'));
+            session.pushKV("resume_order", order);
+            session.pushKV("to_address", invoice.address);
+            session.pushKV("service_fee_cents", discounted ? 2 : 0);
+            session.pushKV("user_total_cents", discounted ? 327 : 325);
+            if (command == "senddigidollar") {
+                sends.push_back(params);
+                return session;
+            }
+            if (command != "resolvepaymastersession" || params[1].get_str() != "refresh") throw std::runtime_error("unexpected mutation");
+            view.pushKV("session", std::move(session));
+            return view;
+        });
+        form.setWalletModel(gui.walletModel.get());
+        client->activatePersistedPaymasterSession(QStringLiteral("00000000-0000-4000-8000-000000000001"));
+        QVERIFY(client->m_send.view().merchantVoucherRequired);
+        QVERIFY(client->buildPaymasterSendParams(QString::fromStdString(invoice.address), 325).isNull());
+        QVERIFY(sends.empty());
+        QTimer input;
+        int prompts{0};
+        bool cancel{true};
+        QObject::connect(&input, &QTimer::timeout, &form, [&] {
+            if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                ++prompts;
+                if (cancel) {
+                    dialog->reject();
+                    return;
+                }
+                dialog->setTextValue(dialog->textEchoMode() == QLineEdit::Password ? private_value : link);
+                dialog->accept();
+            }
+        });
+        input.start(5);
+        client->m_paymasterPrimaryButton->click();
+        QCOMPARE(prompts, 1);
+        QVERIFY(sends.empty());
+        cancel = false;
+        client->m_paymasterPrimaryButton->click();
+        input.stop();
+        QCOMPARE(prompts, 3);
+        QCOMPARE(sends.size(), size_t{1});
+        const auto& options = sends.front()[6];
+        QVERIFY(options.find_value("prepare_only").isTrue());
+        QVERIFY(!options.exists("authorization_commitment"));
+        QCOMPARE(options.find_value("invoice_uri").get_str(), link.toStdString());
+        QVERIFY(options.find_value("merchant_voucher").get_str() == private_value.toStdString());
+        QCOMPARE(options.find_value("preferred_provider_id").get_str(), voucher.provider_id.GetHex());
+        QCOMPARE(options.find_value("request_id").get_str(), std::string{"00000000-0000-4000-8000-000000000001"});
+    }
+}
+
+void PaymasterWidgetTests::paymasterClientHiddenProviderFirstChoice()
+{
+    BasicTestingSetup test{ChainType::MAIN};
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    DigiDollarSendWidget form(style.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    QVERIFY(client);
+    QVERIFY(client->m_providerFirstCheck->isHidden());
+    client->m_feeModeCombo->setCurrentIndex(client->m_feeModeCombo->findData(QStringLiteral("paymaster")));
+    QVERIFY(client->paymasterModeSelected());
+    // Even stale widget state from a previous order cannot affect a new
+    // public payment when the control is unavailable on this network.
+    client->m_providerFirstCheck->setChecked(true);
+    const auto request = client->buildPaymasterSendParams(QStringLiteral("recipient"), 325);
+    QVERIFY(!request[6].exists("signing_order"));
+    QVERIFY(!request[6].exists("previous_session_id"));
+    client->resetEntry();
+    QVERIFY(!client->m_providerFirstCheck->isChecked());
 }
 
 void PaymasterWidgetTests::paymasterClientProviderFirstSwitchKeepsClosedOrder()
@@ -9081,7 +9373,7 @@ void PaymasterWidgetTests::paymasterClientRecoveryErrorKeepsObserving()
     form.setDialogHandlerForTesting([&](QMessageBox::Icon, const QString& title, const QString&,
                                       QMessageBox::StandardButtons, QMessageBox::StandardButton) {
         if (title == QStringLiteral("Confirm exact Paymaster recovery authorization")) ++reviews;
-        if (title == QStringLiteral("Transfer Broadcast")) ++recipient_notices;
+        if (title == QStringLiteral("Transfer Broadcast") || title == QStringLiteral("Payment Confirmed")) ++recipient_notices;
         if (title == QStringLiteral("Paymaster recovery confirmed")) ++recovery_notices;
         return QMessageBox::Yes;
     });

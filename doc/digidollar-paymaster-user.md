@@ -106,6 +106,11 @@ session; this status read does not sign or submit a payment or recovery.
 
 Closing the window or restarting does not undo signed work. An unsigned local
 preparation resumes with its saved original amount and selection settings.
+For a merchant payment, keep the original invoice link and private voucher
+until the payment is settled. The wallet may ask for them again when you
+resume. If you already approved the terms, you can collect a delayed provider
+signature. Publishing still requires a separate confirmation and may ask
+you to unlock the wallet. Manage batch payments through RPC.
 If an older or damaged record lacks these settings, the wallet keeps status,
 safe cancellation and signed recovery available; it does not guess new limits
 from the compose form. If the Paymaster goes offline, **Cancel payment**

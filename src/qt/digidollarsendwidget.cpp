@@ -1055,7 +1055,7 @@ void DigiDollarSendWidget::executeTransfer(const QString& address, double amount
     // Handle result
     if (result.status == WalletModel::OK) {
         // Success!
-        showSuccess(result.txid, amount);
+        showSuccess(result.txid, amount, /*confirmed=*/false);
         onClearClicked();
         updateBalance(); // Refresh balance display
     } else {
@@ -1065,8 +1065,13 @@ void DigiDollarSendWidget::executeTransfer(const QString& address, double amount
 }
 
 // PHASE 7.3: Success notification
-QString DigiDollarSendWidget::buildSuccessMessage(const QString& txid, double amount) const
+QString DigiDollarSendWidget::buildSuccessMessage(const QString& txid, double amount, bool confirmed) const
 {
+    if (confirmed) {
+        if (m_privacy) return tr("DigiDollar payment confirmed. Transfer details are hidden while privacy mode is enabled.");
+        return tr("DigiDollar payment confirmed\n\nAmount received: %1\nTransaction ID: %2")
+            .arg(formatDDAmount(amount), txid);
+    }
     if (m_privacy) {
         return tr("DigiDollar transfer broadcast. Transfer details are hidden while privacy mode is enabled.\n\nThe transaction is pending until miners include it in a block and the block confirms.");
     }
@@ -1074,12 +1079,12 @@ QString DigiDollarSendWidget::buildSuccessMessage(const QString& txid, double am
         .arg(formatDDAmount(amount), txid);
 }
 
-void DigiDollarSendWidget::showSuccess(const QString& txid, double amount)
+void DigiDollarSendWidget::showSuccess(const QString& txid, double amount, bool confirmed)
 {
-    showDialog(QMessageBox::Information, tr("Transfer Broadcast"),
-               buildSuccessMessage(txid, amount));
+    showDialog(QMessageBox::Information, confirmed ? tr("Payment Confirmed") : tr("Transfer Broadcast"),
+               buildSuccessMessage(txid, amount, confirmed));
 
-    LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Transfer broadcast\n");
+    LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Transfer %s\n", confirmed ? "confirmed" : "broadcast");
 }
 
 // PHASE 7.3: Backend error message mapping
@@ -1558,9 +1563,9 @@ WalletModel::DigiDollarSendResult DigiDollarSendWidget::sendDigiDollarForTesting
     return m_walletModel->sendDigiDollar(address, amount, comment, presetInputs);
 }
 
-QString DigiDollarSendWidget::successMessageForTesting(const QString& txid, double amount) const
+QString DigiDollarSendWidget::successMessageForTesting(const QString& txid, double amount, bool confirmed) const
 {
-    return buildSuccessMessage(txid, amount);
+    return buildSuccessMessage(txid, amount, confirmed);
 }
 
 

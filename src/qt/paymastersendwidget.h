@@ -152,7 +152,9 @@ private:
     void requestPaymasterOffers(bool background);
     Q_SLOT void expirePaymasterOfferPreview();
     Q_SLOT void refreshPaymasterOffers();
-    UniValue buildPaymasterSendParams(const QString& address, CAmount amount_cents) const;
+    QString requestInvoiceVoucher(const QString& uri, const QString& address, CAmount amount_cents);
+    UniValue buildPaymasterSendParams(const QString& address, CAmount amount_cents,
+                                      const QString& invoice_uri = {}, const QString& voucher = {}) const;
     /** Fee ceiling bound to the active order template; never the editable
      * compose field. Empty when no matching order template exists. */
     std::optional<qint64> orderFeeCap() const;
@@ -349,6 +351,7 @@ private:
     ComposeInputIntent m_composeInputIntent{ComposeInputIntent::AMOUNT};
     enum class PaymasterPrimaryAction {
         PUBLISH,
+        RESUME_PROVIDER_SIGNATURE,
         REFRESH,
         RESUME,
         REVIEW_OFFER,
