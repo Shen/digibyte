@@ -1210,11 +1210,17 @@ class PaymasterFailoverTest(DigiByteTestFramework):
                 self.check_batch_replacement_reorg(provider, client, lookup, predecessor,
                                                    preview["previous_network_fee_satoshis"], model, fee)
                 assert_equal(provider.resolvepaymastersession(lookup, "replacement_provider_sign", old_request), old_reply)
-        budget_before = provider.getpaymastersafetystatus()[model]
+        before_clock_change = provider.getpaymastersafetystatus()[model]
         self.nodes[3].setmocktime(expired["expires_at"] - 1)
         assert_equal(client.resolvepaymastersession(lookup, "replacement_status")["renewal_required"], False)
         for node in self.nodes:
             node.setmocktime(expired["expires_at"])
+        # A separate capacity lease for the competing voucher can expire
+        # on this clock step. Check every financial field across it and the
+        # entire snapshot at the same time before and after the rejected RPC.
+        budget_before = provider.getpaymastersafetystatus()[model]
+        assert budget_before["active_quotes"] <= before_clock_change["active_quotes"]
+        assert_equal(budget_before, dict(before_clock_change, active_quotes=budget_before["active_quotes"]))
         if not signed_before_expiry:
             self.nodes[3].unloadwallet("fallback-client")
             self.nodes[3].loadwallet("fallback-client")

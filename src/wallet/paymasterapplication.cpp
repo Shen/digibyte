@@ -475,6 +475,32 @@ bool RefreshPoolConfirmationHeights(CWallet& wallet,
                 error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
                 return false;
             }
+            // Before the first bump there is no history. A shallow original
+            // confirmation must not discard the sources needed after a reorg.
+            // Pruning the attempt also removes its provider-first approval.
+            if (Params().GetChainType() == ChainType::REGTEST && entry.purpose == PoolPurpose::OPERATIONAL) {
+                ProviderFirstSignatureRequest approval;
+                const auto exposure = batch.ReadPaymasterProviderFirstApproval(entry.reservation_id, approval);
+                if (exposure == DatabaseReadStatus::FOUND) {
+                    PaymentSession session;
+                    ProviderAttempt attempt;
+                    PaymasterQuoteRequest request;
+                    PaymasterQuoteResponse response;
+                    CollaborativePSBTTemplate original;
+                    if (!batch.ReadPaymasterSession(approval.request_id, session) || !session.provider_side ||
+                        session.session_id != approval.session_id || session.attempt_ids.size() != 1 ||
+                        !batch.ReadPaymasterAttempt(session.attempt_ids.front(), attempt) ||
+                        attempt.commit_key != entry.reservation_id || attempt.session_id != session.session_id ||
+                        !paymaster_store::internal::LoadAttemptAuthorizationArtifacts(attempt, request, response, original, error)) {
+                        if (error.empty()) error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
+                        return false;
+                    }
+                    if (request.intent.AllowsFeeReplacement()) continue;
+                } else if (exposure != DatabaseReadStatus::NOT_FOUND) {
+                    error = "PAYMASTER_PROVIDER_FIRST_APPROVAL_CONFLICT";
+                    return false;
+                }
+            }
         }
         if (entry.state == PoolEntryState::RESERVED && entry.purpose == PoolPurpose::OPERATIONAL) {
             ProviderFirstSignatureRequest approval;
