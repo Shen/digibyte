@@ -4968,6 +4968,9 @@ BOOST_FIXTURE_TEST_CASE(provider_first_confirmation_books_exact_payment_once, Te
     const std::string request_id{"550e8400-e29b-41d4-a716-446655441217"};
     const uint256 genesis{Params().GenesisBlock().GetHash()};
     auto environment = MakeProviderEnvironment(now, 2000);
+    environment.policy.maximum_network_fee = DGBSatoshis{600};
+    environment.settings.policy_hash = GetProviderPolicyHash(environment.policy);
+    environment.safety.public_sponsored.maximum_network_fee_per_transaction = DGBSatoshis{600};
     CKey user_key;
     user_key.MakeNewKey(true);
     TaprootBuilder user_builder;
@@ -5094,6 +5097,62 @@ BOOST_FIXTURE_TEST_CASE(provider_first_confirmation_books_exact_payment_once, Te
     BOOST_REQUIRE(reservation);
     BOOST_CHECK(reservation->state == BudgetReservationState::SPENT);
     BOOST_CHECK(pool.front().state == PoolEntryState::COMMITTED);
+
+    // Exercise the first-bump budget step with the real retained commit.
+    // A later wall clock cannot excuse a missing charge inside the window.
+    ProviderAttempt committed;
+    BOOST_REQUIRE(store.GetAttempt(fixture.attempt.attempt_id, committed));
+    const auto boundary = commit.committed_at + PROVIDER_BUDGET_WINDOW_SECONDS;
+    const auto later = boundary + 1;
+    LOCK(provider.cs_wallet);
+    WalletBatch batch{provider.GetDatabase()};
+    auto state = BudgetReservationState::SPENT;
+    const auto prepare = [&](ProviderBudgetLedger& candidate_ledger, const ProviderSafetyPolicy& policy) {
+        return paymaster_store::internal::PrepareProviderReplacementBudget(
+            batch, committed, persisted_request.intent, policy, candidate_ledger, state, later, error);
+    };
+    auto missing = ledger;
+    missing.reservations.clear();
+    missing.accounting_time_high_water = boundary;
+    BOOST_CHECK(!prepare(missing, environment.safety));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BUDGET_RESERVATION_MISSING");
+    BOOST_CHECK(missing.reservations.empty());
+    auto mismatched = ledger;
+    mismatched.reservations.front().recipient_bucket = GetRandHash();
+    BOOST_CHECK(!prepare(mismatched, environment.safety));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH");
+
+    auto aged = ledger;
+    BOOST_REQUIRE_MESSAGE(RecordProviderQuoteRequest(aged, environment.safety, GetRandHash(),
+        environment.netgroup_bucket, later, error), error);
+    BOOST_REQUIRE(aged.reservations.empty());
+    state = BudgetReservationState::RESERVED;
+    BOOST_CHECK(!prepare(aged, environment.safety));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_BUDGET_RESERVATION_MISSING");
+    state = BudgetReservationState::SPENT;
+    auto busy = aged;
+    BOOST_REQUIRE_MESSAGE(ReserveProviderBudget(busy, environment.safety, FundingModel::SPONSORED,
+        SponsorshipScope::PUBLIC, GetRandHash(), DGBSatoshis{500}, reservation->recipient_bucket,
+        later, error, GetRandHash()), error);
+    auto limited = environment.safety;
+    limited.maximum_active_quotes_per_recipient = 1;
+    BOOST_CHECK(!prepare(busy, limited));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
+    BOOST_CHECK(!FindBudgetReservation(busy, commit.commit_key));
+
+    BOOST_REQUIRE_MESSAGE(prepare(aged, environment.safety), error);
+    BOOST_REQUIRE(state == BudgetReservationState::RESERVED);
+    limited.public_sponsored.maximum_network_fee_per_transaction = DGBSatoshis{599};
+    BOOST_CHECK(!ReserveProviderReplacementBudget(aged, limited, commit.commit_key,
+        DGBSatoshis{600}, DGBSatoshis{600}, later, error, state));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_SAFETY_LIMIT_EXHAUSTED");
+    BOOST_REQUIRE_MESSAGE(ReserveProviderReplacementBudget(aged, environment.safety, commit.commit_key,
+        DGBSatoshis{600}, DGBSatoshis{600}, later, error, state), error);
+    BOOST_REQUIRE_EQUAL(aged.reservations.size(), 1U);
+    BOOST_CHECK(aged.reservations.front().OutstandingNetworkFee() == 600);
+    BOOST_CHECK(aged.reservations.front().recipient_bucket == reservation->recipient_bucket);
+    BOOST_CHECK(aged.reservations.front().netgroup_bucket == environment.netgroup_bucket);
+    BOOST_CHECK(database.m_records == accounted);
 }
 
 BOOST_AUTO_TEST_CASE(

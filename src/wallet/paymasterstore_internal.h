@@ -27,6 +27,13 @@ using namespace DigiDollar::Paymaster;
 bool CheckFeeReplacementRelay(CTxMemPool& pool, const PaymasterFeeReplacementTerms& terms,
                               const CollaborativePSBTTemplate& trusted, std::string& error);
 
+/** Prepare a local ledger for a verified replacement. Only an authenticated
+ * disconnected original may start from SPENT. The increased fee still needs
+ * ReserveProviderReplacementBudget before any new signature. */
+bool PrepareProviderReplacementBudget(WalletBatch& batch, const ProviderAttempt& attempt, const PaymentIntent& intent,
+                                      const ProviderSafetyPolicy& policy, ProviderBudgetLedger& ledger,
+                                      BudgetReservationState& expected_state, int64_t now, std::string& error);
+
 inline constexpr size_t MAX_RECOVERY_ENDPOINT_BYTES{512};
 inline constexpr int64_t CAPACITY_REPLAY_RETENTION_SECONDS{24 * 60 * 60};
 inline constexpr size_t MAX_RETAINED_PROVIDER_SESSIONS{8192};

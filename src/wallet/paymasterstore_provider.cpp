@@ -1892,6 +1892,33 @@ bool paymaster_store::internal::CheckFeeReplacementRelay(CTxMemPool& pool, const
     return true;
 }
 
+bool paymaster_store::internal::PrepareProviderReplacementBudget(
+    WalletBatch& batch, const ProviderAttempt& attempt, const PaymentIntent& intent,
+    const ProviderSafetyPolicy& policy, ProviderBudgetLedger& ledger,
+    BudgetReservationState& expected_state, int64_t now, std::string& error)
+{
+    const auto recipients = GetRecipientBudgetBuckets(ledger, intent);
+    const auto row = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+        [&](const auto& reservation) { return reservation.commit_key == attempt.commit_key; });
+    if (attempt.intent_hash != GetPaymentIntentHash(intent) ||
+        (row != ledger.reservations.end() && !row->MatchesRecipientBuckets(recipients))) {
+        error = "PAYMASTER_PROVIDER_BUDGET_BINDING_MISMATCH";
+        return false;
+    }
+    if (row == ledger.reservations.end() && expected_state == BudgetReservationState::SPENT) {
+        // A rolling charge may have aged out before the first bump. Prove
+        // that history against the ledger's own high-water mark, then admit
+        // a fresh hold under today's limits. The caller persists only the
+        // upgraded hold together with the signed response.
+        if (!ValidateRetainedProviderBudget(batch, attempt, policy, ledger, error) ||
+            !ReserveProviderBudgetForRecipients(ledger, policy, intent.funding_model, intent.sponsorship_scope,
+                attempt.commit_key, attempt.provider_manifest.network_fee, recipients, now, error,
+                attempt.provider_netgroup_bucket)) return false;
+        expected_state = BudgetReservationState::RESERVED;
+    }
+    return ValidateProviderBudgetState(attempt, policy, ledger, expected_state, /*allow_historical_policy=*/true, error);
+}
+
 bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApproval& approval,
     int64_t now, PaymasterFeeReplacementResponse& durable_response, std::string& error)
 {
@@ -2005,10 +2032,10 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
         request.intent.policy_hash != settings.policy_hash || !batch.ReadPaymasterProviderSafetyPolicy(safety) ||
         !batch.ReadPaymasterProviderBudgetLedger(ledger) ||
         !ValidateProviderSafetyPolicy(safety, policy, error) ||
-        !ValidateProviderBudgetState(attempt, safety, ledger, expected_budget, true, error) ||
         !ValidateProviderAuthorizationOwnership(m_wallet, attempt.provider_manifest, error) ||
         !ValidatePaymasterFeeReplacementApproval(approval, request.intent, quote.quote, original, now, replacement, error) ||
-        !CheckFeeReplacementRelay(*node->mempool, approval.terms, replacement, error)) {
+        !CheckFeeReplacementRelay(*node->mempool, approval.terms, replacement, error) ||
+        !PrepareProviderReplacementBudget(batch, attempt, request.intent, safety, ledger, expected_budget, now, error)) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_PROVIDER_NOT_READY";
         return false;
     }
