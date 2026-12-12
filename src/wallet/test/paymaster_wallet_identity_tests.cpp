@@ -5353,6 +5353,19 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     BOOST_CHECK_EQUAL(estimated_status.find_value("operational_dgb").find_value("missing").getInt<int>(), 3);
     BOOST_CHECK_EQUAL(estimated_status.find_value("refill_funding").find_value("required_dgb_satoshis").getInt<int64_t>(), 3 * required);
 
+    // A stale automatic tick must not allocate a destination or hold fee
+    // budget after a switch to manual mode, even with a paid refill policy.
+    ProviderSettings settings;
+    BOOST_REQUIRE(batch.ReadPaymasterSettings(settings));
+    settings.operation_mode = ProviderOperationMode::MANUAL;
+    BOOST_REQUIRE(batch.WritePaymasterSettings(settings));
+    const auto manual_records = GetMockableDatabase(wallet).m_records;
+    BOOST_CHECK(!RunAutomaticDGBReplenishment(wallet, policy, 0, 3, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_MANUAL_PROCESSING");
+    BOOST_CHECK(GetMockableDatabase(wallet).m_records == manual_records);
+    settings.operation_mode = ProviderOperationMode::AUTOMATIC;
+    BOOST_REQUIRE(batch.WritePaymasterSettings(settings));
+
     // A lower transaction fee ceiling must still stop even a smaller refill.
     auto low_fee = policy;
     low_fee.maximum_maintenance_fee_per_transaction = DGBSatoshis{1};
@@ -6820,6 +6833,15 @@ BOOST_AUTO_TEST_CASE(unknown_recovery_submit_is_consumed_before_normal_work)
         normal.user_psbt = {1};
         BOOST_REQUIRE(manager.EnqueueDirectMessage(32, uint256S("85"), 100, DirectPayload{normal}, GetTime()));
         const auto before = GetMockableDatabase(wallet).m_records;
+        // A stale scheduler tick must leave both queued submissions for
+        // the manual operator. The opposite mismatch must also preserve them.
+        const auto stale_mode = automatic ? paymaster_app::ExecutionMode::MANUAL : paymaster_app::ExecutionMode::AUTOMATIC;
+        const auto wrong_mode = [&](const ApplicationError& failure) {
+            return failure.code == (automatic ? "PAYMASTER_AUTOMATIC_SERVICE_ACTIVE" : "PAYMASTER_MANUAL_PROCESSING");
+        };
+        BOOST_CHECK_EXCEPTION(paymaster_app::ProcessPaymasterSubmits(context, wallet, stale_mode), ApplicationError, wrong_mode);
+        BOOST_CHECK_EXCEPTION(paymaster_app::ProcessPaymasterRequests(context, wallet, stale_mode), ApplicationError, wrong_mode);
+        BOOST_CHECK(GetMockableDatabase(wallet).m_records == before);
         for (const auto* expected_type : {"recovery_submit", "submit"}) {
             if (automatic) {
                 paymaster_app::ProviderProcessingResult result;

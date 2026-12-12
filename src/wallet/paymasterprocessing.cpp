@@ -1474,17 +1474,6 @@ ProviderProcessingResult ProcessPaymasterSubmits(WalletContext& context, CWallet
         !context.paymaster->IsProviderRunning(wallet->GetName(), identity.provider_id)) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_NOT_RUNNING");
     }
-    ProviderSettings runtime_settings;
-    if (!GetPaymasterProviderSettings(*wallet, runtime_settings)) {
-        throw ApplicationError(ErrorKind::WALLET,
-                           "PAYMASTER_PROVIDER_SETTINGS_NOT_FOUND");
-    }
-    if (runtime_settings.operation_mode ==
-            ProviderOperationMode::AUTOMATIC &&
-        !automatic_service) {
-        throw ApplicationError(ErrorKind::WALLET,
-                           "PAYMASTER_AUTOMATIC_SERVICE_ACTIVE");
-    }
     ProviderWorkGuard work_guard{*context.paymaster,
                                  wallet->GetName(),
                                  identity.provider_id};
@@ -1492,6 +1481,9 @@ ProviderProcessingResult ProcessPaymasterSubmits(WalletContext& context, CWallet
         throw ApplicationError(ErrorKind::WALLET,
                            "PAYMASTER_PROVIDER_SERVICE_BUSY");
     }
+    std::string mode_error;
+    if (!CheckProviderProcessingMode(*wallet, automatic_service ? ProviderOperationMode::AUTOMATIC : ProviderOperationMode::MANUAL, mode_error))
+        throw ApplicationError(ErrorKind::WALLET, mode_error);
     const int64_t now = GetTime();
     const auto submit_lease = context.paymaster->LeaseProviderSubmit(identity.provider_id);
     const auto& messages = submit_lease.Messages();
@@ -2762,12 +2754,6 @@ ProviderProcessingResult ProcessPaymasterRequests(WalletContext& context, CWalle
         !context.paymaster->IsProviderRunning(wallet->GetName(), readiness.identity.provider_id)) {
         throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_NOT_RUNNING");
     }
-    if (readiness.settings.operation_mode ==
-            ProviderOperationMode::AUTOMATIC &&
-        !automatic_service) {
-        throw ApplicationError(ErrorKind::WALLET,
-                           "PAYMASTER_AUTOMATIC_SERVICE_ACTIVE");
-    }
     ProviderWorkGuard work_guard{*context.paymaster,
                                  wallet->GetName(),
                                  readiness.identity.provider_id};
@@ -2775,6 +2761,9 @@ ProviderProcessingResult ProcessPaymasterRequests(WalletContext& context, CWalle
         throw ApplicationError(ErrorKind::WALLET,
                            "PAYMASTER_PROVIDER_SERVICE_BUSY");
     }
+    std::string mode_error;
+    if (!CheckProviderProcessingMode(*wallet, automatic_service ? ProviderOperationMode::AUTOMATIC : ProviderOperationMode::MANUAL, mode_error))
+        throw ApplicationError(ErrorKind::WALLET, mode_error);
     ProviderProcessingResult result;
     result.queued = false;
     const int64_t now = GetTime();

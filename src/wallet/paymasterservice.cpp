@@ -397,6 +397,9 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
         try {
             const ProviderStartResult result = StartPaymasterImpl(context, wallet, false, ExecutionMode::AUTOMATIC,
                                                                   &identity.provider_id);
+            // SaveProviderRuntime and StartPaymasterImpl serialize on the
+            // transition guard. The pre-start observation can already be stale.
+            settings.operation_mode = result.operation_mode;
             running = result.running;
             if (!running) {
                 std::string error{"PAYMASTER_PROVIDER_NOT_READY"};
@@ -494,6 +497,14 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
             // A manual expert action or another bounded provider step owns
             // the wallet. Leave its service state untouched and retry next
             // scheduler tick.
+            return;
+        }
+        std::string mode_error;
+        if (!CheckProviderProcessingMode(wallet, ProviderOperationMode::AUTOMATIC, mode_error)) {
+            if (mode_error == "PAYMASTER_MANUAL_PROCESSING")
+                manager->SetProviderServiceStatus(wallet.GetName(), ProviderServiceState::MANUAL);
+            else
+                manager->SetProviderServiceStatus(wallet.GetName(), ProviderServiceState::WAITING_FOR_READINESS, mode_error);
             return;
         }
         bool setup_pending{false};

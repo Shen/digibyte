@@ -210,6 +210,10 @@ const char* ProviderServiceStateName(
     DigiDollar::Paymaster::ProviderServiceState state);
 std::string StableProviderServiceError(std::string error);
 bool AutomaticProviderStateIsSynchronized(CWallet& wallet);
+
+/** Re-read the saved mode inside the provider work guard or wallet mutation. */
+bool CheckProviderProcessingMode(const CWallet& wallet, DigiDollar::Paymaster::ProviderOperationMode requested,
+                                 std::string& error);
 bool CapacityContinuationMayProceed(const ProviderReadiness& readiness);
 bool CapacityRequestMayProceed(const ProviderReadiness& readiness,
                                bool have_stored_response);

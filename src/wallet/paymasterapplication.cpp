@@ -228,6 +228,24 @@ std::optional<interfaces::BlockKey> ResolvePaymasterActiveTip(
     return tip;
 }
 
+bool CheckProviderProcessingMode(const CWallet& wallet, DigiDollar::Paymaster::ProviderOperationMode requested,
+                                 std::string& error)
+{
+    using namespace DigiDollar::Paymaster;
+    ProviderSettings settings;
+    if (!GetPaymasterProviderSettings(wallet, settings)) {
+        error = "PAYMASTER_PROVIDER_SETTINGS_NOT_FOUND";
+    } else if (!settings.enabled) {
+        error = "PAYMASTER_PROVIDER_DISABLED";
+    } else if (settings.operation_mode != requested) {
+        error = settings.operation_mode == ProviderOperationMode::MANUAL
+            ? "PAYMASTER_MANUAL_PROCESSING" : "PAYMASTER_AUTOMATIC_SERVICE_ACTIVE";
+    } else {
+        return true;
+    }
+    return false;
+}
+
 bool AutomaticProviderStateIsSynchronized(CWallet& wallet)
 {
     const auto chain_tip = ResolvePaymasterActiveTip(wallet.chain(), wallet.chain().getTipLocator());
@@ -1900,18 +1918,14 @@ bool ValidateMaintenanceExecutionAuthority(CWallet& wallet, const ProviderMainte
                         error = "PAYMASTER_PROVIDER_SYNCING";
                         return false;
                     }
-                    ProviderSettings settings;
                     if ((operation.kind != ProviderMaintenanceKind::REPLENISH_DGB &&
                          operation.kind != ProviderMaintenanceKind::REPLENISH_CARRIER) ||
                         !policy.automatic_replenishment || !policy.paid_maintenance_approved) {
                         error = "PAYMASTER_MAINTENANCE_APPROVAL_REQUIRED";
                         return false;
                     }
-                    if (!batch.ReadPaymasterSettings(settings) || !settings.enabled) {
-                        error = "PAYMASTER_PROVIDER_DISABLED";
-                        return false;
-                    }
-                    return CheckPaymasterPoolFundingBroadcast(wallet, error);
+                    return CheckProviderProcessingMode(wallet, ProviderOperationMode::AUTOMATIC, error) &&
+                           CheckPaymasterPoolFundingBroadcast(wallet, error);
                 } else {
                     ProviderCarrierWithdrawalPlan plan;
                     if (operation.kind != ProviderMaintenanceKind::WITHDRAW_CARRIER_EXCESS ||
@@ -2412,7 +2426,8 @@ bool RunAutomaticDGBReplenishment(
         // Validate the pool before reserving budget, creating destinations, or
         // constructing a transaction. Re-read it after commit to cover a
         // concurrent change without ever overwriting an unreadable record.
-        if (!ReadOptionalProviderPool(batch, pool, error)) return false;
+        if (!ReadOptionalProviderPool(batch, pool, error) ||
+            !CheckProviderProcessingMode(wallet, ProviderOperationMode::AUTOMATIC, error)) return false;
         if (!AutomaticProviderStateIsSynchronized(wallet)) {
             error = "PAYMASTER_PROVIDER_SYNCING";
             return false;
@@ -2633,7 +2648,8 @@ bool RunAutomaticCarrierReplenishment(
                 "PAYMASTER_INVALID_MAINTENANCE_LEDGER");
             return false;
         }
-        if (!ReadOptionalProviderPool(batch, pool, error)) return false;
+        if (!ReadOptionalProviderPool(batch, pool, error) ||
+            !CheckProviderProcessingMode(wallet, ProviderOperationMode::AUTOMATIC, error)) return false;
         if (!AutomaticProviderStateIsSynchronized(wallet)) {
             error = "PAYMASTER_PROVIDER_SYNCING";
             return false;
