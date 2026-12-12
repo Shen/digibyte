@@ -5747,7 +5747,7 @@ void PaymasterWidgetTests::paymasterClientRecipientlessCancellation_data()
     for (const char* outcome : {"cancel", "lost_response", "already_closed",
                                 "not_final", "attention", "signed", "attempt",
                                 "reserved", "txid", "pending", "actions", "missing_count",
-                                "core_unproven"}) {
+                                "authority", "invalid_authority", "core_unproven"}) {
         QTest::newRow(outcome) << QString::fromLatin1(outcome);
     }
 }
@@ -5813,6 +5813,8 @@ void PaymasterWidgetTests::paymasterClientRecipientlessCancellation()
             UniValue result = PaymasterSessionView("FAILED", "none", "", false);
             result.pushKV("requires_attention", false);
             result.pushKV("unsigned_closed", outcome != QStringLiteral("core_unproven"));
+            if (outcome == QStringLiteral("authority")) result.pushKV("authorization_may_exist", true);
+            if (outcome == QStringLiteral("invalid_authority")) result.pushKV("authorization_may_exist", "false");
             UniValue session = result.find_value("session");
             session.pushKV("provider_attempts", 0);
             session.pushKV("reserved_user_inputs", UniValue{UniValue::VARR});
@@ -9397,6 +9399,7 @@ void PaymasterWidgetTests::paymasterClientReleasedInputsCanBeReservedAgain()
     detail_params.push_back("refresh");
     const auto detail = gui.walletModel->executeRpc("resolvepaymastersession", detail_params);
     QVERIFY(detail.find_value("unsigned_closed").isTrue());
+    QVERIFY(detail.find_value("authorization_may_exist").isFalse());
     QVERIFY(detail.find_value("requires_attention").isFalse());
     bool live{true};
     QVERIFY2(store.ClientSessionHasLiveReservations(old_session, live, error), error.c_str());
