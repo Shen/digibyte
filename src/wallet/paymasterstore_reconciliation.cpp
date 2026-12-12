@@ -1800,10 +1800,10 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
     }
 
     std::vector<ProviderPoolEntry> conflict_pool;
+    ClientFeeLedger settled_fees;
+    bool write_settled_fees{false};
+    const int64_t settlement_time = observation_time > 0 ? observation_time : GetTime();
     const auto commit_prune = [&]() -> bool {
-        ClientFeeLedger settled_fees;
-        bool write_settled_fees{false};
-        const int64_t settlement_time = observation_time > 0 ? observation_time : GetTime();
         if (!session.provider_side && session.state == SessionState::CANCELED_SAFE) {
             const DatabaseReadStatus fee_status = batch.ReadPaymasterClientFeeLedgerWithStatus(settled_fees);
             if ((observed_recovery && fee_status != DatabaseReadStatus::FOUND) ||
@@ -1967,6 +1967,25 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             int64_t{active_tip->nHeight} - confirmed_block->nHeight + 1 < DEFAULT_REORG_SAFETY_DEPTH) return true;
         if (observed_recovery &&
             !final_proof->Matches(*observed_transaction, *node->chainman, error)) return false;
+        // A provider reply may have finalized the payment before it reached
+        // safety depth. Settle the recovery fee with the tombstone in that case.
+        if (!session.provider_side && session.state == SessionState::CONFIRMED && alternative_recovery) {
+            const auto status = batch.ReadPaymasterClientFeeLedgerWithStatus(settled_fees);
+            if (status != DatabaseReadStatus::FOUND &&
+                (status != DatabaseReadStatus::NOT_FOUND ||
+                 !alternative_recovery->accepted_recovery_authorization_commitment.IsNull())) {
+                error = "PAYMASTER_INVALID_CLIENT_SAFETY_STATE";
+                return false;
+            }
+            CMutableTransaction validated;
+            if (!observed_attempt ||
+                !ValidateClientFinalForExecution(*observed_attempt, payment_artifact.wtxid, validated, error) ||
+                !ReleaseRecoveryFeeForConfirmedPayment(session, *observed_attempt, *alternative_recovery,
+                    settled_fees, settlement_time, write_settled_fees, error)) {
+                if (error.empty()) error = "PAYMASTER_RECOVERY_OBSERVATION_BINDING_MISMATCH";
+                return false;
+            }
+        }
         return commit_prune();
     }
     return commit_prune();

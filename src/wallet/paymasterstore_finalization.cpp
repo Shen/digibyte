@@ -2213,6 +2213,44 @@ bool PaymasterStore::RecordClientFinalConflict(const std::string& request_id,
     return true;
 }
 
+bool paymaster_store::internal::ReleaseRecoveryFeeForConfirmedPayment(
+    const PaymentSession& session, const ProviderAttempt& payment,
+    const AlternativeRecoveryRecord& recovery, ClientFeeLedger& ledger,
+    int64_t now, bool& changed, std::string& error)
+{
+    AssertLockHeld(cs_main);
+    if (!ValidateAlternativeRecoveryRecordShape(recovery, error)) return false;
+    if (recovery.provider_side || session.provider_side ||
+        recovery.request_id != session.request_id || recovery.session_id != session.session_id ||
+        recovery.original_provider_id != payment.provider_id ||
+        recovery.original_commit_key != payment.commit_key ||
+        recovery.original_template_commitment != payment.template_commitment ||
+        payment.client_manifest.request_id != session.request_id ||
+        payment.client_manifest.session_id != session.session_id ||
+        payment.client_manifest.user_dd_inputs != session.user_inputs ||
+        (recovery.phase >= AlternativeRecoveryPhase::REQUEST_READY &&
+         recovery.recovery_request.user_dd_inputs != session.user_inputs)) {
+        error = "PAYMASTER_RECOVERY_OBSERVATION_BINDING_MISMATCH";
+        return false;
+    }
+    if (recovery.phase < AlternativeRecoveryPhase::RESPONSE_VALIDATED) return true;
+
+    const auto& key = recovery.recovery_response.recovery_commit_key;
+    const auto fee = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
+        [&](const ClientFeeReservation& entry) { return entry.commit_key == key; });
+    // An unaccepted offer has no fee. Previously settled rows can age out.
+    if (fee == ledger.reservations.end()) return true;
+    if (recovery.accepted_recovery_authorization_commitment.IsNull() ||
+        key == payment.commit_key || fee->service_fee != recovery.recovery_response.manifest.service_fee) {
+        error = "PAYMASTER_CLIENT_FEE_RESERVATION_CONFLICT";
+        return false;
+    }
+    if (fee->state != BudgetReservationState::RESERVED) return true;
+    if (!ReleaseClientFee(ledger, key, now, error)) return false;
+    changed = true;
+    return true;
+}
+
 bool PaymasterStore::CompleteClientConfirmedPayment(
     const std::string& request_id, const uint256& attempt_id,
     int64_t now, bool& completed, std::string& error)
@@ -2300,20 +2338,12 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
         const auto index_status = batch.ReadPaymasterAlternativeRecoveryRequestWithStatus(request_id, recovery_id);
         if (index_status == DatabaseReadStatus::FOUND) {
             AlternativeRecoveryRecord recovery;
-            if (batch.ReadPaymasterAlternativeRecoveryWithStatus(recovery_id, recovery) != DatabaseReadStatus::FOUND ||
-                recovery.provider_side || recovery.session_id != session.session_id) {
+            if (batch.ReadPaymasterAlternativeRecoveryWithStatus(recovery_id, recovery) != DatabaseReadStatus::FOUND) {
                 error = "PAYMASTER_RECOVERY_DATABASE_READ";
                 return false;
             }
-            const auto recovery_fee = std::find_if(ledger.reservations.begin(), ledger.reservations.end(),
-                [&](const ClientFeeReservation& entry) {
-                    return entry.commit_key == recovery.recovery_response.recovery_commit_key;
-                });
-            if (recovery_fee != ledger.reservations.end() && recovery_fee->state == BudgetReservationState::RESERVED) {
-                const uint256 recovery_commit_key{recovery_fee->commit_key};
-                if (!ReleaseClientFee(ledger, recovery_commit_key, now, error)) return false;
-                write_ledger = true;
-            }
+            if (!ReleaseRecoveryFeeForConfirmedPayment(session, attempt, recovery, ledger,
+                    now, write_ledger, error)) return false;
         } else if (index_status != DatabaseReadStatus::NOT_FOUND) {
             error = "PAYMASTER_ALTERNATIVE_RECOVERY_INDEX_DATABASE_READ";
             return false;

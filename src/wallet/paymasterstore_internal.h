@@ -484,6 +484,13 @@ bool RestoreClientRecoveryFeeReservations(WalletBatch& batch,
                                           bool& changed,
                                           std::string& error,
                                           const PaymentSession* recovery_session = nullptr);
+/** Stage release of the competing recovery fee only while the caller holds
+ * the exact original payment's active-chain proof at reorg safety depth. */
+bool ReleaseRecoveryFeeForConfirmedPayment(const PaymentSession& session,
+                                           const ProviderAttempt& payment,
+                                           const AlternativeRecoveryRecord& recovery,
+                                           ClientFeeLedger& ledger, int64_t now,
+                                           bool& changed, std::string& error);
 bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
                           PaymentIntent& intent,
                           int64_t now,
