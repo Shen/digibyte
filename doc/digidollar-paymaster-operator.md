@@ -116,14 +116,17 @@ the current fee; a ceiling or active limit below 0.10 DGB cannot. Limits never
 increase automatically. RPC `can_accept_minimum_quote` only checks a hypothetical
 one-satoshi quote and does not establish payment readiness.
 
-Lowering a spending limit affects new offers. An offer made before the change
-has already reserved its exact fee budget, so it can still receive the
-customer's signature until its offer deadline (at most 60 seconds). A customer
-signature the provider already accepted can still be completed until its retry
-deadline (at most 24 hours). Neither uses more budget than was reserved. To
-refuse those as well, **Stop** the provider: new customer and provider
-signatures are then refused, while already saved transactions are still
-replayed exactly.
+Lowering a spending limit affects new offers. An existing quote keeps its
+exact fee reservation. Both signing orders can proceed until the original
+offer deadline (at most 60 seconds). For user-first payments the provider
+can still complete an accepted customer signature until the retry deadline
+(at most 24 hours). **Stop** blocks new signatures. Saved transactions remain
+available for exact replay.
+
+If reserved funds exhaust the available budget or slots when the announcement
+is due for renewal, the automatic service can show `drain_only`. It continues
+admitted work without opening new capacity. Renewal resumes when the wallet
+is synchronized and ready again.
 
 Overview, **Offer & pricing** and **Customer-payment budgets** identify conflicts
 by model and DGB amount. Forms compare edits with the other policy's saved values;

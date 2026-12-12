@@ -323,8 +323,13 @@ Repeated submits after local cancellation without a wire result receive a termin
 rejection; an authenticated saved negative result keeps its exact replay path.
 Automatic `DRAIN_ONLY` dispatch continues admitted quotes, recovery requests and
 exact cached capacity replies through `CONTINUING_ONLY`. Fresh capacity stays
-deferred without changing runtime intent. Unlock, restore, policy, budget and
-index gates still apply to each continuation; a scheduler state grants no spend.
+deferred without changing runtime intent. At announcement renewal,
+`ProviderAnnouncementFailureState` checks the entire fresh readiness result.
+The service can drain when all reported issues concern operational slot
+shortages or exhausted safety limits. It checks again on later drain cycles.
+Other readiness failures or a failed publication of a ready offer leave
+the service waiting. Unlock, restore, policy, budget and index gates still
+apply to each continuation. A scheduler state grants no spend.
 
 The persisted quote is authenticated again before acceptance or signing through
 `DecodePaymasterAuthorizationArtifacts`, shared with provider execution and
@@ -389,6 +394,14 @@ Periodic transport expiry depends on each loaded wallet's evidence scan, not
 on unrelated finance, session or setup maintenance. A failed scan preserves
 Capacity/quote candidates for retry while unrelated expired transport data is
 still removed. Leased and retained final results remain protected in both modes.
+
+If maintenance has already saved a signed capacity claim and acknowledged the
+only inbox copy, the next payment or alternative recovery can read that claim.
+`ValidateClientCapacityCandidate` applies the same canonical decoding, network,
+request, provider, deadline and current chain checks as for a live proof.
+The claim alone authorizes nothing. Conflicting proofs still block progress.
+The wallet must bind a validated snapshot to the original request, and the
+existing pre-signature checks still apply.
 
 Pool preparation and refill diagnostics share one read-only funding observation.
 Unreadable reservation/pool authority leaves DGB availability and its deficit
@@ -1214,12 +1227,14 @@ not collapse them into one success/failure flag. The detailed
 A change to the provider's wallet-local safety policy applies to new quotes. A
 quote that already reserved its exact budget keeps that reservation under the
 policy hash it was admitted with (`allow_historical_policy`); every other
-reservation and manifest field must still match exactly. It can receive the
-user's authorization until the quote deadline and the provider's signature until
-`retry_until`. Stopping the provider or replacing its advertised policy is the
-fail-closed boundary: `AcceptUserAuthorization` refuses a new authorization and
-`ValidateProviderPreSignatureAuthorization` refuses a new signature, while exact
-replay of persisted artifacts stays available.
+reservation and manifest field must still match exactly. The ledger's recipient
+buckets must match the persisted intent for single and batch payments.
+`CommitProviderFirstSignature` checks the original approval deadline before
+issuing the first signature. In the user-first flow, `AcceptUserAuthorization`
+requires a current quote and `ValidateProviderPreSignatureAuthorization`
+checks the accepted work against `retry_until`. Stopping the provider or
+replacing its advertised policy blocks new authorizations and signatures.
+Exact replay of persisted artifacts stays available.
 
 ## Change ownership and verification
 

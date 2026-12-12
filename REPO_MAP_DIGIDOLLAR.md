@@ -885,7 +885,13 @@ state and the connection lease across saved-authority, offer, reservation,
 capacity, quote and authorization helpers. Provider submit dispatch retains its
 work guard and fair lease across separate intake, replay, signing/commit and
 post-commit broadcast helpers. The provider loop calls services without fabricated
-RPC requests. Finance caching and persistence are described in the
+RPC requests. `ProviderAnnouncementFailureState` separates capacity exhaustion
+from other renewal failures. `ValidateProviderBudgetState` checks the original
+intent's recipient buckets for both signing orders, including the first
+provider signature after a local limit update.
+Payment and alternative recovery share `ValidateClientCapacityCandidate` in
+`paymastertransactions.cpp` for current inbox and previously staged proofs.
+Finance caching and persistence are described in the
 [implementation guide](doc/digidollar-paymaster-implementation.md#derived-indexes-and-finance-storage).
 `paymasterstore_provider.cpp` binds a first post-disconnect fee increase to the
 live original, its retained inputs and current budget. The client final and
@@ -1400,9 +1406,10 @@ expiry, not capacity reservation. See the [client contract](doc/digidollar-payma
 `queuePaymasterSessionObservation` coalesces terminal wallet-confirmation signals;
 `observePaymasterSession` shares the fresh Core read used before clearing a
 completed session. Revision and wallet/request guards reject overtaken replies.
-`queuePaymasterSessionObservation` coalesces terminal wallet-confirmation signals;
-`observePaymasterSession` shares the fresh Core read used before clearing a
-completed session. Revision and wallet/request guards reject overtaken replies.
+`paymastersendcontroller.*` distinguishes a verified absence from an unresolved
+request in a restored wallet. It tracks accepted provider-first approval
+separately from the current permission to resume or publish.
+`paymastersendwidget.*` keeps unresolved IDs local to the wallet view.
 
 ### src/qt/walletmodel.cpp/h
 - `executeRpcAsync()` provides the queued wallet-RPC bridge used by Paymaster UI
@@ -1666,10 +1673,12 @@ remote provider identity locally.
 
 | File | Coverage Area |
 |------|--------------|
+| `paymaster_application_tests.cpp` | Announcement renewal and continuation gates, current chain checks for live and staged capacity proofs. |
+| `paymaster_wallet_finance_tests.cpp` | Single-recipient budget binding, retained fee replacement charges, conflict settlement and finance history. |
 | `paymaster_wallet_identity_tests.cpp` | Descriptor/local-key eligibility and BIP86 identity persistence; legacy, watch-only, and external-signer rejection; fail-closed coin selection for unreadable reservation/pool safety records; prioritized bounded provider stop, timeout/write-failure cleanup, stopped automation and atomic, reviewed cancellation of uncreated reserve funding during retirement |
 | `paymaster_wallet_psbt_tests.cpp` | Wallet ownership proofs, role-limited signing, mutations before either party signs, and correctly signed malicious DD quotes rejected by independent client reconstruction |
 | `paymaster_wallet_store_tests.cpp` | Durable session/attempt state, derived index, exact replay, recovery, reorg and transactional failure handling. |
-| `paymaster_wallet_security_tests.cpp` | Manifest/budget binding, crash windows, final validation, restore quarantine and real SQLite failure/reopen. Recovery expiry holds the sole outbound permit via `test/util/net.h`. |
+| `paymaster_wallet_security_tests.cpp` | Manifest, recipient and fee budget binding, crash windows, final validation, restore quarantine and real SQLite failure/reopen. Recovery expiry holds the sole outbound permit via `test/util/net.h`. |
 | `wallet/test/paymaster_checkpoint.h`, `wallet/test/paymaster_chain.h`, `wallet/test/paymaster_legacy_fixture.cpp` | Commit-boundary fault injection and historical wallet states for native and Qt tests. The legacy fixture implementation lives in the test utility library. |
 | `digidollar_persistence_wallet_tests.cpp` | Full wallet DD persistence: balances, positions, transactions, keys across restart |
 | `digidollar_wallet_security_tests.cpp` | Wallet-level DD security: key protection, unauthorized access, encryption boundaries; full history ownership checks, descriptor-only missing-address-key recovery/persistence, self-send/receive/redemption-change rows and locked/reloaded key recognition; HD descriptor probe counts private expansions and rejects public-only/leaf-key ownership; unresolved locked descriptor matches recover after unlock instead of entering the foreign cache |
@@ -1685,7 +1694,7 @@ remote provider identity locally.
 |------|--------------|
 | `digidollarwidgettests.cpp/h` | Qt widget unit tests for DD UI components |
 | `digidollarwave19widgettests.cpp/h` | Wave 19 Qt unit/signal-slot pins for the release-critical DD UX surface (mint tier dropdown, etc.) |
-| `paymasterwidgettests.cpp/h` | Fee modes/caps, fixed-gross deduction and wallet-empty summaries, offers, persistent session states, provider controls, responsive Node connection / Wallet & backup layouts in both themes, finance cards/details/capital and backup actions, recovery, asynchronous UI wiring, real history-lock waits across wallets/unload, first-reply deadlines and history-error retry |
+| `paymasterwidgettests.cpp/h` | Fee modes/caps, fixed-gross deduction, wallet-empty summaries, console privacy, restored requests, approved-order retry, offers, persistent session states, provider controls, responsive Node connection / Wallet & backup layouts in both themes, finance cards/details/capital and backup actions, recovery, asynchronous UI wiring, real history-lock waits across wallets/unload, first-reply deadlines and history-error retry |
 | `digidollarmintrecordtests.cpp/h` | A mint started from the wallet window saves its record before the transaction is sent, and does not send at all if the wallet cannot save it |
 
 The original Qt suite retains DD behavior and boundary integration tests;
@@ -1710,7 +1719,7 @@ oracle P2P proof is `digidollar_wave20_oracle_p2p.py`.
 | File | Coverage Area |
 |------|--------------|
 | `wallet_paymaster_readiness.py` | Feature, activation, storage/index, transport and privacy prerequisite rejection. |
-| `wallet_paymaster_partial_capacity.py` | Serving confirmed free slots below refill target without funding new reserves. |
+| `wallet_paymaster_partial_capacity.py` | Serving confirmed slots below refill target and settling admitted work across announcement renewal at the safety limit. |
 | `p2p_paymaster.py` | V2 negotiation, malformed announcements, resource bounds and relay liveness. |
 | `wallet_paymaster_lifecycle.py` | Crash recovery, restored payments with or without change, staged refill, unlock and autostart. |
 | `wallet_paymaster_capacity_restart.py` | Both signing orders across a client restore and provider restart, including expired capacity proofs. |
@@ -1720,7 +1729,7 @@ oracle P2P proof is `digidollar_wave20_oracle_p2p.py`.
 | `wallet_paymaster_auto.py` | Own-DGB AUTO preparation/commitment/concurrent-ID/CLI rejection before signing, with explicit ordinary DGB send and post-confirmation retry coverage. |
 | `wallet_paymaster_provider.py` | Provider policy/pools, full payment and drain-recovery variants, finance, backup, logging and optional old-node relay. |
 | `wallet_paymaster_offer_selection.py` | Two-provider price selection, expiry/replacement and unselected-provider isolation. |
-| `wallet_paymaster_failover.py` | Contended capacity, fallback and restart, batch signing order, Regtest replacement renewal, reorgs and final settlement. |
+| `wallet_paymaster_failover.py` | Contended capacity, fallback and restart, batch signing order, local policy changes after reservation, Regtest replacement renewal, reorgs and final settlement. |
 | `wallet_paymaster_reorg.py` | Client, finance and pool rollback/reconfirmation without duplicate accounting. |
 | `test_framework/paymaster_reference.py` | Reference selection, isolated version probe, absent Paymaster RPC check and RC2 Thaw Day assertions across twelve variants for v9.26.5 and v9.26.6rc2. |
 | `p2p_paymaster_v9_26_5_bridge.py` | DGB/DD relay and mining through an official reference node. Paymaster gossip stops there. A direct link between current nodes restores discovery and a signed quote before unsigned cancellation. |

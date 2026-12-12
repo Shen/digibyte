@@ -110,12 +110,20 @@ check, **Back to transfers** returns to the form. You can reopen the saved
 payment later. Funds remain reserved and the original payment may still
 confirm. Check it before paying the same recipient again.
 
+A restored wallet can lack a request record and still be unable to rule out
+a payment. In this case **Back to transfers** clears the form and keeps the ID
+available for another check until you close the wallet. Save the ID before
+closing. Check the original wallet before paying again. Leaving this view
+neither cancels the payment nor releases funds.
+
 Closing the window or restarting does not undo signed work. An unsigned local
 preparation resumes with its saved original amount and selection settings.
 For a merchant payment, keep the original invoice link and private voucher
 until the payment is settled. The wallet may ask for them again when you
 resume. If you already approved the terms, you can collect a delayed provider
-signature. Publishing still requires a separate confirmation and may ask
+signature. After a connection failure, check the current status. When the
+wallet offers to resume the approved order, confirm that action explicitly.
+Publishing still requires a separate confirmation and may ask
 you to unlock the wallet. Manage batch payments through RPC.
 If an older or damaged record lacks these settings, the wallet keeps status,
 safe cancellation and signed recovery available; it does not guess new limits
