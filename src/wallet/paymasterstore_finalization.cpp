@@ -382,11 +382,15 @@ bool PaymasterStore::PublishClientFeeReplacement(const uint256& session_id, cons
         return false;
     }
     LOCK(m_wallet.cs_wallet);
-    LOCK(cs_main);
-    WalletBatch batch{m_wallet.GetDatabase()};
     ClientFeeReplacementContext context;
-    if (!CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error) ||
-        !LoadClientFeeReplacementContext(*this, batch, session_id, now, context, error)) return false;
+    {
+        LOCK(cs_main);
+        WalletBatch batch{m_wallet.GetDatabase()};
+        if (!CheckPaymasterCheckpoint(m_wallet.GetDatabase(), error) ||
+            !LoadClientFeeReplacementContext(*this, batch, session_id, now, context, error)) return false;
+    }
+    // Keep cs_wallet through handoff. Exact preflight and reconciliation
+    // bind their own chain observations and release cs_main for DD history.
     const auto latest = context.LatestFinal();
     if (!latest || txid != context.variants[*latest]) {
         error = "PAYMASTER_REPLACEMENT_FINAL_BINDING";
@@ -2444,7 +2448,7 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
     // Keep the active block binding stable through fee/session settlement.
     // The exact wallet record remains necessary, but its cached depth alone
     // cannot authorize completion after a reorg.
-    LOCK(cs_main);
+    WAIT_LOCK(cs_main, chain_lock);
     if (!DecodeExactFinalArtifact(attempt.final_transaction, attempt.final_txid, artifact, error) ||
         !ObserveExactWalletArtifact(m_wallet, artifact, observation, error) ||
         observation.confirmation_depth <= 0) {
@@ -2455,6 +2459,7 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
     // result. Correct provisional incoming change as soon as the exact
     // payment confirms. Only the existing safety depth permits settlement.
     const auto repair_history = [&] {
+        REVERSE_LOCK(chain_lock);
         std::string history_error;
         if (!RecordValidatedClientSend(m_wallet, session, attempt, artifact.txid, history_error)) {
             m_wallet.WalletLogPrintf("Paymaster confirmed history update deferred: %s\n", history_error);

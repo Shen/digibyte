@@ -999,7 +999,7 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
         LOCK(m_wallet.cs_wallet);
         // The same current chain must cover both final observations and the
         // persisted session transition. No index wait occurs in this section.
-        LOCK(cs_main);
+        WAIT_LOCK(cs_main, chain_lock);
         WalletBatch batch{m_wallet.GetDatabase()};
         std::vector<PaymentSession> sessions;
         if (!ListPaymasterFinalSessions(batch, m_wallet.GetDatabase(), txid, sessions)) {
@@ -1125,6 +1125,9 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                 // inactive wallet rows and classify the winner before pruning.
                 if ((replacement_family || write_session || can_prune) &&
                     (state == SessionState::MEMPOOL || state == SessionState::CONFIRMED)) {
+                    // The state is already committed. Keep cs_wallet but
+                    // never acquire the DD history lock under cs_main.
+                    REVERSE_LOCK(chain_lock);
                     std::string history_error;
                     if (!RecordObservedClientPaymentHistory(m_wallet, session, *observed_attempt,
                             original_wtxid, payment_artifact.txid, history_error)) {

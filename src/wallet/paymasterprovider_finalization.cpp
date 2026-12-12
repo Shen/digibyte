@@ -250,6 +250,55 @@ bool PreflightExactPaymasterFinalTransactionImpl(
     return false;
 }
 
+bool PersistWalletRecord(CWallet& wallet, const CWalletTx& saved, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const auto& transaction = saved.tx;
+    CWalletTx durable{transaction, TxStateInactive{}};
+    const auto status = wallet.GetDatabase().MakeBatch()->ReadWithStatus(
+        std::make_pair(DBKeys::TX, transaction->GetHash()), durable);
+    if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) {
+        error = "PAYMASTER_WALLET_TRANSACTION_DATABASE_READ";
+        return false;
+    }
+    // Compare the full native record, including witness and metadata. Memory
+    // alone cannot establish that the preceding AddToWallet write succeeded.
+    const bool persisted = status == DatabaseReadStatus::FOUND &&
+        CanonicalBytes(durable) == CanonicalBytes(saved);
+    if (!persisted && !WalletBatch{wallet.GetDatabase()}.WriteTx(saved)) {
+        error = "PAYMASTER_WALLET_TRANSACTION_DATABASE_WRITE";
+        return false;
+    }
+    return true;
+}
+
+bool PersistExactWalletRecord(CWallet& wallet,
+    const CTransactionRef& transaction, std::string& error,
+    const uint256& consensus_wtxid)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const auto* saved = transaction ? wallet.GetWalletTx(transaction->GetHash()) : nullptr;
+    if (!saved || !MatchWalletFinalRecord(*saved, transaction, consensus_wtxid, error)) {
+        if (!saved) error = "PAYMASTER_FINAL_TRANSACTION_MISSING";
+        return false;
+    }
+    return PersistWalletRecord(wallet, *saved, error);
+}
+
+bool UpdateWalletDDState(CWallet& wallet, const CTransactionRef& transaction, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (auto* dd_wallet = wallet.GetDDWallet(); dd_wallet && IsDigiDollarTransaction(*transaction)) {
+        if (!dd_wallet->ProcessIncomingTransaction(transaction, transaction->GetHash(), error) ||
+            !dd_wallet->ProcessIncomingDDTransaction(transaction)) {
+            error = "PAYMASTER_WALLET_DD_STATE_UPDATE_FAILED";
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+
 bool AddExactDurableTransactionToWallet(CWallet& wallet,
                                         const CTransactionRef& transaction,
                                         const TxState& state,
@@ -284,7 +333,7 @@ bool AddExactDurableTransactionToWallet(CWallet& wallet,
             marker != existing->mapValue.end() && marker->second == "1") {
             // Recovery still checks exact bytes and current chain/pool presence.
             // An unchanged observation needs no cache invalidation or UI event.
-            return PersistExactPaymasterWalletTransaction(wallet, transaction, error, consensus_wtxid);
+            return PersistExactWalletRecord(wallet, transaction, error, consensus_wtxid);
         }
         if (same_type && !same_state) {
             require_intermediate_state = true;
@@ -317,7 +366,7 @@ bool AddExactDurableTransactionToWallet(CWallet& wallet,
         error = "PAYMASTER_WALLET_TRANSACTION_DATABASE_WRITE";
         return false;
     }
-    return PersistExactPaymasterWalletTransaction(wallet, transaction, error, consensus_wtxid);
+    return PersistExactWalletRecord(wallet, transaction, error, consensus_wtxid);
 }
 
 TxState DurableWalletState(const ExactFinalTransactionPreflight& preflight)
@@ -529,40 +578,45 @@ bool ApplyExactPaymasterFinalObservation(CWallet& wallet,
     // through the exact wallet write; a later preflight alone cannot close the
     // gap after a disconnect notification has already corrected the wallet.
     LOCK(wallet.cs_wallet);
-    LOCK(cs_main);
-    LOCK(node->mempool->cs);
-    std::unique_lock<RecursiveMutex> stem_lock;
-    if (node->stempool) stem_lock = std::unique_lock<RecursiveMutex>{node->stempool->cs};
-    const auto& chain = node->chainman->ActiveChain();
-    const auto* tip = chain.Tip();
-    if (!tip || tip->GetBlockHash() != observation.m_tip) return stale();
-    const auto pooled = node->mempool->get(transaction->GetHash());
-    const auto stemmed = node->stempool ? node->stempool->get(transaction->GetHash()) : nullptr;
-    if ((pooled && !MatchConsensusFinalCopy(pooled, transaction, error)) ||
-        (stemmed && !MatchConsensusFinalCopy(stemmed, transaction, error))) {
-        if (failure) *failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
-        return false;
+    {
+        LOCK(cs_main);
+        LOCK(node->mempool->cs);
+        std::unique_lock<RecursiveMutex> stem_lock;
+        if (node->stempool) stem_lock = std::unique_lock<RecursiveMutex>{node->stempool->cs};
+        const auto& chain = node->chainman->ActiveChain();
+        const auto* tip = chain.Tip();
+        if (!tip || tip->GetBlockHash() != observation.m_tip) return stale();
+        const auto pooled = node->mempool->get(transaction->GetHash());
+        const auto stemmed = node->stempool ? node->stempool->get(transaction->GetHash()) : nullptr;
+        if ((pooled && !MatchConsensusFinalCopy(pooled, transaction, error)) ||
+            (stemmed && !MatchConsensusFinalCopy(stemmed, transaction, error))) {
+            if (failure) *failure = PaymasterFinalizationFailure::OBSERVED_CONFLICT;
+            return false;
+        }
+        // The validated copy named by the snapshot must still be the one held.
+        switch (observation.m_presence) {
+        case ExactFinalTransactionPresence::CONFIRMED: {
+            const auto* block = chain[observation.m_confirmed_height];
+            if (!block || block->GetBlockHash() != observation.m_confirmed_block ||
+                chain.Height() - block->nHeight + 1 != observation.m_confirmation_depth) return stale();
+            break;
+        }
+        case ExactFinalTransactionPresence::MEMPOOL:
+            if (!pooled || pooled->GetWitnessHash() != observation.m_consensus_wtxid) return stale();
+            break;
+        case ExactFinalTransactionPresence::STEMPOOL:
+            if (pooled || !stemmed || stemmed->GetWitnessHash() != observation.m_consensus_wtxid) return stale();
+            break;
+        case ExactFinalTransactionPresence::NONE:
+            if (pooled || stemmed) return stale();
+            break;
+        }
+        if (!AddExactDurableTransactionToWallet(wallet, transaction, DurableWalletState(snapshot),
+                observation.m_consensus_wtxid, error, failure)) return false;
     }
-    // The validated copy named by the snapshot must still be the one held.
-    switch (observation.m_presence) {
-    case ExactFinalTransactionPresence::CONFIRMED: {
-        const auto* block = chain[observation.m_confirmed_height];
-        if (!block || block->GetBlockHash() != observation.m_confirmed_block ||
-            chain.Height() - block->nHeight + 1 != observation.m_confirmation_depth) return stale();
-        break;
-    }
-    case ExactFinalTransactionPresence::MEMPOOL:
-        if (!pooled || pooled->GetWitnessHash() != observation.m_consensus_wtxid) return stale();
-        break;
-    case ExactFinalTransactionPresence::STEMPOOL:
-        if (pooled || !stemmed || stemmed->GetWitnessHash() != observation.m_consensus_wtxid) return stale();
-        break;
-    case ExactFinalTransactionPresence::NONE:
-        if (pooled || stemmed) return stale();
-        break;
-    }
-    if (!AddExactDurableTransactionToWallet(wallet, transaction, DurableWalletState(snapshot),
-            observation.m_consensus_wtxid, error, failure)) return false;
+    // cs_wallet still serializes wallet callbacks. DD processing can
+    // itself inspect the chain, so take its lock outside the pool locks.
+    if (!UpdateWalletDDState(wallet, transaction, error)) return false;
     if (failure) *failure = PaymasterFinalizationFailure::NONE;
     return true;
 }
@@ -572,35 +626,8 @@ bool PersistExactPaymasterWalletTransaction(CWallet& wallet,
     const uint256& consensus_wtxid)
 {
     LOCK(wallet.cs_wallet);
-    const auto* saved = transaction ? wallet.GetWalletTx(transaction->GetHash()) : nullptr;
-    if (!saved || !MatchWalletFinalRecord(*saved, transaction, consensus_wtxid, error)) {
-        if (!saved) error = "PAYMASTER_FINAL_TRANSACTION_MISSING";
-        return false;
-    }
-    CWalletTx durable{transaction, TxStateInactive{}};
-    const auto status = wallet.GetDatabase().MakeBatch()->ReadWithStatus(
-        std::make_pair(DBKeys::TX, transaction->GetHash()), durable);
-    if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) {
-        error = "PAYMASTER_WALLET_TRANSACTION_DATABASE_READ";
-        return false;
-    }
-    // Compare the full native record, including witness and metadata. Memory
-    // alone cannot establish that the preceding AddToWallet write succeeded.
-    const bool persisted = status == DatabaseReadStatus::FOUND &&
-        CanonicalBytes(durable) == CanonicalBytes(*saved);
-    if (!persisted && !WalletBatch{wallet.GetDatabase()}.WriteTx(*saved)) {
-        error = "PAYMASTER_WALLET_TRANSACTION_DATABASE_WRITE";
-        return false;
-    }
-    if (auto* dd_wallet = wallet.GetDDWallet(); dd_wallet && IsDigiDollarTransaction(*transaction)) {
-        if (!dd_wallet->ProcessIncomingTransaction(transaction, transaction->GetHash(), error) ||
-            !dd_wallet->ProcessIncomingDDTransaction(transaction)) {
-            error = "PAYMASTER_WALLET_DD_STATE_UPDATE_FAILED";
-            return false;
-        }
-    }
-    error.clear();
-    return true;
+    return PersistExactWalletRecord(wallet, transaction, error, consensus_wtxid) &&
+        UpdateWalletDDState(wallet, transaction, error);
 }
 
 bool InsertAndBroadcastExactPaymasterTransaction(
