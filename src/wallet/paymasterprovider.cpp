@@ -655,14 +655,15 @@ bool SetPaymasterProviderSafetyPolicy(CWallet& wallet,
     const int64_t effective_now = std::max(now, ledger.accounting_time_high_water);
     ledger.accounting_time_high_water = effective_now;
 
+    // The policy hash bound into a quote includes its revision time. Saving
+    // identical limits must preserve that hash even as accounting advances.
     ProviderSafetyPolicy persisted{policy};
-    persisted.updated_at = effective_now;
-    if (!ValidateProviderSafetyPolicy(persisted, advertised, error)) return false;
-    const bool had_previous_policy = previous_status == DatabaseReadStatus::FOUND;
-    if (had_previous_policy) previous_policy.updated_at = persisted.updated_at;
-    const bool policy_changed = !had_previous_policy ||
+    persisted.updated_at = previous_policy.updated_at;
+    const bool policy_changed = previous_status != DatabaseReadStatus::FOUND ||
         GetProviderSafetyPolicyHash(previous_policy) !=
             GetProviderSafetyPolicyHash(persisted);
+    if (policy_changed) persisted.updated_at = effective_now;
+    if (!ValidateProviderSafetyPolicy(persisted, advertised, error)) return false;
     if (!batch.TxnBegin()) {
         error = "PAYMASTER_DATABASE_BEGIN";
         return false;

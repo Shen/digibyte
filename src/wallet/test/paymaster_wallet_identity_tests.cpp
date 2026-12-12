@@ -4124,6 +4124,17 @@ BOOST_AUTO_TEST_CASE(provider_safety_policy_time_never_regresses_below_accountin
     safety.maximum_quote_requests_per_netgroup_per_minute = 30;
     BOOST_REQUIRE(SetPaymasterProviderSafetyPolicy(m_wallet, safety, 102, error));
 
+    ProviderSafetyPolicy persisted;
+    ProviderBudgetLedger persisted_ledger;
+    BOOST_REQUIRE(GetPaymasterProviderSafetyPolicy(m_wallet, persisted));
+    const auto revision = GetProviderSafetyPolicyHash(persisted);
+    BOOST_REQUIRE(SetPaymasterProviderSafetyPolicy(m_wallet, safety, 200, error));
+    BOOST_REQUIRE(GetPaymasterProviderSafetyPolicy(m_wallet, persisted));
+    BOOST_REQUIRE(GetPaymasterProviderBudgetLedger(m_wallet, persisted_ledger));
+    BOOST_CHECK(GetProviderSafetyPolicyHash(persisted) == revision);
+    BOOST_CHECK_EQUAL(persisted.updated_at, 102);
+    BOOST_CHECK_EQUAL(persisted_ledger.accounting_time_high_water, 200);
+
     {
         LOCK(m_wallet.cs_wallet);
         WalletBatch batch{m_wallet.GetDatabase()};
@@ -4133,11 +4144,13 @@ BOOST_AUTO_TEST_CASE(provider_safety_policy_time_never_regresses_below_accountin
         BOOST_REQUIRE(batch.WritePaymasterProviderBudgetLedger(ledger));
     }
 
+    // An actual revision still uses the accounting clock after a rollback.
+    --safety.maximum_active_quotes_total;
     BOOST_REQUIRE(SetPaymasterProviderSafetyPolicy(m_wallet, safety, 250, error));
-    ProviderSafetyPolicy persisted;
-    ProviderBudgetLedger persisted_ledger;
     BOOST_REQUIRE(GetPaymasterProviderSafetyPolicy(m_wallet, persisted));
     BOOST_REQUIRE(GetPaymasterProviderBudgetLedger(m_wallet, persisted_ledger));
+    BOOST_CHECK(GetProviderSafetyPolicyHash(persisted) != revision);
+    BOOST_CHECK_EQUAL(persisted.maximum_active_quotes_total, 9);
     BOOST_CHECK_EQUAL(persisted.updated_at, 500);
     BOOST_CHECK_EQUAL(persisted_ledger.accounting_time_high_water, 500);
 }

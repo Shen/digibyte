@@ -4174,6 +4174,12 @@ BOOST_AUTO_TEST_CASE(provider_first_signature_commit_replays_exact_bytes_and_hol
 
     PaymasterStore store{m_wallet};
     BOOST_REQUIRE_MESSAGE(store.CommitProviderQuote(fixture.attempt, genesis, now, error), error);
+    // Saving unchanged local limits between quotation and the first
+    // provider witness must leave this exact admission signable.
+    BOOST_REQUIRE_MESSAGE(SetPaymasterProviderSafetyPolicy(m_wallet, environment.safety, now + 1, error), error);
+    ProviderSafetyPolicy saved;
+    BOOST_REQUIRE(GetPaymasterProviderSafetyPolicy(m_wallet, saved));
+    BOOST_CHECK(GetProviderSafetyPolicyHash(saved) == fixture.attempt.provider_manifest.safety_policy_hash);
     CollaborativePSBTTemplate trusted;
     PaymasterQuoteRequest persisted_request;
     PaymasterQuoteResponse persisted_quote;
