@@ -2946,6 +2946,58 @@ BOOST_AUTO_TEST_CASE(rebalance_saved_targets_do_not_assert_provider_readiness)
     }
 }
 
+BOOST_AUTO_TEST_CASE(capital_release_cancels_initial_funding_before_pool_creation)
+{
+    ScopedPaymasterMockTime clock{2000};
+    SyncWithValidationInterfaceQueue();
+    LOCK(m_wallet.cs_wallet);
+    m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    m_wallet.SetupDescriptorScriptPubKeyMans();
+    ProviderIdentityRecord identity;
+    std::string error;
+    BOOST_REQUIRE(CreatePaymasterIdentity(m_wallet, "Initial funding", 100, identity, error));
+    ProviderPolicy policy;
+    policy.funding_models = FUNDING_MODEL_SPONSORED;
+    policy.min_payment = DDCents{100};
+    policy.max_payment = DDCents{100000};
+    policy.maximum_network_fee = DGBSatoshis{20000000};
+    BOOST_REQUIRE(SetPaymasterProviderPolicy(m_wallet, policy, 101, error));
+    WalletBatch batch{m_wallet.GetDatabase()};
+    BOOST_REQUIRE(!batch.HasPaymasterProviderPool());
+    PaymasterCapitalRelease result;
+    BOOST_CHECK(!ReleasePaymasterCapital(m_wallet, false, {}, 2000, result, error, false, true));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_DATABASE_READ");
+
+    ProviderMaintenanceRecord record;
+    record.kind = ProviderMaintenanceKind::REPLENISH_DGB;
+    record.operation_id = GetRandHash();
+    record.plan_id = GetRandHash();
+    record.maximum_fee = DGBSatoshis{20000000};
+    record.created_at = record.updated_at = 1000;
+    const auto destination = m_wallet.GetNewDestination(OutputType::BECH32M, "initial funding");
+    BOOST_REQUIRE(destination);
+    ProviderMaintenanceOutput output;
+    output.purpose = PoolPurpose::OPERATIONAL;
+    output.asset = PoolAsset::DGB;
+    output.script_pub_key = GetScriptForDestination(*destination);
+    output.dgb_value = DGBSatoshis{20000000};
+    record.outputs = {output};
+    ProviderMaintenanceLedger ledger;
+    ledger.records.push_back(record);
+    BOOST_REQUIRE(batch.WritePaymasterMaintenanceLedger(ledger));
+    BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(m_wallet, false, {}, 2000, result, error, false, true), error);
+    const auto plan = result.plan_id;
+    BOOST_CHECK_EQUAL(result.entries, 0U);
+    BOOST_CHECK_EQUAL(result.uncreated_maintenance, 1U);
+    BOOST_REQUIRE(!batch.HasPaymasterProviderPool());
+    BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(m_wallet, true, plan, 2000, result, error, false, true), error);
+    BOOST_REQUIRE(batch.ReadPaymasterMaintenanceLedger(ledger));
+    BOOST_REQUIRE_EQUAL(ledger.records.size(), 1U);
+    BOOST_CHECK(ledger.records.front().state == ProviderMaintenanceState::RELEASED);
+    BOOST_CHECK(ledger.records.front().transaction_id.IsNull());
+    BOOST_CHECK(m_wallet.mapWallet.empty());
+}
+
 BOOST_AUTO_TEST_CASE(capital_release_cancels_only_reviewed_uncreated_funding)
 {
     ScopedPaymasterMockTime clock{2000};
@@ -2998,6 +3050,19 @@ BOOST_AUTO_TEST_CASE(capital_release_cancels_only_reviewed_uncreated_funding)
     }
     BOOST_REQUIRE(batch.WritePaymasterMaintenanceLedger(ledger));
     auto& db = GetMockableDatabase(m_wallet);
+    // A first setup can stop at the funding plan before creating any pool.
+    BOOST_REQUIRE(m_wallet.GetDatabase().MakeBatch()->Erase(DBKeys::PAYMASTER_PROVIDER_POOL));
+    const auto unfunded = db.m_records;
+    BOOST_CHECK(!ReleasePaymasterCapital(m_wallet, false, {}, 2000, result, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_DATABASE_READ");
+    BOOST_REQUIRE_MESSAGE(ReleasePaymasterCapital(m_wallet, false, {}, 2000, result, error, false, true), error);
+    const auto unfunded_plan = result.plan_id;
+    BOOST_CHECK_EQUAL(result.entries, 0U);
+    BOOST_CHECK_EQUAL(result.uncreated_maintenance, 4U);
+    BOOST_CHECK(db.m_records == unfunded);
+    BOOST_REQUIRE(batch.WritePaymasterProviderPool({}));
+    BOOST_CHECK(!ReleasePaymasterCapital(m_wallet, true, unfunded_plan, 2000, result, error, false, true));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_PLAN_CHANGED");
     auto before = db.m_records;
     BOOST_CHECK(!ReleasePaymasterCapital(m_wallet, false, {}, 2000, result, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_CAPITAL_OPEN_MAINTENANCE");

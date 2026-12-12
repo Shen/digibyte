@@ -1011,8 +1011,11 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
     ProviderSettings settings;
     ProviderLiquidityPolicy liquidity;
     std::vector<ProviderPoolEntry> pool;
+    const auto pool_status = batch.ReadPaymasterProviderPoolWithStatus(pool);
+    const bool unfunded = pool_status == DatabaseReadStatus::NOT_FOUND && cancel_uncreated &&
+        batch.ReadPaymasterPoolHistoryMarker() == DatabaseReadStatus::NOT_FOUND;
     if (!batch.ReadPaymasterIdentity(identity) || !batch.ReadPaymasterSettings(settings) ||
-        !batch.ReadPaymasterProviderPool(pool)) return fail("PAYMASTER_CAPITAL_DATABASE_READ");
+        (pool_status != DatabaseReadStatus::FOUND && !unfunded)) return fail("PAYMASTER_CAPITAL_DATABASE_READ");
     if (settings.enabled || settings.autostart) return fail("PAYMASTER_CAPITAL_REQUIRES_PERSISTENT_STOP");
     ProviderMaintenanceLedger maintenance;
     const auto liquidity_status = batch.ReadPaymasterLiquidityPolicyWithStatus(liquidity);
@@ -1072,6 +1075,12 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
             conflict_proofs.push_back(std::move(*snapshot));
         }
     }
+    // Initial funding can be planned before the first pool row exists. A
+    // missing pool never authorizes release of previously funded capital.
+    if (unfunded && (uncreated_maintenance.empty() || !budgets.reservations.empty() ||
+        std::any_of(maintenance.records.begin(), maintenance.records.end(), [](const auto& record) {
+            return !record.transaction_id.IsNull() || record.actual_fee.value != 0 || !record.source_inputs.empty();
+        }))) return fail("PAYMASTER_CAPITAL_DATABASE_READ");
     ProviderMaintenanceLedger cancelled_maintenance;
     int64_t released_maintenance_fee{0};
     if (!uncreated_maintenance.empty() &&
@@ -1100,6 +1109,7 @@ bool ReleasePaymasterCapital(CWallet& wallet, bool execute, const uint256& expec
         << Params().GenesisBlock().GetHash() << wallet.GetName() << identity.provider_id
         << settings << liquidity << pool << maintenance << budgets
         << recovery << checkpoint_revision << cancel_uncreated;
+    if (unfunded) plan_hasher << std::string{"initial funding without pool"};
     // A release without a usable checkpoint is a separately reviewed action.
     if (checkpoint_lost) plan_hasher << std::string{"lost checkpoint"};
     result.plan_id = plan_hasher.GetHash();

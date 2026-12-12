@@ -54,6 +54,9 @@ Inspect `uncreated_maintenance` as well as the amounts and plan. To approve,
 repeat `cancel_uncreated: true` with `execute: true` and that exact `plan_id`.
 Omission retains the strict default: unfinished maintenance blocks release.
 This option is unavailable for restored-wallet recovery.
+If initial funding stopped before any pool was created, the preview can
+cover those uncreated tasks alone. A later pool creation invalidates the
+preview even if the new pool is empty.
 
 Only planned DGB/DD reserve funding with no transaction or evidence of signing
 is eligible. A wallet transaction matching even one planned output script blocks
