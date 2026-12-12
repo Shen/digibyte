@@ -10,7 +10,6 @@
 #include <qt/walletmodel.h>
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
-#include <qt/paymasterinvoice.h>
 #include <qt/qrimagewidget.h>
 #include <qt/sendcoinsrecipient.h>
 #include <qt/recentrequeststablemodel.h>
@@ -40,7 +39,7 @@
 #include <QDateTime>
 #include <QLocale>
 #include <QPalette>
-#include <QUrl>
+#include <digidollar/paymentlink.h>
 #include <QStandardPaths>
 #include <QMenu>
 #include <QAction>
@@ -51,35 +50,19 @@
 #include <QTimer>
 
 namespace {
-constexpr CAmount MAX_DD_REQUEST_AMOUNT_CENTS = 100000000LL * 100;
-
-bool ParseDigiDollarRequestAmount(const QString& amount_text, CAmount& amount_out)
+bool ParseDigiDollarRequestAmount(const QString& text, CAmount& amount)
 {
-    amount_out = 0;
-    if (amount_text.isEmpty()) {
-        return true;
-    }
-
-    const QString trimmed = amount_text.trimmed();
-    if (trimmed != amount_text || trimmed.isEmpty()) {
-        return false;
-    }
-
-    int64_t parsed = 0;
-    if (!ParseFixedPoint(trimmed.toStdString(), 2, &parsed)) {
-        return false;
-    }
-    if (parsed < 0 || parsed > MAX_DD_REQUEST_AMOUNT_CENTS) {
-        return false;
-    }
-
-    amount_out = static_cast<CAmount>(parsed);
+    amount = 0;
+    if (text.isEmpty()) return true;
+    const auto cents = DigiDollar::ParsePaymentAmount(text.toStdString());
+    if (!cents) return false;
+    amount = *cents;
     return true;
 }
 
 QString FormatDigiDollarRequestAmount(CAmount amount)
 {
-    return QString::number(static_cast<double>(amount) / 100.0, 'f', 2);
+    return QString::fromStdString(DigiDollar::FormatDDAmountDollars(amount));
 }
 
 bool IsCurrentNetworkDigiDollarAddress(const QString& address)
@@ -464,7 +447,7 @@ void DigiDollarReceiveWidget::connectSignals()
     m_contextMenu = new QMenu(this);
     m_contextMenu->addAction(tr("&Edit request"), this, &DigiDollarReceiveWidget::editRequest);
     m_contextMenu->addSeparator();
-    m_contextMenu->addAction(tr("Copy &URI"), this, &DigiDollarReceiveWidget::copyURI);
+    m_contextMenu->addAction(tr("Copy Payment &Link"), this, &DigiDollarReceiveWidget::copyURI);
     m_contextMenu->addAction(tr("&Copy address"), this, &DigiDollarReceiveWidget::copyAddress);
     m_contextMenu->addAction(tr("Copy &label"), this, &DigiDollarReceiveWidget::copyLabel);
     m_contextMenu->addAction(tr("Copy &message"), this, &DigiDollarReceiveWidget::copyMessage);
@@ -578,7 +561,7 @@ void DigiDollarReceiveWidget::generateNewAddress()
     CAmount requestedAmount = 0;
     if (!ParseDigiDollarRequestAmount(m_amountEdit->text(), requestedAmount)) {
         Q_EMIT message(tr("Invalid Amount"),
-                       tr("Enter a DigiDollar request amount with no more than two decimal places, or leave the amount blank."),
+                       tr("Enter 1.00 to 100,000.00 DD in whole cents, or leave the amount blank."),
                        QMessageBox::Warning);
         m_amountEdit->setFocus();
         return;
@@ -598,6 +581,10 @@ void DigiDollarReceiveWidget::generateNewAddress()
         return;
     }
 
+    if (formatDDURI(newAddress, m_labelEdit->text(), m_amountEdit->text(), m_messageEdit->text()).isEmpty()) {
+        Q_EMIT message(tr("Invalid payment link"), tr("Check the address or shorten the label and message."), QMessageBox::Warning);
+        return;
+    }
     m_currentAddress = newAddress;
     m_currentLabel = m_labelEdit->text();
     m_currentAmount = requestedAmount > 0 ? FormatDigiDollarRequestAmount(requestedAmount) : QString();
@@ -652,7 +639,7 @@ void DigiDollarReceiveWidget::updateQRCode()
     QString uri = formatDDURI(m_currentAddress, m_currentLabel, m_currentAmount, m_currentMessage);
 
     // Update QR code widget
-    m_qrImage->setQR(uri, m_currentAddress, DigiDollar::Paymaster::DigiDollarInvoiceURI::MAX_BYTES);
+    m_qrImage->setQR(uri, m_currentAddress, DigiDollar::MAX_PAYMENT_LINK_BYTES);
 }
 
 void DigiDollarReceiveWidget::onCopyAddressClicked()
@@ -723,9 +710,7 @@ void DigiDollarReceiveWidget::onLabelChanged()
 
 void DigiDollarReceiveWidget::onAmountChanged()
 {
-    CAmount requestedAmount = 0;
-    m_currentAmount = ParseDigiDollarRequestAmount(m_amountEdit->text(), requestedAmount) && requestedAmount > 0 ?
-        FormatDigiDollarRequestAmount(requestedAmount) : QString();
+    m_currentAmount = m_amountEdit->text();
     if (!m_currentAddress.isEmpty()) {
         updateQRCode();
     }
@@ -965,15 +950,15 @@ QString DigiDollarReceiveWidget::formatDDAmount(double amount) const
 QString DigiDollarReceiveWidget::formatDDURI(const QString& address, const QString& label,
                                              const QString& amount, const QString& message) const
 {
-    DigiDollar::Paymaster::DigiDollarInvoiceURI invoice;
-    invoice.address = address.toStdString();
-    invoice.label = label.toStdString();
-    invoice.message = message.toStdString();
-    CAmount parsedAmount = 0;
-    if (ParseDigiDollarRequestAmount(amount, parsedAmount) && parsedAmount > 0) {
-        invoice.amount = DigiDollar::Paymaster::DDCents{parsedAmount};
-    }
-    return PaymasterQt::FormatInvoiceLink(invoice);
+    CAmount cents{0};
+    if (!ParseDigiDollarRequestAmount(amount, cents) || !IsCurrentNetworkDigiDollarAddress(address)) return {};
+    DigiDollar::PaymentLink link;
+    link.address = address.toStdString();
+    if (cents != 0) link.amount_cents = cents;
+    link.label = label.toStdString();
+    link.message = message.toStdString();
+    const auto uri = DigiDollar::FormatPaymentLink(link);
+    return uri ? QString::fromStdString(*uri) : QString{};
 }
 
 void DigiDollarReceiveWidget::onRecentRequestDoubleClicked(int row, int column)
@@ -1036,11 +1021,9 @@ SendCoinsRecipient DigiDollarReceiveWidget::recipientFromRow(int row) const
         if (amountStr != tr("Any") && !amountStr.isEmpty()) {
             amountStr.remove(" $DD");
             amountStr.remove(" DD");
-            bool ok = false;
-            const double ddAmount = amountStr.toDouble(&ok);
-            if (ok && ddAmount > 0) {
-                recipient.amount = static_cast<CAmount>(ddAmount * 100);
-            }
+            const auto parsed = DigiDollar::ParseDDAmount(amountStr.toStdString(), DigiDollar::DDAmountUnit::DOLLARS,
+                                                         DigiDollar::DD_AMOUNT_NO_CAP);
+            if (parsed.ok()) recipient.amount = parsed.cents;
         }
     }
     return recipient;
@@ -1190,7 +1173,12 @@ bool DigiDollarReceiveWidget::editDigiDollarRequest(int row)
 
     entry.recipient.label = labelEdit->text();
     entry.recipient.message = messageEdit->text();
-    entry.recipient.amount = amountEdit->value() > 0.0 ? static_cast<CAmount>(amountEdit->value() * 100) : 0;
+    const QString amount = amountEdit->value() == 0 ? QString{} : QString::number(amountEdit->value(), 'f', 2);
+    if (!ParseDigiDollarRequestAmount(amount, entry.recipient.amount) ||
+        formatDDURI(entry.recipient.address, entry.recipient.label, amount, entry.recipient.message).isEmpty()) {
+        Q_EMIT message(tr("Invalid payment link"), tr("Check the text length and amount (1.00 to 100,000.00 DD or blank)."), QMessageBox::Warning);
+        return false;
+    }
 
     if (!updateDigiDollarRequest(entry)) {
         Q_EMIT message(tr("Error"), tr("Failed to update DigiDollar payment request"), QMessageBox::Critical);
@@ -1241,8 +1229,12 @@ void DigiDollarReceiveWidget::copyURI()
 
     QString uri = formatDDURI(entry.recipient.address,
                               entry.recipient.label,
-                              entry.recipient.amount > 0 ? QString::number(entry.recipient.amount / 100.0, 'f', 8) : QString(),
+                              entry.recipient.amount != 0 ? FormatDigiDollarRequestAmount(entry.recipient.amount) : QString(),
                               entry.recipient.message);
+    if (uri.isEmpty()) {
+        Q_EMIT message(tr("Payment link"), tr("Check the address, text length and amount (1.00 to 100,000.00 DD or blank)."), QMessageBox::Warning);
+        return;
+    }
     GUIUtil::setClipboard(uri);
 }
 

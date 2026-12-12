@@ -98,6 +98,8 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     connect(exportButton, &QPushButton::clicked, transactionView, &TransactionView::exportClicked);
 
     // Pass through messages from sendCoinsPage
+    connect(sendCoinsPage, &SendCoinsDialog::paymentLinkPasted, this, &WalletView::paymentLinkPasted);
+    connect(digiDollarPage, &DigiDollarTab::paymentLinkPasted, this, &WalletView::paymentLinkPasted);
     connect(sendCoinsPage, &SendCoinsDialog::message, this, &WalletView::message);
     // Pass through messages from transactionView
     connect(transactionView, &TransactionView::message, this, &WalletView::message);

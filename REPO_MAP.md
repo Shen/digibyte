@@ -1460,7 +1460,7 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 - `rpcconsole.cpp` → built-in RPC console and peer info panel. `ParseConsoleCommand`
   classifies direct and nested calls. `RPCExecutor` filters errors and suppresses
   replies for [Paymaster commands carrying payment artifacts](doc/digidollar-paymaster-integration.md#response-handling-for-applications).
-- `paymentserver.cpp` → BIP 21 URI and payment protocol handler
+- `paymentserver.cpp` and `paymentlink.h` → [DigiByte and DigiDollar payment links](doc/payment-links.md), desktop events and forwarding to the active wallet
 - `notificator.cpp` → OS-native desktop notifications
 - `splashscreen.cpp` → startup splash with initialization progress
 - `guiutil.cpp` → shared GUI utility functions (clipboard, file dialogs, formatting)

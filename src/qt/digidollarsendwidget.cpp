@@ -11,6 +11,8 @@
 #include <qt/walletmodel.h>
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
+#include <qt/paymentlink.h>
+#include <qt/digibyteunits.h>
 #include <qt/digidollarcoincontroldialog.h>
 #include <qt/platformstyle.h>
 #include <wallet/ddcoincontrol.h>
@@ -259,7 +261,7 @@ void DigiDollarSendWidget::setupAddressSection()
         return QIcon(pixmap);
     };
     m_pasteAddressButton = new QToolButton(this);
-    m_pasteAddressButton->setToolTip(tr("Paste a DigiDollar address or invoice link (Alt+P)"));
+    new PaymentLinks::PasteFilter(m_addressEdit, m_pasteAddressButton);
     m_pasteAddressButton->setIconSize(QSize(22, 22));
     m_pasteAddressButton->setShortcut(QKeySequence("Alt+P"));
     m_pasteAddressButton->setIcon(buttonIcon(":/icons/editpaste"));
@@ -276,11 +278,6 @@ void DigiDollarSendWidget::setupAddressSection()
 
     m_addressLayout->addWidget(m_addressLabel, 0, 0);
     m_addressLayout->addLayout(addressInputLayout, 0, 1);
-    m_invoiceNotice = new QLabel(this);
-    m_invoiceNotice->setTextFormat(Qt::PlainText);
-    m_invoiceNotice->setWordWrap(true);
-    m_invoiceNotice->hide();
-    m_addressLayout->addWidget(m_invoiceNotice, 2, 1);
 
     // Address validation label
     m_addressValidationLabel = new QLabel(this);
@@ -289,6 +286,17 @@ void DigiDollarSendWidget::setupAddressSection()
     m_addressValidationLabel->setWordWrap(true);
     DigiDollarStatus::SetText(m_addressValidationLabel, DigiDollarStatus::Kind::INFO);
     m_addressLayout->addWidget(m_addressValidationLabel, 1, 1);
+    m_invoiceNotice = new QLabel(this);
+    m_invoiceNotice->setObjectName("invoiceNotice");
+    m_invoiceNotice->setTextFormat(Qt::PlainText);
+    m_invoiceNotice->setWordWrap(true);
+    m_invoiceNotice->hide();
+    m_addressLayout->addWidget(m_invoiceNotice, 2, 1);
+    const auto clear_notice = [this] {
+        m_invoiceNotice->clear();
+        m_invoiceNotice->hide();
+    };
+    connect(m_addressEdit, &QLineEdit::textChanged, this, clear_notice);
 
     m_mainLayout->addWidget(m_addressFrame);
 }
@@ -314,6 +322,10 @@ void DigiDollarSendWidget::setupAmountSection()
 
     m_amountEdit = new QLineEdit(this);
     m_amountEdit->setObjectName("amountEdit");
+    connect(m_amountEdit, &QLineEdit::textChanged, this, [this] {
+        m_invoiceNotice->clear();
+        m_invoiceNotice->hide();
+    });
     m_amountEdit->setValidator(m_amountValidator);
     m_amountEdit->setPlaceholderText("0.00");
     m_amountEdit->setToolTip(tr("The amount of DigiDollar to send.\n\n• Minimum: 1.00 $DD\n• Maximum: 100,000.00 $DD\n• Up to 2 decimal places (cents)\n\nChange must be zero or at least 1.00 $DD."));
@@ -821,8 +833,8 @@ bool DigiDollarSendWidget::handleInvoiceLink(const QString& uri)
 void DigiDollarSendWidget::onPasteAddressClicked()
 {
     const QString text = QApplication::clipboard()->text().trimmed();
-    if (PaymasterQt::IsInvoiceLink(text)) {
-        handleInvoiceLink(text);
+    if (text.contains(':')) {
+        Q_EMIT paymentLinkPasted(text);
         return;
     }
     if (m_addressEdit->isReadOnly()) return;

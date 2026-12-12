@@ -1395,6 +1395,9 @@ See the [operator guide](doc/digidollar-paymaster-operator.md).
   collateral position needs it. Wallet changes clear old rows; detached, hidden
   or privacy-invalidated results cannot populate the view.
 
+### src/digidollar/paymentlink.cpp/h
+- [Payment links](doc/payment-links.md) → exact decimal amounts, URI encoding and parsing for DigiDollar requests
+
 ### src/qt/digidollarsendwidget.cpp/h
 - `DigiDollarSendWidget` owns editable recipient/amount/comment fields,
   coin-control, amount/address validation and direct DGB-funded DD sending.

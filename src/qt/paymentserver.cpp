@@ -12,6 +12,7 @@
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <qt/paymasterinvoice.h>
+#include <qt/paymentlink.h>
 
 #include <chainparams.h>
 #include <util/chaintype.h>
@@ -81,7 +82,7 @@ void PaymentServer::ipcParseCommandLine(int argc, char* argv[])
     {
         QString arg(argv[i]);
         if (arg.startsWith("-")) continue;
-        if (PaymasterQt::IsInvoiceLink(arg)) {
+        if (PaymentLinks::IsDigiDollar(arg)) {
             savedPaymentRequests.insert(arg);
             continue;
         }
@@ -96,7 +97,7 @@ void PaymentServer::ipcParseCommandLine(int argc, char* argv[])
             savedPaymentRequests.insert(arg);
 
             SendCoinsRecipient r;
-            if (GUIUtil::parseDigiByteURI(arg, &r) && !r.address.isEmpty())
+            if (PaymentLinks::ParseDigiByte(arg, r) && !r.address.isEmpty())
             {
                 auto tempChainParams = CreateChainParams(gArgs, ChainType::MAIN);
 
@@ -189,7 +190,7 @@ bool PaymentServer::eventFilter(QObject *object, QEvent *event)
     if (event->type() == QEvent::FileOpen) {
         QFileOpenEvent *fileEvent = static_cast<QFileOpenEvent*>(event);
         const QUrl url = fileEvent->url();
-        if (url.scheme() == QStringLiteral("digidollar"))
+        if (url.scheme() == QStringLiteral("digidollar") || url.scheme() == QStringLiteral("digibyte"))
             handleURIOrFile(url.toString(QUrl::FullyEncoded));
         else if (!fileEvent->file().isEmpty())
             handleURIOrFile(fileEvent->file());
@@ -243,7 +244,7 @@ void PaymentServer::handleURIOrFile(const QString& s)
         // normal URI
         {
             SendCoinsRecipient recipient;
-            if (GUIUtil::parseDigiByteURI(s, &recipient))
+            if (PaymentLinks::ParseDigiByte(s, recipient))
             {
                 std::string error_msg;
                 const CTxDestination dest = DecodeDestination(recipient.address.toStdString(), error_msg);
@@ -271,13 +272,14 @@ void PaymentServer::handleURIOrFile(const QString& s)
         }
     }
 
-    if (QFile::exists(s)) // payment request file
-    {
+    if (QFile::exists(s)) {
         Q_EMIT message(tr("Payment request file handling"),
             tr("Cannot process payment request because BIP70 is not supported.\n"
                "Due to widespread security flaws in BIP70 it's strongly recommended that any merchant instructions to switch wallets be ignored.\n"
                "If you are receiving this error you should request the merchant provide a BIP21 compatible URI."),
             CClientUIInterface::ICON_WARNING);
+    } else {
+        Q_EMIT message(tr("Payment link"), tr("Unsupported payment link."), CClientUIInterface::ICON_WARNING);
     }
 }
 

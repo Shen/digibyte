@@ -116,6 +116,7 @@ private Q_SLOTS:
     void disableTransactionView(bool disable);
 
 Q_SIGNALS:
+    void paymentLinkPasted(const QString& uri);
     void setPrivacy(bool privacy);
     void transactionClicked();
     void coinsSent();
