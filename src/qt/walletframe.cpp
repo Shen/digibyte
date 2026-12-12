@@ -23,7 +23,9 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 WalletFrame::WalletFrame(const PlatformStyle* _platformStyle, QWidget* parent)
@@ -84,8 +86,8 @@ bool WalletFrame::addView(WalletView* walletView)
 
     walletStack->addWidget(walletView);
     mapWalletViews[walletView->getWalletModel()] = walletView;
-    const auto update_selection = [this, walletView] {
-        walletView->getWalletModel()->setWalletViewSelected(walletStack->currentWidget() == walletView);
+    const auto update_selection = [this, walletView, model = QPointer<WalletModel>{walletView->getWalletModel()}] {
+        if (model) model->setWalletViewSelected(walletStack->currentWidget() == walletView);
     };
     connect(walletStack, &QStackedWidget::currentChanged, walletView, update_selection);
     update_selection();
@@ -130,6 +132,9 @@ void WalletFrame::removeWallet(WalletModel* wallet_model)
 
 void WalletFrame::removeAllWallets()
 {
+    // Removing the current widget would briefly reactivate other wallets and
+    // start new status reads while all views are being destroyed.
+    const QSignalBlocker block_selection{walletStack};
     const QMap<WalletModel*, WalletView*> wallet_views = mapWalletViews;
     mapWalletViews.clear();
     for (WalletView* walletView : wallet_views) {
