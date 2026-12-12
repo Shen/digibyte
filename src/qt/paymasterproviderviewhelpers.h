@@ -454,11 +454,14 @@ public:
         const int capacity = paid ? std::min(operational, m_targets[3]->value()) : operational;
         const auto capital = DigiDollar::Paymaster::CalculateSetupCapital(m_payment_fee(),
             m_targets[0]->value(), operational, m_targets[2]->value(), m_targets[3]->value());
-        const QString dgb_capital = capital ? compactDgb(capital->dgb_satoshis) : tr("unavailable or outside the supported amount range");
-        QString summary = tr("Refill target: keep reserves for %1 payment(s).\nMinimum target capital: %2 DGB + %3 DD, before fees. Existing usable reserves count toward this target.")
+        const auto carriers = capital ? std::optional<int64_t>{capital->carrier_cents} :
+            DigiDollar::Paymaster::SetupCarrierTargetCents(m_targets[0]->value(), operational,
+                m_targets[2]->value(), m_targets[3]->value());
+        const QString dgb_target = capital ? tr("%1 DGB").arg(compactDgb(capital->dgb_satoshis)) : tr("DGB target unavailable");
+        const QString dd_target = carriers ? tr("%1 DD").arg(PaymasterFormatDD(*carriers)) : tr("DD target unavailable");
+        QString summary = tr("Refill target: keep reserves for %1 payment(s).\nMinimum target capital: %2 + %3, before fees. Existing usable reserves count toward this target.")
                               .arg(capacity)
-                              .arg(dgb_capital)
-                              .arg(capital ? PaymasterFormatDD(capital->carrier_cents) : tr("unavailable"));
+                              .arg(dgb_target, dd_target);
         summary += QLatin1Char('\n') + tr("Payments require confirmed reserves and sufficient budgets.");
         std::string target_error;
         if (paid && !DigiDollar::Paymaster::CheckSetupTargets(m_targets[0]->value(), operational,

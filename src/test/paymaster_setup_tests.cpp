@@ -414,6 +414,9 @@ BOOST_AUTO_TEST_CASE(target_capital_requires_a_known_fee_and_checks_money_range)
     BOOST_REQUIRE(capital);
     BOOST_CHECK_EQUAL(capital->dgb_satoshis, 80000000);
     BOOST_CHECK_EQUAL(capital->carrier_cents, 400);
+    BOOST_CHECK(SetupCarrierTargetCents(3, 1, 3, 1) == 400);
+    BOOST_CHECK(SetupCarrierTargetCents(3, 1, 0, 0) == 0);
+    BOOST_CHECK(!CalculateSetupCapital({}, 3, 1, 3, 1));
     const auto minimum = CalculateSetupCapital({1}, 3, 1, 3, 1);
     BOOST_REQUIRE(minimum);
     BOOST_CHECK_EQUAL(minimum->dgb_satoshis, 40000000);
@@ -433,8 +436,10 @@ BOOST_AUTO_TEST_CASE(target_capital_requires_a_known_fee_and_checks_money_range)
     // Capital is only shown for targets the wallet could store: the shared
     // rule needs three admission slots and paired carriers.
     for (const auto& counts : {std::array<int64_t, 4>{0, 1, 0, 0}, {2, 1, 3, 1}, {3, 1, 0, 1},
-             {3, 1, 2, 1}, {3, 1, 1, 0}, {int64_t{1} << 40, 1, 0, 0}})
+             {3, 1, 2, 1}, {3, 1, 1, 0}, {int64_t{1} << 40, 1, 0, 0}}) {
+        BOOST_CHECK(!SetupCarrierTargetCents(counts[0], counts[1], counts[2], counts[3]));
         BOOST_CHECK(!CalculateSetupCapital({50000000}, counts[0], counts[1], counts[2], counts[3]));
+    }
     std::string error;
     BOOST_CHECK(CheckSetupTargets(3, 1, 3, 1, /*user_paid=*/true, error));
     BOOST_CHECK(!CheckSetupTargets(3, 1, 3, 0, /*user_paid=*/true, error));

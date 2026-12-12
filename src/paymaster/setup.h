@@ -42,6 +42,10 @@ struct SetupCapital {
  * applies before storing liquidity targets or funding a pool. */
 bool CheckSetupTargets(int64_t admission_dgb, int64_t operational_dgb,
     int64_t admission_carriers, int64_t operational_carriers, bool user_paid, std::string& error);
+/** DD reserve targets are independent of the DGB fee. An amount here
+ * alone never suffices for paid refill approval. */
+std::optional<int64_t> SetupCarrierTargetCents(int64_t admission_dgb, int64_t operational_dgb,
+    int64_t admission_carriers, int64_t operational_carriers);
 /** Minimum reserve capital at a known provider fee ceiling. Counts outside
  * CheckProviderTargets(STRUCTURE), an unknown/nonpositive ceiling and totals
  * outside MoneyRange have no value. */

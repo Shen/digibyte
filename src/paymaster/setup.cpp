@@ -146,14 +146,20 @@ SetupNetworkFee ReadSetupNetworkFee(const UniValue& policy, std::optional<int64_
     }
     return {maximum, mode.isTrue()};
 }
+std::optional<int64_t> SetupCarrierTargetCents(int64_t admission_dgb, int64_t operational_dgb,
+    int64_t admission_carriers, int64_t operational_carriers)
+{
+    std::string error;
+    if (!CheckSetupTargetCounts(admission_dgb, operational_dgb, admission_carriers, operational_carriers,
+                                /*user_paid=*/false, ProviderTargetRule::STRUCTURE, error)) return std::nullopt;
+    return 100 * (admission_carriers + operational_carriers);
+}
 std::optional<SetupCapital> CalculateSetupCapital(SetupNetworkFee network_fee,
     int64_t admission_dgb, int64_t operational_dgb,
     int64_t admission_carriers, int64_t operational_carriers)
 {
-    std::string error;
-    if (network_fee.maximum_satoshis <= 0 || !MoneyRange(network_fee.maximum_satoshis) ||
-        !CheckSetupTargetCounts(admission_dgb, operational_dgb, admission_carriers, operational_carriers,
-                                /*user_paid=*/false, ProviderTargetRule::STRUCTURE, error)) return std::nullopt;
+    const auto carriers = SetupCarrierTargetCents(admission_dgb, operational_dgb, admission_carriers, operational_carriers);
+    if (!carriers || network_fee.maximum_satoshis <= 0 || !MoneyRange(network_fee.maximum_satoshis)) return std::nullopt;
     const int64_t admission = MIN_ADMISSION_DGB_SATOSHIS * admission_dgb;
     // Estimated fees require room for standard change even at the ceiling.
     ProviderPolicy policy;
@@ -165,8 +171,7 @@ std::optional<SetupCapital> CalculateSetupCapital(SetupNetworkFee network_fee,
     const int64_t payment = canonical == std::numeric_limits<int64_t>::max()
         ? std::max(MIN_ADMISSION_DGB_SATOSHIS, network_fee.maximum_satoshis) : canonical;
     if (payment > (MAX_MONEY - admission) / operational_dgb) return std::nullopt;
-    return SetupCapital{admission + payment * operational_dgb,
-                        100 * (admission_carriers + operational_carriers)};
+    return SetupCapital{admission + payment * operational_dgb, *carriers};
 }
 UniValue SetupNodePrerequisites(const UniValue& snapshot)
 {

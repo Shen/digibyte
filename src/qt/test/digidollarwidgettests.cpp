@@ -4645,6 +4645,7 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
     QVERIFY(!settingsTabs->isEnabled());
     QCOMPARE(settingsTabs->indexOf(configurationPage), 3);
     QCOMPARE(settingsTabs->indexOf(safetyPage), 4);
+    QCOMPARE(settingsTabs->indexOf(liquidityPage), 5);
     QVERIFY(!liquidityPage->isEnabled());
     QVERIFY(!financesPage->isEnabled());
     QVERIFY(activityPage->isEnabled());
@@ -4815,12 +4816,10 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
         // remaining widget contracts still run in the headless suite.
         setupChoice->hide();
         configuredOverview->show();
-        paymasterTabs->widget(paymasterTabs->indexOf(settingsTabs))->setEnabled(true);
-        paymasterTabs->widget(paymasterTabs->indexOf(liquidityPage))->setEnabled(true);
-        QPushButton* runtime_toggle = tab.findChild<QPushButton*>(
-            "paymasterRuntimeSettingsToggle");
-        QVERIFY(runtime_toggle != nullptr);
-        runtime_toggle->setChecked(true);
+        // Setup unlocks the two top-level pages. Reserves live inside
+        // Settings and processing controls initially remain collapsed.
+        settingsTabs->setEnabled(true);
+        financesPage->setEnabled(true);
     }
     QVERIFY(setupChoice->isHidden());
     QVERIFY(!configuredOverview->isHidden());
@@ -4828,6 +4827,7 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
     QVERIFY(configurationPage->isEnabled());
     QVERIFY(safetyPage->isEnabled());
     QVERIFY(liquidityPage->isEnabled());
+    QVERIFY(financesPage->isEnabled());
     QLabel* configurationIntroduction =
         tab.findChild<QLabel*>("paymasterConfigurationIntroduction");
     QLabel* policySummary = tab.findChild<QLabel*>("paymasterPolicySummary");
@@ -4959,6 +4959,7 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
     QCOMPARE(admissionCarriers->value(), 3);
     QVERIFY(liquiditySummary->text().contains(QStringLiteral("1 payment(s)")));
     QVERIFY(liquiditySummary->text().contains(QStringLiteral("4.00 DD")));
+    QVERIFY(liquiditySummary->text().contains(QStringLiteral("DGB target unavailable")));
     sponsoredPolicy->setChecked(true);
     userPaidPolicy->setChecked(false);
     restoreLiquidity->click();
@@ -5324,7 +5325,7 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
         QStringLiteral("RDtestRecipient"), 5.0, QString{}, QString{},
         {QStringLiteral("refresh"), QStringLiteral("retry_same"),
          QStringLiteral("cancel_to_self")}, true);
-    QCOMPARE(sessionPrimary->text(), QStringLiteral("Prepare return to this wallet…"));
+    QCOMPARE(sessionPrimary->text(), QStringLiteral("Cancel payment and return funds…"));
     QVERIFY(sessionAbandon->isHidden());
     QVERIFY(sessionFallback->isHidden());
     QVERIFY(sessionRecover->isHidden()); // This action is already the primary action.
