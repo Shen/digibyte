@@ -17,7 +17,7 @@ from pathlib import Path
 import struct
 import time
 
-from test_framework.address import base58_to_byte
+from test_framework.address import ADDRESS_BCRT1_UNSPENDABLE, base58_to_byte
 from test_framework.authproxy import JSONRPCException
 from test_framework.key import TaggedHash, compute_xonly_pubkey, sign_schnorr
 from test_framework.messages import ser_string, ser_uint256
@@ -2431,12 +2431,15 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
         assert_equal(self.provider_rpc(shadow.stoppaymaster)["running"], False)
 
         self.log.info("Keep original recovery exposure until the reorg safety depth")
-        self.generatetoaddress(node, 238, wallet.getnewaddress())
+        # Keep the depth test independent of the provider's history work
+        # limit. Hundreds of extra coinbases let background maintenance
+        # execute the restart plan between two reconciliation passes.
+        self.generatetoaddress(node, 238, ADDRESS_BCRT1_UNSPENDABLE)
         self.sync_blocks()
         assert_equal(client.getdigidollarsendsession(recovery_lookup)[
             "payment_view"]["recovery"]["confirmations"], 239)
         assert_equal(client.getpaymasterclientsafetystatus()["active_reservations"], 1)
-        self.generatetoaddress(node, 1, wallet.getnewaddress())
+        self.generatetoaddress(node, 1, ADDRESS_BCRT1_UNSPENDABLE)
         self.sync_blocks()
         self.wait_until(lambda: client.getpaymasterclientsafetystatus()["active_reservations"] == 0)
         settled_recovery_safety = client.getpaymasterclientsafetystatus()
@@ -2497,30 +2500,17 @@ class PaymasterProviderRPCTest(DigiByteTestFramework):
         restart_preview = self.provider_rpc(cli.preparepaymasterpool, restart_target)
         assert restart_preview["missing_operational_dgb_slots"] > 0
         restart_target.update(execute=True, plan_id=restart_preview["plan_id"])
-        restart_pool = {}
-
-        def execute_restart_plan():
-            nonlocal restart_pool
-            # The 240 blocks mined to this wallet can push its journal
-            # reconciliation past one bounded pass. Resume the same durable
-            # approval, with the original plan ID and no new preview.
-            try:
-                restart_pool = self.provider_rpc(cli.preparepaymasterpool, restart_target)
-            except JSONRPCException as error:
-                if (error.error["code"] == -4 and
-                        error.error["message"] == "PAYMASTER_MAINTENANCE_RECONCILING"):
-                    return False
-                raise
-            return True
-
-        self.wait_until(execute_restart_plan)
+        before_restart_pool = set(node.getrawmempool())
+        restart_pool = self.provider_rpc(cli.preparepaymasterpool, restart_target)
         assert_equal(restart_pool["plan_id"], restart_preview["plan_id"])
         assert_equal(restart_pool["accepted"], True)
         assert_equal(restart_pool["executed"], True)
+        assert_equal(set(node.getrawmempool()) - before_restart_pool, {restart_pool["txid"]})
         restart_retry = self.provider_rpc(cli.preparepaymasterpool, restart_target)
         assert_equal(restart_retry["plan_id"], restart_pool["plan_id"])
         assert_equal(restart_retry["txid"], restart_pool["txid"])
         assert_equal(restart_retry["executed"], False)
+        assert_equal(set(node.getrawmempool()) - before_restart_pool, {restart_pool["txid"]})
         self.generatetoaddress(node, 1, wallet.getnewaddress())
         assert_equal(self.provider_rpc(wallet.startpaymaster)["ready"], True)
         assert_equal(self.provider_rpc(wallet.stoppaymaster)["running"], False)
