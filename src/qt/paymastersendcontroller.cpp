@@ -340,14 +340,14 @@ bool SendController::observeAbsence(const RpcError& error)
 {
     invalidateClosure();
     const bool missing = error.failed && StableCode(error) == QLatin1String("PAYMASTER_SESSION_NOT_FOUND") &&
-        !m_state.sessionPersisted && m_state.sessionId.isEmpty() &&
-        (m_state.artifact.isEmpty() || m_state.artifact == QLatin1String("none")) &&
-        m_state.transactionId.isEmpty() && m_state.recoveryTransactionId.isEmpty();
+                         !m_state.sessionPersisted && m_state.sessionId.isEmpty() &&
+                         (m_state.artifact.isEmpty() || m_state.artifact == QLatin1String("none")) &&
+                         m_state.transactionId.isEmpty() && m_state.recoveryTransactionId.isEmpty();
     m_absence_verified = missing && error.data.find_value("session_absent").isTrue();
     // A restored wallet can report a missing record without proving absence.
     // Only allow leaving the view, never closing or retrying the request.
     m_missing_unverified = missing && !error.data.exists("session_absent") &&
-        error.data.find_value("disposition").isStr() && Disposition(error) == QLatin1String("reconcile");
+                           error.data.find_value("disposition").isStr() && Disposition(error) == QLatin1String("reconcile");
     return m_absence_verified;
 }
 
@@ -366,8 +366,8 @@ bool SendController::canLeaveObservation() const
         m_state.recoveryActive || m_state.activeSendParams.isArray() || !m_state.activeRetryRequest.isEmpty()) return false;
     if (m_missing_unverified) return !m_state.sessionPersisted && !m_state.observationAvailable;
     return m_state.sessionPersisted && !m_state.sessionId.isEmpty() &&
-        m_state.observationAvailable && !m_state.unsignedClosed && !m_completion_verified &&
-        m_state.allowedActions.size() == 1 && allows(QStringLiteral("refresh"));
+           m_state.observationAvailable && !m_state.unsignedClosed && !m_completion_verified &&
+           m_state.allowedActions.size() == 1 && allows(QStringLiteral("refresh"));
 }
 
 bool SendController::leaveObservation()
@@ -1242,7 +1242,7 @@ bool SendController::decodeSnapshot(const UniValue& result,
     // An outage can remove every signature/publication action without
     // revoking the approval. Keep this fact separate from permission to act.
     snapshot.provider_approval_accepted = session.find_value("authorization_accepted").isTrue() &&
-        (publish || unlock || pending || IsProviderFirst(session.find_value("resume_order")));
+                                          (publish || unlock || pending || IsProviderFirst(session.find_value("resume_order")));
     if (snapshot.provider_approval_accepted) {
         snapshot.allowed_actions.removeAll(QStringLiteral("resume"));
         snapshot.offer_ready_for_review = false;

@@ -1758,7 +1758,7 @@ bool PaymasterStore::CommitProviderFirstSignature(
     // The quote already reserved its exact budget under the admission policy.
     // As in the user-first path, a later local limit change applies to new quotes.
     if (!ValidateProviderBudgetAuthorization(attempt, BudgetReservationState::RESERVED,
-            /*allow_historical_policy=*/true, error)) return false;
+                                             /*allow_historical_policy=*/true, error)) return false;
 
     const bool merchant{IsMerchantVoucherDirectProtocolVersion(request.version)};
     SponsorshipAuthorizationRecord redemption;

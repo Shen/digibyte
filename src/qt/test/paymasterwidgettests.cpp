@@ -5009,8 +5009,7 @@ void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
                 processed = interruption == "late_signature";
                 offline = interruption == "offline_direct" || interruption == "offline_proxy_changed";
                 if (interruption == "offline_proxy_changed") throw ProviderApplicationError("PAYMASTER_PROXY_OR_ENDPOINT_UNREACHABLE");
-                throw ProviderApplicationError(offline || interruption == "connection_failed"
-                    ? "PAYMASTER_DIRECT_CONNECTION_FAILED" : "PAYMASTER_NETWORK_INACTIVE");
+                throw ProviderApplicationError(offline || interruption == "connection_failed" ? "PAYMASTER_DIRECT_CONNECTION_FAILED" : "PAYMASTER_NETWORK_INACTIVE");
             }
             processed = sends.size() > 1;
             session.pushKV("processed", processed);

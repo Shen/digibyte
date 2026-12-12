@@ -130,7 +130,8 @@ public:
     bool canLeaveObservation() const;
     bool leaveObservation();
     void fallbackCompleted();
-    enum class RequestSource { PERSISTED, UNVERIFIED };
+    enum class RequestSource { PERSISTED,
+                               UNVERIFIED };
     bool restoreRequest(const QString& request_id, RequestSource source = RequestSource::PERSISTED);
     bool beginTransfer(const QString& request_id, const QString& privacy);
     void bindInput(const QString& address, CAmount amount);
@@ -221,7 +222,12 @@ public:
 
 private:
     void resetSession();
-    void invalidateClosure() { m_completion_verified = false; m_absence_verified = false; m_missing_unverified = false; }
+    void invalidateClosure()
+    {
+        m_completion_verified = false;
+        m_absence_verified = false;
+        m_missing_unverified = false;
+    }
     bool m_completion_verified{false};
     bool m_absence_verified{false};
     bool m_missing_unverified{false};

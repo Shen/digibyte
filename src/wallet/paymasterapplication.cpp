@@ -293,9 +293,7 @@ DigiDollar::Paymaster::ProviderServiceState ProviderAnnouncementFailureState(con
     // Admitted work can itself exhaust the advertised slots or budget.
     // An unrelated readiness error or a publication failure after a successful
     // readiness check must still block dispatch.
-    return !readiness.ready && CapacityContinuationMayProceed(readiness)
-        ? ProviderServiceState::DRAIN_ONLY
-        : ProviderServiceState::WAITING_FOR_READINESS;
+    return !readiness.ready && CapacityContinuationMayProceed(readiness) ? ProviderServiceState::DRAIN_ONLY : ProviderServiceState::WAITING_FOR_READINESS;
 }
 
 bool CapacityRequestMayProceed(const ProviderReadiness& readiness,

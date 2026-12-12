@@ -76,27 +76,26 @@ namespace {
 // Do not add commands carrying private keys or other spend-authorizing
 // capabilities to the console transcript or history.
 const QStringList historyFilter = QStringList()
-    << "importprivkey"
-    << "importmulti"
-    << "sethdseed"
-    << "signmessagewithprivkey"
-    << "signrawtransactionwithkey"
-    // Arguments or results can carry a voucher, signed PSBT, replacement
-    // approval or transaction, including replies to a session lookup.
-    << "requestpaymasterquote"
-    << "senddigidollar"
-    << "sendmanydigidollar"
-    << "issuemerchantpaymastervoucher"
-    << "walletprocesspaymasterpsbt"
-    << "submitpaymasterdigidollar"
-    << "processpaymastersubmits"
-    << "processpaymasterresult"
-    << "getdigidollarsendsession"
-    << "resolvepaymastersession"
-    << "walletpassphrase"
-    << "walletpassphrasechange"
-    << "encryptwallet";
-
+                                  << "importprivkey"
+                                  << "importmulti"
+                                  << "sethdseed"
+                                  << "signmessagewithprivkey"
+                                  << "signrawtransactionwithkey"
+                                  // Arguments or results can carry a voucher, signed PSBT, replacement
+                                  // approval or transaction, including replies to a session lookup.
+                                  << "requestpaymasterquote"
+                                  << "senddigidollar"
+                                  << "sendmanydigidollar"
+                                  << "issuemerchantpaymastervoucher"
+                                  << "walletprocesspaymasterpsbt"
+                                  << "submitpaymasterdigidollar"
+                                  << "processpaymastersubmits"
+                                  << "processpaymasterresult"
+                                  << "getdigidollarsendsession"
+                                  << "resolvepaymastersession"
+                                  << "walletpassphrase"
+                                  << "walletpassphrasechange"
+                                  << "encryptwallet";
 }
 
 /* Object for executing console RPC commands in a separate thread.

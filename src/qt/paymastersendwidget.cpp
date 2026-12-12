@@ -1189,9 +1189,10 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
     }
     if (!m_send.view().sessionPersisted && m_send.canLeaveObservation()) {
         return DigiDollarSendWidget::tr(
-            "This wallet has no record of request %1. An older backup can omit payments. "
-            "Back to transfers keeps this ID available until you close the wallet. "
-            "Check the original wallet before paying again.").arg(m_send.view().requestId);
+                   "This wallet has no record of request %1. An older backup can omit payments. "
+                   "Back to transfers keeps this ID available until you close the wallet. "
+                   "Check the original wallet before paying again.")
+            .arg(m_send.view().requestId);
     }
     if (!m_send.view().observationAvailable && !m_send.view().requestId.isEmpty()) {
         return DigiDollarSendWidget::tr("Current payment or recovery status is unavailable. The existing transfer remains protected; check its current wallet state before continuing.");
@@ -1539,11 +1540,11 @@ void PaymasterSendWidget::onPaymasterPrimaryAction()
     case PaymasterPrimaryAction::RESUME_PROVIDER_SIGNATURE:
         if (m_privacy || m_send.view().busy || canContinueActivePaymasterSend()) return;
         refreshPaymasterSessionForAction(QStringLiteral("resume_provider_signature"),
-            [guard = QPointer<PaymasterSendWidget>(this), commitment = m_send.view().publicationCommitment] {
-                if (!guard || guard->m_privacy || commitment.isEmpty()) return;
-                guard->executePaymasterTransfer(guard->m_send.view().address, guard->m_send.view().amountCents,
-                    /*allow_unlock=*/false, /*retry_transport=*/true, commitment);
-            });
+                                         [guard = QPointer<PaymasterSendWidget>(this), commitment = m_send.view().publicationCommitment] {
+                                             if (!guard || guard->m_privacy || commitment.isEmpty()) return;
+                                             guard->executePaymasterTransfer(guard->m_send.view().address, guard->m_send.view().amountCents,
+                                                                             /*allow_unlock=*/false, /*retry_transport=*/true, commitment);
+                                         });
         break;
     case PaymasterPrimaryAction::REVIEW_OFFER:
     case PaymasterPrimaryAction::RESUME:
@@ -2184,7 +2185,8 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
 
             // Reconcile local lookup keys only after validating the complete
             // list. A missing row on an active-only page never proves absence.
-            for (const auto& id : request_ids) guard->m_unverifiedRequestIds.removeAll(id);
+            for (const auto& id : request_ids)
+                guard->m_unverifiedRequestIds.removeAll(id);
             const bool have_unverified = !guard->m_unverifiedRequestIds.isEmpty();
             guard->m_sessionDiscoveryReady = true;
             guard->m_sessionDiscoveryError->clear();
@@ -2205,9 +2207,7 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
             }
 
             guard->m_sessionChooserActive = true;
-            QString status = have_batches
-                ? DigiDollarSendWidget::tr("Saved batch payments remain protected. Manage them by RPC using listdigidollarsendsessions. Only single payments can be reviewed here.")
-                : DigiDollarSendWidget::tr("Saved transfers remain protected and may still confirm. Check their status before paying again.");
+            QString status = have_batches ? DigiDollarSendWidget::tr("Saved batch payments remain protected. Manage them by RPC using listdigidollarsendsessions. Only single payments can be reviewed here.") : DigiDollarSendWidget::tr("Saved transfers remain protected and may still confirm. Check their status before paying again.");
             if (have_unverified) {
                 if (!have_batches && decoded.empty()) status.clear();
                 if (!status.isEmpty()) status += QLatin1Char('\n');
@@ -3421,9 +3421,7 @@ void PaymasterSendWidget::executePaymasterRpcAsyncDetailed(
         return;
     }
     if (needs_unlock) {
-        PaymasterQt::ExecuteSigningRpcAsyncDetailed(*m_walletModel, std::move(command), std::move(params),
-            [guard, current] { return current() && guard->m_walletModel; },
-            std::move(bound));
+        PaymasterQt::ExecuteSigningRpcAsyncDetailed(*m_walletModel, std::move(command), std::move(params), [guard, current] { return current() && guard->m_walletModel; }, std::move(bound));
     } else {
         // These two adapters only read advertised offers/capabilities. Status
         // and finance calls can reconcile persistence and keep the default.
@@ -4331,8 +4329,8 @@ void PaymasterSendWidget::observePaymasterSession(
                     if (guard->m_send.missingUnverified()) {
                         guard->stopPaymasterPolling();
                         guard->setPaymasterNotice(DigiDollarSendWidget::tr(
-                            "This wallet cannot verify the request. Leaving this view does not cancel a payment or release funds."),
-                            DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
+                                                      "This wallet cannot verify the request. Leaving this view does not cancel a payment or release funds."),
+                                                  DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
                         guard->setPaymasterBusy(false);
                         return;
                     }
@@ -4871,64 +4869,64 @@ void PaymasterSendWidget::closeUnusablePaymasterOffer(const QString& reason, boo
     params.push_back("refresh");
     setPaymasterBusy(true);
     executePaymasterRpcAsyncDetailed("resolvepaymastersession", std::move(params),
-        [guard = QPointer<PaymasterSendWidget>(this), reason, allow_cancel](UniValue result, WalletModel::RpcError failure) {
-            if (!guard) return;
-            // The first prepare-only call may fail before creating a session.
-            // Only a verified absence closes this request. A missing record
-            // after restore can be left for later review without closing it.
-            if (guard->m_send.observeAbsence(failure)) {
-                guard->clearClosedPaymasterSession();
-                guard->invalidatePaymasterOfferPreview();
-                guard->m_paymasterStateValue->setText(DigiDollarSendWidget::tr("No Paymaster transfer was created"));
-                guard->setPaymasterNotice(DigiDollarSendWidget::tr(
-                    "%1 No Paymaster transfer was created. Recipient and amount were kept; review the payment or choose another funding method.").arg(reason));
-                return;
-            }
-            QString decode_error;
-            if (failure.failed || !guard->updatePaymasterSessionView(result, &decode_error)) {
-                guard->setPaymasterNotice(DigiDollarSendWidget::tr(
-                    "%1 The saved status could not be verified. Use Check current status before starting another payment.").arg(reason),
-                    DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
-                guard->setPaymasterBusy(false);
-                return;
-            }
-            const auto closure = guard->m_send.unsignedClosure(allow_cancel, guard->m_privacy);
-            using ClosureEffect = PaymasterQt::SendController::ClosureEffect;
-            if (closure.effect == ClosureEffect::CLOSED) {
-                guard->clearUnsignedPaymasterSession(reason);
-                return;
-            }
-            if (closure.effect == ClosureEffect::COMPLETE) {
-                guard->setPaymasterNotice(QString{});
-                const auto completion_token = guard->m_send.replyToken();
-                guard->handleAuthoritativePaymasterCompletion(result);
-                if (!guard || !guard->m_send.accepts(completion_token)) return;
-                guard->setPaymasterBusy(false);
-                return;
-            }
-            if (closure.effect == ClosureEffect::ABANDON) {
-                guard->executePaymasterRpcAsync("resolvepaymastersession", closure.params,
-                    [guard, reason](UniValue, QString) {
-                        if (!guard) return;
-                        guard->setPaymasterBusy(false);
-                        // Also handles a lost/malformed cancellation reply. Read
-                        // back the durable outcome; never repeat the mutation.
-                        guard->closeUnusablePaymasterOffer(reason, /*allow_cancel=*/false);
-                    });
-                return;
-            }
-            const auto completion_token = guard->m_send.replyToken();
-            guard->handleAuthoritativePaymasterCompletion(result);
-            if (!guard || !guard->m_send.accepts(completion_token)) return;
-            // A verified, previously approved provider-first order already
-            // has an explicit next action. Otherwise ask for a fresh read
-            // before resuming preparation. Never replay a failed mutation.
-            guard->m_paymasterRecheckRequired = guard->m_send.view().publicationCommitment.isEmpty();
-            guard->setPaymasterNotice(guard->m_paymasterRecheckRequired
-                ? DigiDollarSendWidget::tr("%1 Core has not confirmed safe unsigned closure. An authorization or transaction may already exist. Keep this transfer and check its status before continuing.").arg(reason)
-                : reason, DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
-            guard->setPaymasterBusy(false);
-        });
+                                     [guard = QPointer<PaymasterSendWidget>(this), reason, allow_cancel](UniValue result, WalletModel::RpcError failure) {
+                                         if (!guard) return;
+                                         // The first prepare-only call may fail before creating a session.
+                                         // Only a verified absence closes this request. A missing record
+                                         // after restore can be left for later review without closing it.
+                                         if (guard->m_send.observeAbsence(failure)) {
+                                             guard->clearClosedPaymasterSession();
+                                             guard->invalidatePaymasterOfferPreview();
+                                             guard->m_paymasterStateValue->setText(DigiDollarSendWidget::tr("No Paymaster transfer was created"));
+                                             guard->setPaymasterNotice(DigiDollarSendWidget::tr(
+                                                                           "%1 No Paymaster transfer was created. Recipient and amount were kept; review the payment or choose another funding method.")
+                                                                           .arg(reason));
+                                             return;
+                                         }
+                                         QString decode_error;
+                                         if (failure.failed || !guard->updatePaymasterSessionView(result, &decode_error)) {
+                                             guard->setPaymasterNotice(DigiDollarSendWidget::tr(
+                                                                           "%1 The saved status could not be verified. Use Check current status before starting another payment.")
+                                                                           .arg(reason),
+                                                                       DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
+                                             guard->setPaymasterBusy(false);
+                                             return;
+                                         }
+                                         const auto closure = guard->m_send.unsignedClosure(allow_cancel, guard->m_privacy);
+                                         using ClosureEffect = PaymasterQt::SendController::ClosureEffect;
+                                         if (closure.effect == ClosureEffect::CLOSED) {
+                                             guard->clearUnsignedPaymasterSession(reason);
+                                             return;
+                                         }
+                                         if (closure.effect == ClosureEffect::COMPLETE) {
+                                             guard->setPaymasterNotice(QString{});
+                                             const auto completion_token = guard->m_send.replyToken();
+                                             guard->handleAuthoritativePaymasterCompletion(result);
+                                             if (!guard || !guard->m_send.accepts(completion_token)) return;
+                                             guard->setPaymasterBusy(false);
+                                             return;
+                                         }
+                                         if (closure.effect == ClosureEffect::ABANDON) {
+                                             guard->executePaymasterRpcAsync("resolvepaymastersession", closure.params,
+                                                                             [guard, reason](UniValue, QString) {
+                                                                                 if (!guard) return;
+                                                                                 guard->setPaymasterBusy(false);
+                                                                                 // Also handles a lost/malformed cancellation reply. Read
+                                                                                 // back the durable outcome; never repeat the mutation.
+                                                                                 guard->closeUnusablePaymasterOffer(reason, /*allow_cancel=*/false);
+                                                                             });
+                                             return;
+                                         }
+                                         const auto completion_token = guard->m_send.replyToken();
+                                         guard->handleAuthoritativePaymasterCompletion(result);
+                                         if (!guard || !guard->m_send.accepts(completion_token)) return;
+                                         // A verified, previously approved provider-first order already
+                                         // has an explicit next action. Otherwise ask for a fresh read
+                                         // before resuming preparation. Never replay a failed mutation.
+                                         guard->m_paymasterRecheckRequired = guard->m_send.view().publicationCommitment.isEmpty();
+                                         guard->setPaymasterNotice(guard->m_paymasterRecheckRequired ? DigiDollarSendWidget::tr("%1 Core has not confirmed safe unsigned closure. An authorization or transaction may already exist. Keep this transfer and check its status before continuing.").arg(reason) : reason, DigiDollarStatus::Kind::ACTION, /*clear_on_observation=*/true);
+                                         guard->setPaymasterBusy(false);
+                                     });
 }
 
 void PaymasterSendWidget::clearUnsignedPaymasterSession(const QString& previous_attempt_reason)
