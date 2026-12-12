@@ -43,7 +43,7 @@ RPCHelpMan walletpassphrase()
     // Prevent concurrent calls to walletpassphrase with the same wallet.
     LOCK(pwallet->m_unlock_mutex);
     {
-        LOCK(pwallet->cs_wallet);
+        LOCK2(pwallet->m_relock_mutex, pwallet->cs_wallet);
 
         if (!pwallet->IsCrypted()) {
             throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "Error: running with an unencrypted wallet, but walletpassphrase was called.");
@@ -83,7 +83,18 @@ RPCHelpMan walletpassphrase()
             throw JSONRPCError(RPC_INVALID_PARAMETER, "passphrase cannot be empty");
         }
 
-        if (!pwallet->Unlock(strWalletPass)) {
+        bool unlocked{false};
+        try {
+            // Unlock can throw while upgrading metadata after the key was
+            // installed. Do not expose a wallet without a relock deadline.
+            unlocked = pwallet->Unlock(strWalletPass);
+            if (unlocked) pwallet->TopUpKeyPool();
+        } catch (...) {
+            pwallet->Lock();
+            pwallet->nRelockTime = 0;
+            throw;
+        }
+        if (!unlocked) {
             // Check if the passphrase has a null character (see #27067 for details)
             if (strWalletPass.find('\0') == std::string::npos) {
                 throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
@@ -97,28 +108,21 @@ RPCHelpMan walletpassphrase()
             }
         }
 
-        pwallet->TopUpKeyPool();
-
         // -1 is a volatile operating lease, distinct from a timed unlock or
         // locked wallet. Old timed callbacks no longer match this deadline.
         pwallet->nRelockTime = paymaster_until_shutdown ? -1 : GetTime() + nSleepTime;
         relock_time = pwallet->nRelockTime;
     }
 
-    // Wallet is now unlocked by explicit user action. Safe to attempt oracle auto-start.
-    pwallet->TryAutoStartOracles();
-    if (paymaster_until_shutdown) return UniValue::VNULL;
-
-    // rpcRunLater must be called without cs_wallet held otherwise a deadlock
-    // can occur. The deadlock would happen when RPCRunLater removes the
-    // previous timer (and waits for the callback to finish if already running)
-    // and the callback locks cs_wallet.
+    // Replacing a prior timer may wait for its callback. Release both
+    // callback locks first, while still serializing walletpassphrase calls.
+    AssertLockNotHeld(wallet->m_relock_mutex);
     AssertLockNotHeld(wallet->cs_wallet);
     // Keep a weak pointer to the wallet so that it is possible to unload the
     // wallet before the following callback is called. If a valid shared pointer
     // is acquired in the callback then the wallet is still loaded.
     std::weak_ptr<CWallet> weak_wallet = wallet;
-    pwallet->chain().rpcRunLater(strprintf("lockwallet(%s)", pwallet->GetName()), [weak_wallet, relock_time] {
+    const auto relock = [weak_wallet, relock_time] {
         if (auto shared_wallet = weak_wallet.lock()) {
             LOCK2(shared_wallet->m_relock_mutex, shared_wallet->cs_wallet);
             // Skip if this is not the most recent rpcRunLater callback.
@@ -126,7 +130,18 @@ RPCHelpMan walletpassphrase()
             shared_wallet->Lock();
             shared_wallet->nRelockTime = 0;
         }
-    }, nSleepTime);
+    };
+    try {
+        if (!paymaster_until_shutdown) {
+            pwallet->chain().rpcRunLater(strprintf("lockwallet(%s)", pwallet->GetName()), relock, nSleepTime);
+        }
+        pwallet->TryAutoStartOracles();
+    } catch (...) {
+        // A missing timer backend or failed post-unlock hook must never
+        // turn an unsuccessful unlock RPC into an indefinite lease.
+        relock();
+        throw;
+    }
 
     return UniValue::VNULL;
 },

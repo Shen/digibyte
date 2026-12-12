@@ -8567,6 +8567,20 @@ void PaymasterWidgetTests::paymasterTimedUnlockRelocks()
         ~Cleanup() { RemoveWallet(context, wallet, std::nullopt); }
     } cleanup{context, wallet};
 
+    // No HTTP server or GUI timer backend is registered yet. A failed
+    // walletpassphrase call must leave the encryption key unavailable.
+    UniValue missing_timer_params{UniValue::VARR};
+    missing_timer_params.push_back(std::string(passphrase.begin(), passphrase.end()));
+    missing_timer_params.push_back(60);
+    try {
+        gui.walletModel->executeRpc("walletpassphrase", missing_timer_params);
+        QFAIL("Timed unlock succeeded without an RPC timer backend");
+    } catch (const UniValue& failure) {
+        QCOMPARE(failure.find_value("code").getInt<int>(), int{RPC_INTERNAL_ERROR});
+    }
+    QVERIFY(wallet->IsLocked());
+    QCOMPARE(WITH_LOCK(wallet->cs_wallet, return wallet->nRelockTime), int64_t{0});
+
     // Install the real GUI fallback (no HTTP server). The provider panel
     // dispatches walletpassphrase on a one-shot WalletModel worker.
     RPCConsole console(m_node, gui.platformStyle.get(), nullptr);

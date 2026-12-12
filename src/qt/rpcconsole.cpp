@@ -134,12 +134,16 @@ public:
             const auto remaining = deadline.remainingTime();
             if (remaining > 0) {
                 timer->start(static_cast<int>(std::min<qint64>(remaining, std::numeric_limits<int>::max())));
-            } else if (const auto action = callback.lock()) {
-                (*action)();
+                if (timer->isActive()) return;
             }
+            // Fail closed if the event dispatcher could not arm the timer.
+            if (const auto action = callback.lock()) (*action)();
         };
         QObject::connect(timer, &QTimer::timeout, timer, arm);
-        QMetaObject::invokeMethod(timer, arm, Qt::QueuedConnection);
+        if (!QMetaObject::invokeMethod(timer, arm, Qt::QueuedConnection)) {
+            timer->deleteLater();
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Could not queue Qt RPC timer");
+        }
     }
     ~QtRPCTimerBase() override
     {
@@ -166,6 +170,7 @@ public:
         // Timer creation is serialized by RPCRunLater. HTTP RPC uses its
         // own backend and never needs this thread.
         if (!m_thread.isRunning()) m_thread.start();
+        if (!m_thread.isRunning()) throw JSONRPCError(RPC_INTERNAL_ERROR, "Could not start Qt RPC timer thread");
         return new QtRPCTimerBase(m_thread, func, millis);
     }
 
