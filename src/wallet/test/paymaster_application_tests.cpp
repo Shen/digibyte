@@ -181,6 +181,38 @@ BOOST_FIXTURE_TEST_CASE(client_fee_observation_and_rpc_reject_free_offer_above_d
     BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == corrupt_records);
 }
 
+BOOST_AUTO_TEST_CASE(provider_announcement_refresh_preserves_admitted_work_only)
+{
+    ProviderReadiness readiness;
+    for (const auto& errors : std::vector<std::vector<std::string>>{
+             {"PAYMASTER_SAFETY_LIMIT_EXHAUSTED"},
+             {"PAYMASTER_OPERATIONAL_SLOT_MISSING"},
+             {"PAYMASTER_SAFETY_LIMIT_EXHAUSTED", "PAYMASTER_OPERATIONAL_SLOT_MISSING"}}) {
+        readiness.errors = errors;
+        const ProviderServiceStatus status{ProviderAnnouncementFailureState(readiness), errors.front()};
+        BOOST_CHECK(status.state == ProviderServiceState::DRAIN_ONLY);
+        const auto work = PlanProviderWork(status, false, true);
+        BOOST_CHECK(!work.new_capacity && work.request_continuations && work.submits);
+        const auto syncing = PlanProviderWork(status, false, false);
+        BOOST_CHECK(!syncing.new_capacity && !syncing.request_continuations && !syncing.submits);
+    }
+
+    // The displayed error can be an admission limit even when a later gate
+    // blocks all work. A ready wallet whose actual publication failed also waits.
+    for (const auto* error : {"PAYMASTER_WALLET_LOCKED", "PAYMASTER_REQUIRES_READY_TXINDEX",
+                              "PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED", "PAYMASTER_UNKNOWN_FAILURE"}) {
+        readiness.errors = {"PAYMASTER_SAFETY_LIMIT_EXHAUSTED", error};
+        const ProviderServiceStatus status{ProviderAnnouncementFailureState(readiness), readiness.errors.front()};
+        BOOST_CHECK(status.state == ProviderServiceState::WAITING_FOR_READINESS);
+        const auto work = PlanProviderWork(status, false, true);
+        BOOST_CHECK(!work.new_capacity && !work.request_continuations && !work.submits);
+    }
+    readiness.errors.clear();
+    BOOST_CHECK(ProviderAnnouncementFailureState(readiness) == ProviderServiceState::WAITING_FOR_READINESS);
+    readiness.ready = true;
+    BOOST_CHECK(ProviderAnnouncementFailureState(readiness) == ProviderServiceState::WAITING_FOR_READINESS);
+}
+
 BOOST_AUTO_TEST_CASE(provider_pending_setup_continues_admitted_work_only)
 {
     const std::vector<ProviderServiceStatus> waiting{

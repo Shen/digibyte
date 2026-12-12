@@ -215,6 +215,8 @@ bool AutomaticProviderStateIsSynchronized(CWallet& wallet);
 bool CheckProviderProcessingMode(const CWallet& wallet, DigiDollar::Paymaster::ProviderOperationMode requested,
                                  std::string& error);
 bool CapacityContinuationMayProceed(const ProviderReadiness& readiness);
+/** Classify a failed announcement using the complete guarded readiness snapshot. */
+DigiDollar::Paymaster::ProviderServiceState ProviderAnnouncementFailureState(const ProviderReadiness& readiness);
 bool CapacityRequestMayProceed(const ProviderReadiness& readiness,
                                bool have_stored_response);
 bool CheckPaymasterClientReadiness(CWallet& wallet,

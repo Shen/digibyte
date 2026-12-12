@@ -2,7 +2,7 @@
 # Copyright (c) 2026 The DigiByte Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Confirmed payment capacity remains usable below the automatic refill target."""
+"""Exercise confirmed capacity below refill targets and at the payment budget limit."""
 
 import time
 from decimal import Decimal
@@ -12,6 +12,7 @@ from test_framework.paymaster import (
     confirm_pool_preparation,
     default_liquidity_policy,
     paymaster_node_args,
+    provider_safety_policy,
 )
 from test_framework.test_framework import DigiByteTestFramework
 from test_framework.util import assert_equal
@@ -134,6 +135,74 @@ class PaymasterPartialCapacityTest(DigiByteTestFramework):
             test_node.setmocktime(expiry)
         self.wait_until(lambda: not client.getpaymasteroffers(100), timeout=20)
         assert_equal(provider.getpaymasterinfo()["running"], False)
+
+        self.check_payment_at_refresh(harness)
+
+    def check_payment_at_refresh(self, harness):
+        self.log.info("Finish an admitted payment when the next advertisement cannot be renewed")
+        node, client_node = self.nodes
+        provider, client = harness.provider, harness.client
+        client_node.createwallet("recipient", descriptors=True)
+        recipient = client_node.get_wallet_rpc("recipient")
+        address = recipient.getdigidollaraddress()
+
+        # Both operational slots remain funded. One free slot meets the saved
+        # refill target, but the first quote reserves the entire fee budget.
+        provider.setpaymasterliquiditypolicy(default_liquidity_policy())
+        safety = provider_safety_policy(harness.policy["funding_models"])
+        fee = 10_000_000
+        safety["user_paid"].update(maximum_network_fee_per_transaction_satoshis=fee,
+                                   maximum_reserved_network_fee_satoshis=fee)
+        provider.setpaymastersafetypolicy(safety)
+        assert_equal(provider.startpaymaster()["running"], True)
+        self.wait_until(lambda: bool(client.getpaymasteroffers(100)))
+        expiry = client.getpaymasteroffers(100)[0]["expires_at"]
+        sequence = provider.getpaymasterinfo()["announcement_sequence"]
+        for test_node in self.nodes:
+            test_node.setmocktime(expiry - 135)
+
+        options = {"fee_mode": "paymaster", "signing_order": "user_first",
+                   "request_id": "550e8400-e29b-41d4-a716-446655447003",
+                   "maximum_paymaster_fee_cents": 1}
+
+        def send():
+            return client.senddigidollar(address, 100, options=options)
+
+        self.wait_until(lambda: send().get("authorization_required", False), timeout=30)
+        quote = send()
+        assert_equal(quote["authorization_accepted"], False)
+        assert_equal(provider.getpaymasterinfo()["pool"]["complete_operational_slots"], 1)
+        assert_equal(provider.getpaymastersafetystatus()["user_paid"]["reserved_network_fee_satoshis"], fee)
+
+        # Cross the refresh threshold while the exact quote is still valid.
+        for test_node in self.nodes:
+            test_node.setmocktime(expiry - 119)
+        self.wait_until(lambda: provider.getpaymasterinfo().get("last_service_error")
+                        == "PAYMASTER_SAFETY_LIMIT_EXHAUSTED", timeout=20)
+        info = provider.getpaymasterinfo()
+        assert_equal(info["service_state"], "drain_only")
+        assert_equal(info["ready"], False)
+        assert_equal(info["announcement_sequence"], sequence)
+        assert_equal(node.getrawmempool(), [])
+
+        options["authorization_commitment"] = quote["authorization_commitment"]
+        self.wait_until(lambda: send().get("session_state") == "MEMPOOL", timeout=30)
+        txid = send()["txid"]
+        assert_equal(node.getrawmempool(), [txid])
+        self.generatetoaddress(node, 1, provider.getnewaddress())
+        self.sync_blocks()
+        self.wait_until(lambda: client.getdigidollarsendsession({
+            "request_id": options["request_id"]})["payment_confirmed"])
+        assert_equal(send()["txid"], txid)
+        assert_equal(recipient.getdigidollarbalance()["total"], 100)
+        assert_equal(client.getdigidollarbalance()["total"], 199)
+        assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], 1)
+        settled = provider.getpaymastersafetystatus()["user_paid"]
+        assert_equal(settled["reserved_network_fee_satoshis"], 0)
+        assert_equal(settled["spent_network_fee_last_day_satoshis"], fee)
+        assert_equal(settled["completed_last_day"], 1)
+        self.wait_until(lambda: provider.getpaymasterinfo()["announcement_sequence"] > sequence)
+        self.wait_until(lambda: provider.getpaymasterinfo()["service_state"] == "active")
 
 
 if __name__ == "__main__":

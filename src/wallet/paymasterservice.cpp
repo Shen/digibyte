@@ -524,6 +524,9 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
             accept_new_requests = true;
         }
         if (!accept_new_requests && (!drain_synced || !CanStartProviderMaintenance(liquidity))) {
+            // A previous drain decision may predate a new readiness failure.
+            // Recheck the same gates even when publication is still deferred.
+            state = ProviderAnnouncementFailureState(liquidity);
             first_error = liquidity.errors.empty() ? "PAYMASTER_PROVIDER_SYNCING" : liquidity.errors.front();
         } else if (setup_pending) {
             // Do not replenish the same outputs twice while finite setup is
@@ -701,7 +704,7 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
                 wallet, context, resumed, announcement_now, nullptr,
                 announcement_error)) {
             accept_new_requests = false;
-            state = ProviderServiceState::WAITING_FOR_READINESS;
+            state = ProviderAnnouncementFailureState(resumed);
             first_error = StableProviderServiceError(
                 announcement_error.empty()
                     ? "PAYMASTER_ANNOUNCEMENT_REJECTED"

@@ -12891,6 +12891,15 @@ BOOST_FIXTURE_TEST_CASE(drain_restart_replays_admitted_capacity_without_new_admi
     BOOST_CHECK_EQUAL(manager.OutboundDirectMessageCount(), 1U);
     BOOST_CHECK(manager.GetProviderServiceStatus(restarted.GetName()).state == ProviderServiceState::DRAIN_ONLY);
     BOOST_CHECK(GetMockableDatabase(restarted).m_records == before);
+
+    // Loss of broadcast readiness during a drain must not leave the service
+    // using the previous cycle's resource-only decision.
+    restarted.SetBroadcastTransactions(false);
+    RunPaymasterProviderServiceCycle(context, restarted);
+    BOOST_CHECK(manager.GetProviderServiceStatus(restarted.GetName()).state == ProviderServiceState::WAITING_FOR_READINESS);
+    BOOST_CHECK_EQUAL(manager.DirectMessageCount(), 1U);
+    BOOST_CHECK_EQUAL(manager.OutboundDirectMessageCount(), 1U);
+    BOOST_CHECK(GetMockableDatabase(restarted).m_records == before);
 }
 
 BOOST_FIXTURE_TEST_CASE(continuing_capacity_replay_preserves_promoted_quote, QuoteRequestProcessingSetup)
