@@ -13437,7 +13437,9 @@ BOOST_FIXTURE_TEST_CASE(provider_conflict_proof_requires_exact_active_chain_inpu
         proof = ObservePaymasterInputConflict(observed, exact, provider, authority, GetTime(), error);
     BOOST_CHECK(!proof);
     BOOST_CHECK_EQUAL(error, "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED");
-    CreateAndProcessBlock({}, CScript() << OP_TRUE);
+    const auto second = CreateValidMempoolTransaction(m_coinbase_txns.at(1), 0, 1,
+        coinbaseKey, CScript() << OP_TRUE, 2 * COIN, false);
+    const auto second_block = CreateAndProcessBlock({second}, CScript() << OP_TRUE);
     update_tip();
     proof = ObservePaymasterInputConflict(observed, exact, provider, authority, GetTime(), error);
     BOOST_REQUIRE_MESSAGE(proof, error);
@@ -13446,11 +13448,38 @@ BOOST_FIXTURE_TEST_CASE(provider_conflict_proof_requires_exact_active_chain_inpu
     // different provider was defeated. Only the requested DD prevout counts.
     CMutableTransaction combined{original};
     combined.vin.emplace_back(COutPoint{m_coinbase_txns.at(1)->GetHash(), 0});
-    PaymasterConflictClosure filtered;
+    auto filtered = proof->Record();
     const std::vector<COutPoint> other_only{combined.vin.back().prevout};
     const std::vector<COutPoint> shared_only{combined.vin.front().prevout};
     BOOST_CHECK(!BuildPaymasterConflictInclusion(winning_block, CTransaction{combined}, filtered, other_only));
-    BOOST_CHECK(BuildPaymasterConflictInclusion(winning_block, CTransaction{combined}, filtered, shared_only));
+    BOOST_REQUIRE(BuildPaymasterConflictInclusion(winning_block, CTransaction{combined}, filtered, shared_only));
+
+    // Two different transactions spent the two inputs. The wallet can
+    // know one only in memory after a failed native write. Retrying the
+    // proof for the other must also repair that earlier spender.
+    const auto direct = VerifyPaymasterInputConflict(observed, CTransaction{combined}, provider, authority, filtered, error);
+    BOOST_REQUIRE_MESSAGE(direct, error);
+    {
+        LOCK(observed.cs_wallet);
+        const auto& prior = second_block.vtx.at(1);
+        const auto key = std::make_pair(DBKeys::TX, prior->GetHash());
+        const std::vector<COutPoint> inputs{shared_only.front(), other_only.front()};
+        BOOST_REQUIRE(observed.AddToWallet(prior, TxStateInactive{}));
+        BOOST_CHECK(observed.IsSpent(other_only.front()));
+        BOOST_CHECK(!observed.GetSpendingTx(other_only.front(), /*confirmed_only=*/true));
+        BOOST_REQUIRE(observed.AddToWallet(prior, TxStateConfirmed{second_block.GetHash(), observed.GetLastBlockHeight(), 1}));
+        BOOST_REQUIRE(WalletBatch{observed.GetDatabase()}.EraseTx(prior->GetHash()));
+        auto& db = GetMockableDatabase(observed);
+        db.FailWriteAt(1);
+        BOOST_CHECK(!direct->RecordClientSpends(observed, inputs, error));
+        db.ClearFailureInjection();
+        BOOST_CHECK_EQUAL(error, "PAYMASTER_WALLET_TRANSACTION_DATABASE_WRITE");
+        BOOST_CHECK(!db.MakeBatch()->Exists(key));
+        BOOST_REQUIRE_MESSAGE(direct->RecordClientSpends(observed, inputs, error), error);
+        BOOST_CHECK(db.MakeBatch()->Exists(key));
+        BOOST_CHECK(db.MakeBatch()->Exists(std::make_pair(DBKeys::TX, direct->Winner())));
+        for (const auto& input : inputs) BOOST_CHECK(observed.GetSpendingTx(input, /*confirmed_only=*/true));
+    }
     auto record = proof->Record();
     BOOST_CHECK(!VerifyPaymasterInputConflict(observed, CTransaction{winner}, provider, authority, record, error));
     BOOST_CHECK(!VerifyPaymasterInputConflict(observed, exact, provider, uint256::ONE, record, error));
