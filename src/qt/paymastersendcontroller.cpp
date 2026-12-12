@@ -353,6 +353,24 @@ bool SendController::clearAfterClosure()
     return true;
 }
 
+bool SendController::canLeaveObservation() const
+{
+    return m_state.sessionPersisted && !m_state.requestId.isEmpty() && !m_state.sessionId.isEmpty() &&
+        m_state.observationAvailable && !m_state.unsignedClosed && !m_completion_verified &&
+        m_state.allowedActions.size() == 1 && allows(QStringLiteral("refresh")) &&
+        !m_state.busy && !m_state.preparationCancelRequested && !m_state.recoveryActive &&
+        !m_state.activeSendParams.isArray() && m_state.activeRetryRequest.isEmpty();
+}
+
+bool SendController::leaveObservation()
+{
+    // Drop only the UI selection. Core still owns the unresolved session,
+    // its possible signatures and all reservations. No closure is inferred.
+    if (!canLeaveObservation()) return false;
+    resetSession();
+    return true;
+}
+
 SendController::Completion SendController::completion(const UniValue& result)
 {
     invalidateClosure();

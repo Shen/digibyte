@@ -124,6 +124,8 @@ public:
     void clearReview();
     void clearRecoveryReview();
     bool clearAfterClosure();
+    bool canLeaveObservation() const;
+    bool leaveObservation();
     void fallbackCompleted();
     bool restoreRequest(const QString& request_id);
     bool beginTransfer(const QString& request_id, const QString& privacy);

@@ -332,6 +332,7 @@ private:
     QPushButton* m_fallbackSessionButton{nullptr};
     QPushButton* m_recoverSessionButton{nullptr};
     QPushButton* m_abandonSessionButton{nullptr};
+    QPushButton* m_leaveObservationButton{nullptr};
     QPushButton* m_cancelQuoteButton{nullptr};
     QLabel* m_paymasterNextStepValue{nullptr};
     QPushButton* m_paymasterPrimaryButton{nullptr};

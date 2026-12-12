@@ -181,6 +181,7 @@ private Q_SLOTS:
     void paymasterOfferFormAlignment_data();
     void paymasterOfferFormAlignment();
     void paymasterClientReleasedInputsCanBeReservedAgain();
+    void paymasterClientRestoredObservationKeepsReservation();
     void paymasterClientUncreatedRequestReturnsToCompose_data();
     void paymasterClientUncreatedRequestReturnsToCompose();
     void paymasterClientCoreCancellationRoundTrip_data();

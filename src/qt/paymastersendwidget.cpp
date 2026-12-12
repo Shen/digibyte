@@ -968,11 +968,26 @@ void PaymasterSendWidget::setupFeeSection()
     m_abandonSessionButton->setObjectName("abandonUnsignedPaymasterSession");
     m_abandonSessionButton->setToolTip(DigiDollarSendWidget::tr(
         "Release the reserved funds when Core confirms that no payment signature left this wallet."));
+    m_leaveObservationButton = new QPushButton(DigiDollarSendWidget::tr("Back to transfers"), m_paymasterSessionFrame);
+    m_leaveObservationButton->setObjectName("leavePaymasterObservation");
+    m_leaveObservationButton->setToolTip(DigiDollarSendWidget::tr(
+        "Leave this transfer open. Its reserved funds stay protected and a signed payment may still confirm."));
+    connect(m_leaveObservationButton, &QPushButton::clicked, this, [this] {
+        if (!m_walletModel || m_privacy || !m_send.leaveObservation()) return;
+        stopPaymasterPolling();
+        m_sessionObservationPending = false;
+        m_closeSessionAfterObservation = false;
+        m_sessionChooserActive = true;
+        m_form.onClearClicked();
+        invalidatePaymasterOfferPreview();
+        discoverPersistedPaymasterSessions();
+    });
     m_cancelQuoteButton = new QPushButton(DigiDollarSendWidget::tr("Stop automatic checks"), m_paymasterSecondaryActions);
     m_cancelQuoteButton->setObjectName("stopPaymasterAutomaticChecks");
     m_cancelQuoteButton->setToolTip(DigiDollarSendWidget::tr("Stop polling without releasing any durable reservation"));
     disclosure_row->addWidget(m_abandonSessionButton);
     disclosure_row->addWidget(m_recoverSessionButton);
+    disclosure_row->addWidget(m_leaveObservationButton);
     secondary_layout->addWidget(m_retrySessionButton, 0, 0);
     secondary_layout->addWidget(m_fallbackSessionButton, 0, 1);
     secondary_layout->addWidget(m_cancelQuoteButton, 1, 0, 1, 2);
@@ -1240,9 +1255,8 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
 void PaymasterSendWidget::updatePaymasterFocusMode()
 {
     // A durable session owns the recipient, amount, inputs, and authorization
-    // choices shown here. Hide the editable compose controls until Core reports
-    // a terminal/cancelled state so the UI cannot suggest that editing fields
-    // mutates an already persisted authorization.
+    // choices shown here. Keep this view separate from composing an unrelated
+    // transfer, including when Core can only refresh an open restored order.
     if (!m_feeChoicesFrame || !m_paymasterSessionFrame) return;
     const bool focus = !m_send.view().requestId.isEmpty();
     // A closed session permits composing another transfer, independently of
@@ -1413,6 +1427,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     m_fallbackSessionButton->setVisible(
         can_fallback && m_paymasterPrimaryAction != PaymasterPrimaryAction::FALLBACK);
     m_abandonSessionButton->setVisible(can_abandon && !canCancelPaymasterPreparation());
+    m_leaveObservationButton->setVisible(m_send.canLeaveObservation());
     m_recoverSessionButton->setVisible(
         can_recover && m_paymasterPrimaryAction != PaymasterPrimaryAction::RECOVER);
     m_cancelQuoteButton->setVisible(can_stop);
@@ -2141,7 +2156,7 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
             guard->m_sessionChooserActive = true;
             guard->m_persistedSessionsStatus->setText(have_batches
                 ? DigiDollarSendWidget::tr("Saved batch payments remain protected. Manage them by RPC using listdigidollarsendsessions. Only single payments can be reviewed here.")
-                : DigiDollarSendWidget::tr("Interrupted Paymaster transfers:"));
+                : DigiDollarSendWidget::tr("Saved transfers remain protected and may still confirm. Check their status before paying again."));
             guard->m_loadPersistedPaymasterSessionButton->setText(DigiDollarSendWidget::tr("Review selected transfer"));
             guard->m_loadPersistedPaymasterSessionButton->setVisible(!decoded.empty());
             guard->m_persistedPaymasterSessions->setVisible(!decoded.empty());
@@ -5740,6 +5755,7 @@ void PaymasterSendWidget::applyPaymasterPrivacy()
         }
     }
     m_persistedPaymasterSessions->setEnabled(!m_privacy);
+    m_leaveObservationButton->setEnabled(!m_privacy && m_walletModel && m_send.canLeaveObservation());
     m_loadPersistedPaymasterSessionButton->setEnabled(
         !m_privacy && !m_send.view().busy && !m_sessionDiscoveryPending && m_walletModel);
 

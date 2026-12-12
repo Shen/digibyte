@@ -51,6 +51,7 @@
 #include <wallet/digidollarwallet.h>
 #include <wallet/paymasterapplication_internal.h>
 #include <wallet/paymasterclient.h>
+#include <wallet/paymasteridentity.h>
 #include <wallet/paymasterstore.h>
 #include <wallet/paymasterclientview.h>
 #include <wallet/rpc/paymaster_internal.h>
@@ -8824,6 +8825,74 @@ void PaymasterWidgetTests::paymasterClientSessionDiscoveryFailures()
     QVERIFY(detail->text().isEmpty());
     QVERIFY(form.findChild<QFrame*>("persistedPaymasterSessionsFrame")->isHidden());
     QCOMPARE(send_calls, 0);
+}
+
+void PaymasterWidgetTests::paymasterClientRestoredObservationKeepsReservation()
+{
+    using namespace DigiDollar::Paymaster;
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    loader->registerRpcs();
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-restored-observation");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    auto& context = *loader->context();
+    AddWallet(context, wallet);
+    struct Cleanup {
+        wallet::WalletContext& context;
+        const std::shared_ptr<wallet::CWallet>& wallet;
+        ~Cleanup() { RemoveWallet(context, wallet, std::nullopt); }
+    } cleanup{context, wallet};
+    wallet::PaymasterStore store{*wallet};
+    const std::string id{"00000000-0000-4000-8000-000000000001"};
+    const COutPoint input{uint256::ONE, 0};
+    const auto now = GetTime();
+    PaymentSession session;
+    std::string error;
+    QVERIFY(store.CreateOrJoinSession(id, uint256::ONE, FeeMode::PAYMASTER, now, session, error) == wallet::CreatePaymasterSessionResult::CREATED);
+    QVERIFY2(wallet::test::PaymasterLegacyFixtureAccess::ReserveInputs(store, id, {{input, ReservationRole::USER_DD}}, FeeMode::PAYMASTER, now, error), error.c_str());
+    bool marked{false};
+    QVERIFY2(wallet::MarkPaymasterClientRestored(wallet->GetDatabase(), now + 1, marked, error), error.c_str());
+    QVERIFY(marked);
+
+    DigiDollarSendWidget form(gui.platformStyle.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    auto* recipient = form.findChild<QLineEdit*>("addressEdit");
+    auto* amount = form.findChild<QLineEdit*>("amountEdit");
+    QVERIFY(client && recipient && amount);
+    QStringList actions;
+    client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command == "resolvepaymastersession") actions.push_back(QString::fromStdString(params[1].get_str()));
+        else if (command != "listdigidollarsendsessions") throw std::runtime_error("unexpected mutation");
+        return gui.walletModel->executeRpc(command, params);
+    });
+    form.setWalletModel(gui.walletModel.get());
+    QCOMPARE(client->m_send.view().allowedActions, QStringList{"refresh"});
+    QVERIFY(recipient->isReadOnly() && amount->isReadOnly());
+    QVERIFY(!client->m_send.clearAfterClosure());
+    QVERIFY(!client->m_leaveObservationButton->isHidden());
+    const auto previous = client->m_send.replyToken();
+    client->m_leaveObservationButton->click();
+    QVERIFY(!client->m_send.accepts(previous));
+    QVERIFY(client->m_send.view().requestId.isEmpty());
+    QVERIFY(!recipient->isReadOnly() && !amount->isReadOnly());
+    QVERIFY(!client->m_feeChoicesFrame->isHidden());
+    QCOMPARE(client->m_persistedPaymasterSessions->count(), 1);
+    client->m_loadPersistedPaymasterSessionButton->click();
+    QCOMPARE(client->m_send.view().requestId.toStdString(), id);
+    QCOMPARE(client->m_send.view().allowedActions, QStringList{"refresh"});
+    QCOMPARE(actions, QStringList({"refresh", "refresh"}));
+    QVERIFY(store.GetSessionByRequestId(id, session));
+    QVERIFY(session.state == SessionState::INPUTS_RESERVED);
+    bool live{false};
+    QVERIFY2(store.ClientSessionHasLiveReservations(session, live, error), error.c_str());
+    QVERIFY(live);
+    LOCK(wallet->cs_wallet);
+    QVERIFY(wallet->IsLockedCoin(input));
 }
 
 void PaymasterWidgetTests::paymasterClientReleasedInputsCanBeReservedAgain()
