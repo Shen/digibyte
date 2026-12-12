@@ -84,7 +84,8 @@ QStringList ProviderConfiguration::fundingBudgetSummary() const
         append_budget(tr("User paid"), m_user_paid_safety);
     }
     if (m_sponsored->isChecked() &&
-        m_scope->currentData().toString() == QLatin1String("restricted")) {
+        (m_scope->currentData().toString() == QLatin1String("restricted") ||
+         UsesRestrictedSponsorshipBudget(m_unrepresentable_policy_snapshot))) {
         append_budget(tr("Restricted sponsored"),
                       m_restricted_sponsored_safety);
     } else if (m_sponsored->isChecked()) {
@@ -114,7 +115,8 @@ QString ProviderConfiguration::safetyLimitExplanation() const
     include_model(
         m_restricted_sponsored_safety,
         m_sponsored->isChecked() &&
-            m_scope->currentData().toString() == QLatin1String("restricted"));
+            (m_scope->currentData().toString() == QLatin1String("restricted") ||
+             UsesRestrictedSponsorshipBudget(m_unrepresentable_policy_snapshot)));
     if (applicable_per_transaction != std::numeric_limits<qint64>::max() &&
         m_network_fee->value() > applicable_per_transaction) {
         return tr(
@@ -606,13 +608,16 @@ void ProviderConfiguration::loadPolicy(const UniValue& policy)
         PaymasterWidgetImpl::spinCanRepresent(m_max_amount, max_amount_cents) &&
         PaymasterWidgetImpl::spinCanRepresent(m_quote_ttl, quote_ttl) &&
         PaymasterWidgetImpl::spinCanRepresent(m_network_fee, maximum_network_fee);
-    if (!representable) {
+    // Merchant policies can be observed and stopped here, but the public
+    // offer editor cannot round-trip their scope.
+    const bool merchant = IsMerchantProviderPolicy(policy);
+    if (!representable || merchant) {
         // Preserve the complete authoritative object instead of feeding an
         // out-of-range qint64 through QSpinBox::setValue(), which would
         // silently clamp it and make a later Save overwrite Core state.
         m_unrepresentable_policy_snapshot = policy;
         m_policy_snapshot_representable = false;
-        m_policy_loaded = false;
+        m_policy_loaded = merchant && representable;
         m_policy_dirty = false;
         // Populate only fields that round-trip exactly. The complete raw
         // object remains authoritative and no setter is enabled, while
@@ -630,7 +635,7 @@ void ProviderConfiguration::loadPolicy(const UniValue& policy)
         const int scope_index = m_scope->findData(
             QString::fromStdString(
                 policy.find_value("sponsorship_scope").get_str()));
-        if (scope_index >= 0) m_scope->setCurrentIndex(scope_index);
+        if (merchant || scope_index >= 0) m_scope->setCurrentIndex(scope_index);
         if (PaymasterWidgetImpl::spinCanRepresent(m_fee_bps, fee_rate_bps)) {
             m_fee_bps->setValue(fee_rate_bps);
         }
@@ -654,6 +659,12 @@ void ProviderConfiguration::loadPolicy(const UniValue& policy)
         }
         m_loading_policy = false;
         setPolicyMutationEnabled(false);
+        if (merchant && representable) {
+            updatePolicyDisplay();
+            m_panel.overview().updateProviderButtons();
+            m_panel.overview().updateAutomaticRefreshTimer();
+            return;
+        }
         QString invalid_field;
         QString raw_value;
         if (!PaymasterWidgetImpl::spinCanRepresent(m_fee_bps, fee_rate_bps)) {
@@ -813,6 +824,16 @@ void ProviderConfiguration::updatePolicyDisplay()
             m_maximum_user_paid_service_fee->value());
     }
     const bool sponsored = m_sponsored->isChecked();
+    if (IsMerchantProviderPolicy(m_unrepresentable_policy_snapshot)) {
+        m_scope->hide();
+        m_sponsorship_label->hide();
+        const QString message = UsesRestrictedSponsorshipBudget(m_unrepresentable_policy_snapshot)
+            ? tr("Merchant voucher sponsorship is read-only here. Use setpaymasterpolicy to change the offer.")
+            : tr("Merchant discount pricing is read-only here. Use setpaymasterpolicy to change the offer.");
+        m_funding_model_status->setText(message);
+        m_policy_summary->setText(message);
+        return;
+    }
     const bool restricted = m_scope->currentData().toString() == QLatin1String("restricted");
     m_scope->setVisible(sponsored || restricted);
     m_sponsorship_label->setVisible(sponsored || restricted);
@@ -1245,7 +1266,7 @@ QString ProviderConfiguration::providerSafetyInputError() const
     };
     qint64 ceiling{0};
     const bool has_ceiling = GetInt64Field(offer, "maximum_network_fee_dgb_satoshis", ceiling) && ceiling > 0;
-    const bool restricted = offer.find_value("sponsorship_scope").isStr() && offer.find_value("sponsorship_scope").get_str() == "restricted";
+    const bool restricted = UsesRestrictedSponsorshipBudget(offer);
     const std::array<QString, 3> names{tr("User paid"), tr("Public sponsored"), tr("Restricted sponsored")};
     const std::array<bool, 3> required{offers("user_paid"), offers("sponsored") && !restricted, offers("sponsored") && restricted};
     const std::array<const FundingSafetyControls*, 3> controls{&m_user_paid_safety, &m_public_sponsored_safety, &m_restricted_sponsored_safety};
@@ -2230,6 +2251,11 @@ void ProviderConfiguration::reviewPolicySpendingLimits()
 
 void ProviderConfiguration::savePolicy()
 {
+    // An external policy change can arrive while a public draft is dirty.
+    if (IsMerchantProviderPolicy(m_panel.overview().operatorSnapshot().find_value("provider").find_value("policy"))) {
+        showPolicySaveStatus(tr("The saved merchant offer is read-only here. Use setpaymasterpolicy to change it."));
+        return;
+    }
     if (m_scope->currentData().toString() == QLatin1String("restricted")) {
         const QString message = m_panel.overview().readinessExplanation(QStringLiteral("PAYMASTER_RESTRICTED_SPONSORSHIP_DISABLED"));
         m_panel.showStatus(message);

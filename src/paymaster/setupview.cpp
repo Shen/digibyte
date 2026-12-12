@@ -366,6 +366,12 @@ UniValue OperatorBudgets(const UniValue& snapshot)
     add("refill", liquidity, liquidity.find_value("policy"), true);
     return rows;
 }
+bool UsesRestrictedSponsorshipBudget(const UniValue& policy)
+{
+    const auto& scope = policy.find_value("sponsorship_scope");
+    return scope.isStr() && (scope.get_str() == "restricted" || scope.get_str() == "merchant_voucher");
+}
+
 UniValue OperatorFeeLimitConflicts(const UniValue& policy, const UniValue& safety)
 {
     UniValue conflicts{UniValue::VARR};
@@ -387,7 +393,9 @@ UniValue OperatorFeeLimitConflicts(const UniValue& policy, const UniValue& safet
         int64_t payment_fee{0};
         if (!ParseInt64(limit.getValStr(), &payment_fee) || !MoneyRange(payment_fee)) continue;
         const bool offered = std::string{model} == "user_paid" ? offers("user_paid") :
-            offers("sponsored") && scope.isStr() && scope.get_str() == (std::string{model} == "public_sponsored" ? "public" : "restricted");
+            offers("sponsored") && (std::string{model} == "public_sponsored"
+                ? scope.isStr() && scope.get_str() == "public"
+                : UsesRestrictedSponsorshipBudget(policy));
         // Inactive smaller budgets do not restrict the current offer. Larger
         // stored limits still violate Core's policy validation during edits.
         const bool above_cap = payment_fee > offer_fee;

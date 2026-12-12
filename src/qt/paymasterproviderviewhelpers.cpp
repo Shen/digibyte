@@ -222,6 +222,11 @@ bool IsBoundedOptionalString(const UniValue& value, size_t maximum,
          (allow_empty || !value.get_str().empty()));
 }
 
+bool IsMerchantProviderPolicy(const UniValue& policy)
+{
+    return IsEnumString(policy.find_value("sponsorship_scope"), {"merchant_voucher", "merchant_discount"});
+}
+
 bool IsCompleteProviderPolicy(const UniValue& policy)
 {
     const UniValue& models = policy.find_value("funding_models");
@@ -229,8 +234,8 @@ bool IsCompleteProviderPolicy(const UniValue& policy)
         policy.find_value("maximum_user_paid_service_fee_cents");
     if (!policy.isObject() || !IsStringArray(models) || models.empty() ||
         models.size() > 2 ||
-        !IsEnumString(policy.find_value("sponsorship_scope"),
-                      {"public", "restricted"})) {
+        (!IsEnumString(policy.find_value("sponsorship_scope"), {"public", "restricted"}) &&
+         !IsMerchantProviderPolicy(policy))) {
         return false;
     }
     std::set<std::string> unique_models;
@@ -239,6 +244,10 @@ bool IsCompleteProviderPolicy(const UniValue& policy)
             !unique_models.insert(model.get_str()).second) {
             return false;
         }
+    }
+    if (IsMerchantProviderPolicy(policy) &&
+        (models.size() != 1 || models[0].get_str() != (UsesRestrictedSponsorshipBudget(policy) ? "sponsored" : "user_paid"))) {
+        return false;
     }
     return (maximum_service_fee.isNull() || maximum_service_fee.isNum()) &&
         HasIntFields(policy,

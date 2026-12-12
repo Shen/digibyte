@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The DigiByte Core developers
 // Distributed under the MIT software license, see COPYING.
 #include <paymaster/processing.h>
+#include <paymaster/sponsorship.h>
 #include <qt/paymasterprovider_internal.h>
 
 #include <netbase.h>
@@ -2227,7 +2228,7 @@ void ProviderOverview::renderOperatorPresentation(const UniValue& snapshot)
             };
             if (name == "user_paid" && !active_model("user_paid")) continue;
             if (name == "public_sponsored" && (!active_model("sponsored") || !policy.find_value("sponsorship_scope").isStr() || policy.find_value("sponsorship_scope").get_str() != "public")) continue;
-            if (name == "restricted_sponsored" && (!active_model("sponsored") || !policy.find_value("sponsorship_scope").isStr() || policy.find_value("sponsorship_scope").get_str() != "restricted")) continue;
+            if (name == "restricted_sponsored" && (!active_model("sponsored") || !UsesRestrictedSponsorshipBudget(policy))) continue;
             auto* section = m_overview_budget_details->findChild<QWidget*>(QStringLiteral("paymasterBudget_") + QString::fromStdString(name));
             if (!section) continue;
             for (const auto& field : {"day_spent", "day_limit", "reserved"}) {
@@ -2283,7 +2284,7 @@ void ProviderOverview::renderLiveOverview(const UniValue& snapshot, bool locked)
             continue;
         }
         const bool user_paid = key == QLatin1String("user_paid");
-        const bool restricted = policy.find_value("sponsorship_scope").get_str() == "restricted";
+        const bool restricted = UsesRestrictedSponsorshipBudget(policy);
         const char* budget = user_paid ? "user_paid" : restricted ? "restricted_sponsored" : "public_sponsored";
         const auto& limits = safety.find_value("policy").find_value(budget);
         const auto& usage = safety.find_value(budget);
@@ -2316,13 +2317,20 @@ void ProviderOverview::renderLiveOverview(const UniValue& snapshot, bool locked)
         QString pricing;
         if (user_paid) {
             const auto rate = policy.find_value("fee_rate_bps").getInt<int>();
-            pricing = rate == 0 ? tr("Saved fee: 0% · clients pay no DD service fee.")
-                : tr("Saved service fee: %1%.").arg(PaymasterFormatDD(rate));
+            if (IsMerchantProviderPolicy(policy)) {
+                pricing = tr("Merchant reference rate %1% · discounted rate %2%.")
+                    .arg(PaymasterFormatDD(rate))
+                    .arg(PaymasterFormatDD(DigiDollar::Paymaster::DiscountedMerchantRate(rate)));
+            } else {
+                pricing = rate == 0 ? tr("Saved fee: 0% · clients pay no DD service fee.")
+                    : tr("Saved service fee: %1%.").arg(PaymasterFormatDD(rate));
+            }
             qint64 cap{0};
             if (GetInt64Field(policy, "maximum_user_paid_service_fee_cents", cap) && cap > 0)
                 pricing += tr(" Maximum: %1 DD.").arg(PaymasterFormatDD(cap));
         } else {
-            pricing = restricted ? tr("Invitation only · no DD service fee.") : tr("Public sponsorship · no DD service fee.");
+            pricing = IsMerchantProviderPolicy(policy) ? tr("Merchant voucher · no DD service fee.") :
+                      restricted ? tr("Invitation only · no DD service fee.") : tr("Public sponsorship · no DD service fee.");
         }
         detail->setText(pricing + QLatin1Char('\n') + tr("This wallet pays the DGB network fee. Each request is checked against current reserves and limits."));
     }

@@ -273,6 +273,11 @@ bool ProviderSetup::setupWizardAvailable()
             tr("The assistant needs complete, exactly representable safety and liquidity snapshots before it can preserve saved values safely. Refresh the Paymaster status and reopen the assistant after those checks succeed."));
         return false;
     }
+    if (IsMerchantProviderPolicy(m_panel.overview().operatorSnapshot().find_value("provider").find_value("policy"))) {
+        report_unavailable(tr("Paymaster setup"),
+                           tr("Guided setup cannot preserve merchant offers. Use setpaymasterpolicy to change this offer."));
+        return false;
+    }
     if (m_panel.configuration().policyDirty() || m_panel.configuration().providerSafetyDirty() ||
         m_panel.liquidity().policyDirty() || m_panel.configuration().runtimeDirty() || m_panel.configuration().autostartDirty()) {
         report_unavailable(

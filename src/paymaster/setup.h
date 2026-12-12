@@ -62,6 +62,8 @@ std::string OperatorSummary(const UniValue& snapshot);
 std::string OperatorAmount(int64_t satoshis);
 int64_t OperatorRemaining(int64_t limit, int64_t spent, int64_t reserved);
 UniValue OperatorBudgets(const UniValue& snapshot);
+/** Display mapping for the sponsored limits in a saved provider policy. */
+bool UsesRestrictedSponsorshipBudget(const UniValue& policy);
 /** Known cross-policy fee conflicts only; not policy validation or readiness. */
 UniValue OperatorFeeLimitConflicts(const UniValue& policy, const UniValue& safety);
 std::string DescribeOperatorFeeLimitConflicts(const UniValue& conflicts);

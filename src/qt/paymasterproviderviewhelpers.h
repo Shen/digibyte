@@ -703,6 +703,10 @@ bool IsBoundedOptionalString(const UniValue& value, size_t maximum,
 
 bool IsCompleteProviderPolicy(const UniValue& policy);
 
+bool IsMerchantProviderPolicy(const UniValue& policy);
+
+using DigiDollar::Paymaster::UsesRestrictedSponsorshipBudget;
+
 bool IsCompleteFundingSafety(const UniValue& limits);
 
 bool IsCompleteProviderSafetyPolicy(const UniValue& policy);
