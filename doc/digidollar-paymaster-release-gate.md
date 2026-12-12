@@ -3,6 +3,43 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Paymaster review PM-R01 through PM-R07 (2026-12-12)
+
+Review baseline `ddfa543566`. All 2,503 archived files under `src/` at
+`ca2eb94d38` matched both isolated build trees after line-ending normalization.
+Compared with `d7a2d3fce7`, the only C++ change targets the failed write
+by key in a Boost fixture. The functional test
+scripts include the isolated startup checks at `270e5addd2`.
+
+| x64 build | Daemon | CLI | Qt | Boost | Qt tests |
+|---|---|---|---|---|---|
+| MSVC 14.43.34808 Release, C++20, Qt 5.15.10 | `4559c50122a8328e` | `3fe1ec3b02d11c0d` | `fd9892c3989504c4` | `e7c358afe729f072` | `6c5968d5e5dd44d9` |
+| Ubuntu under WSL, GCC 15.2, C++17, Qt 5.15.18 | `6125eb57a0ac4817` | `d607c8772e4a8e71` | `cd4a1375a5c18cc4` | `a64afd3eac5a08b5` | `ec3f036575e17cdd` |
+
+The identifiers are SHA-256 prefixes. Both builds used SQLite. Only Windows
+included BDB.
+
+* Each platform passed 835 Boost tests. All 23 Paymaster suites covered
+  722 cases. Netbase, spend, wallet, walletdb, DD transfer and spendability
+  covered another 113. Windows passed 133,788 assertions and Linux passed
+  133,765. The conflict fixture includes two independent spenders, a
+  missing native record, an injected write failure and a successful retry.
+* Each platform passed 55 Qt cases across nine Paymaster widget methods,
+  AppTests and RPCNestedTests, excluding setup and cleanup.
+* Windows Regtest passed all 74 registered Paymaster variants and seven
+  ordinary wallet and DD variants on `6dd926dea8ca7cde` across runs,
+  including the three isolated startup cases rerun after fixing a race
+  between RPC warmup and wallet recovery. The final daemon repeated
+  21 Paymaster and three ordinary variants. These checks cover exact mempool contents with
+  broadcasting enabled and disabled, fee replacements and conflicts.
+  Offer and wallet isolation tests check RPC observation time separately.
+* Three Python vector tests, seven boundary fixtures and the working-tree
+  and trusted-base checks against `ddfa543566` passed. See the
+  [coverage map](digidollar-paymaster-testing.md#coverage-map).
+
+This evidence excludes full-repository tests, manual desktop testing,
+sanitizer and fuzz campaigns, and public networks.
+
 ## Paymaster continuity review PM-001 through PM-004 (2026-12-12)
 
 Starting at `731681a9ff`, the isolated Windows x64 Release build used MSVC
