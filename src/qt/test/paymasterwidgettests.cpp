@@ -8350,7 +8350,8 @@ void PaymasterWidgetTests::paymasterPoolPreparationCancellation()
 void PaymasterWidgetTests::paymasterMaintenanceCancellation_data()
 {
     QTest::addColumn<QString>("decision");
-    for (const char* outcome : {"approve", "decline", "privacy", "wallet_change", "signed_race", "bad_preview", "bad_receipt", "wrong_ids"})
+    for (const char* outcome : {"approve", "decline", "privacy", "wallet_change", "signed_race", "bad_preview", "bad_receipt", "wrong_ids",
+                                "both_legs", "partial_preview", "partial_receipt"})
         QTest::newRow(outcome) << QString::fromLatin1(outcome);
 }
 
@@ -8365,6 +8366,24 @@ void PaymasterWidgetTests::paymasterMaintenanceCancellation()
         "kind":"maintenance","asset":"dd_carrier","state":"pending_creation"}]},"diagnostics":[]})"));
     UniValue ids;
     QVERIFY(ids.read(R"(["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] )"));
+    const UniValue partial_ids = ids;
+    const bool paired = decision == QLatin1String("both_legs") || decision.startsWith("partial_");
+    if (paired) {
+        UniValue legs{UniValue::VARR};
+        ids.push_back(std::string(64, 'c'));
+        for (size_t i = 0; i < ids.size(); ++i) {
+            UniValue leg{UniValue::VOBJ};
+            leg.pushKV("plan_id", std::string(64, 'd'));
+            leg.pushKV("operation_id", ids[i]);
+            leg.pushKV("kind", "preparation");
+            leg.pushKV("asset", i == 0 ? "dd_carrier" : "dgb");
+            leg.pushKV("state", "pending_creation");
+            legs.push_back(leg);
+        }
+        auto provider = snapshot.find_value("provider");
+        provider.pushKV("active_operations", legs);
+        snapshot.pushKV("provider", provider);
+    }
     int previews{0}, executions{0}, other_mutations{0};
     panel->setRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
         if (command.rfind("get", 0) == 0) throw std::runtime_error("test follow-up unavailable");
@@ -8380,7 +8399,8 @@ void PaymasterWidgetTests::paymasterMaintenanceCancellation()
         result.pushKV("executed", execute && decision != QLatin1String("bad_receipt"));
         result.pushKV("automatic_refill_disabled", execute);
         result.pushKV("plan_id", decision == QLatin1String("bad_preview") ? "invalid" : std::string(64, 'b'));
-        result.pushKV("operation_ids", decision == QLatin1String("wrong_ids") ? UniValue{UniValue::VARR} : ids);
+        const bool partial = decision == (execute ? QLatin1String("partial_receipt") : QLatin1String("partial_preview"));
+        result.pushKV("operation_ids", decision == QLatin1String("wrong_ids") ? UniValue{UniValue::VARR} : partial ? partial_ids : ids);
         result.pushKV("released_fee_budget_satoshis", 75000000);
         return result;
     });
@@ -8391,7 +8411,7 @@ void PaymasterWidgetTests::paymasterMaintenanceCancellation()
     auto* cancel = panel->findChild<QPushButton*>("paymasterCancelMaintenance");
     QVERIFY(cancel && !cancel->isHidden() && cancel->isEnabled());
     auto* title = panel->findChild<QLabel*>("paymasterTaskStatus");
-    QVERIFY(title && title->text().startsWith("Refill DD reserves"));
+    QVERIFY(title && title->text().startsWith(paired ? "Reserve management" : "Refill DD reserves"));
     QTimer answer;
     connect(&answer, &QTimer::timeout, panel.get(), [&] {
         auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
@@ -8409,13 +8429,15 @@ void PaymasterWidgetTests::paymasterMaintenanceCancellation()
     cancel->click();
     answer.stop();
     QCOMPARE(previews, 1);
-    const bool approved = decision == QLatin1String("approve") || decision == QLatin1String("signed_race") || decision == QLatin1String("bad_receipt");
+    const bool complete = decision == QLatin1String("approve") || decision == QLatin1String("both_legs");
+    const bool bad_receipt = decision == QLatin1String("bad_receipt") || decision == QLatin1String("partial_receipt");
+    const bool approved = complete || decision == QLatin1String("signed_race") || bad_receipt;
     QCOMPARE(executions, approved ? 1 : 0);
     QCOMPARE(other_mutations, 0);
-    if (decision == QLatin1String("approve")) {
+    if (complete) {
         QVERIFY(cancel->isHidden());
         QVERIFY(title->text().contains("cancelled; automatic refill is off"));
-    } else if (decision == QLatin1String("bad_receipt")) QVERIFY(title->text().contains("not confirmed"));
+    } else if (bad_receipt) QVERIFY(title->text().contains("not confirmed"));
 }
 
 void PaymasterWidgetTests::paymasterSavedTaskTitles()
