@@ -97,6 +97,7 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <type_traits>
 #include <utility>
 
 
@@ -315,8 +316,11 @@ public:
         setSatoshis(satoshis);
     }
 
-    bool satoshis(qint64& value) const
+    template <typename Amount>
+    bool satoshis(Amount& value) const
     {
+        // Qt and the Core setup policy use distinct signed 64-bit types on LP64.
+        static_assert(std::is_same_v<Amount, qint64> || std::is_same_v<Amount, int64_t>);
         QString amount = text().trimmed();
         const QStringList parts = amount.split('.');
         if (parts.isEmpty() || parts.size() > 2) return false;
