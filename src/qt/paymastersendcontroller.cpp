@@ -950,6 +950,11 @@ bool SendController::decodeSnapshot(const UniValue& result,
         error = QStringLiteral("pruned closure requires an authoritative session");
         return false;
     }
+    if (!wrapped && snapshot.artifact == QStringLiteral("user_psbt") &&
+        snapshot.allowed_actions.contains(QStringLiteral("abandon_unsigned"))) {
+        error = QStringLiteral("local signature cancellation requires an authoritative session");
+        return false;
+    }
     if (wrapped) {
         const bool pruned = snapshot.artifact == QStringLiteral("pruned_session");
         const bool dismiss = snapshot.allowed_actions.contains(QStringLiteral("dismiss"));
@@ -972,6 +977,19 @@ bool SendController::decodeSnapshot(const UniValue& result,
         }
         const bool recovery_artifact =
             snapshot.artifact == QStringLiteral("alternative_recovery");
+        // Only Core can prove that a local signature was never released. Its
+        // explicit cancellation capability still needs a consistent snapshot.
+        const bool local_signature = snapshot.artifact == QStringLiteral("user_psbt") &&
+                                     snapshot.state == QStringLiteral("PENDING_PROVIDER") &&
+                                     snapshot.attempt_state == QStringLiteral("USER_SIGNED") &&
+                                     snapshot.pending_phase == QStringLiteral("CLIENT_SIGNATURE_LOCAL") &&
+                                     !snapshot.reported_final && !requires_attention.get_bool() &&
+                                     session.find_value("txid").isNull() && session.find_value("recovery_txid").isNull() &&
+                                     result.find_value("result_status").isNull() &&
+                                     (snapshot.broadcast_state == QStringLiteral("unknown") ||
+                                      snapshot.broadcast_state == QStringLiteral("not_attempted")) &&
+                                     (snapshot.confirmation_state == QStringLiteral("unconfirmed") ||
+                                      snapshot.confirmation_state == QStringLiteral("unknown"));
         if (recovery_artifact != recovery.isObject() ||
             ((snapshot.artifact == QStringLiteral("user_psbt") ||
               snapshot.artifact == QStringLiteral("final_transaction")) &&
@@ -982,8 +1000,7 @@ bool SendController::decodeSnapshot(const UniValue& result,
              snapshot.artifact != QStringLiteral("final_transaction")) ||
             ((snapshot.allowed_actions.contains(QStringLiteral("resume")) ||
               snapshot.allowed_actions.contains(QStringLiteral("fallback")) ||
-              snapshot.allowed_actions.contains(
-                  QStringLiteral("abandon_unsigned"))) &&
+              (snapshot.allowed_actions.contains(QStringLiteral("abandon_unsigned")) && !local_signature)) &&
              snapshot.artifact != QStringLiteral("none"))) {
             error = QStringLiteral(
                 "artifact, attempt, recovery and allowed actions disagree");
