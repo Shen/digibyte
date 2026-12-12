@@ -486,6 +486,11 @@ bool LoadAttemptAuthorizationArtifacts(const ProviderAttempt& attempt,
 bool ValidateAttemptAuthorizationManifest(const ProviderAttempt& attempt,
                                           bool provider_side,
                                           std::string& error);
+/** Prove that a missing fee row belongs to an already committed client final
+ * outside the rolling window. Never authorizes a first settlement. */
+bool ValidatePrunedClientFinalFee(WalletBatch& batch, const PaymentSession& session,
+                                  const ProviderAttempt& attempt, const ClientFeeLedger& ledger,
+                                  std::string& error);
 /** Restore existing signed fee liabilities for unpruned client recoveries.
  * Stages ledger changes only; callers persist them with their atomic transition.
  * A null session checks all retained recoveries before new authorization;

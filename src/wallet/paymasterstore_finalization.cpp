@@ -1738,22 +1738,14 @@ bool PaymasterStore::StoreClientResultInternal(const PaymasterResult& result,
                     return false;
                 }
                 client_fee_changed |= previous_state != BudgetReservationState::SPENT;
-            } else if (attempt.created_at >= client_policy.updated_at) {
-                PaymasterQuoteResponse quote_response;
-                try {
-                    SpanReader quote_stream{::PROTOCOL_VERSION, attempt.signed_quote};
-                    quote_stream >> quote_response;
-                    if (!quote_stream.empty()) {
-                        throw std::ios_base::failure("trailing paymaster quote data");
-                    }
-                } catch (const std::ios_base::failure&) {
-                    error = "PAYMASTER_QUOTE_ENCODING";
-                    return false;
-                }
-                if (quote_response.quote.service_fee.value != 0) {
+            } else if (attempt.created_at >= client_policy.updated_at && attempt.client_manifest.service_fee.value != 0) {
+                // The manifest above binds the exact signed quote and its fee.
+                // Only an already authenticated final can outlive a SPENT row.
+                if (!have_existing || !IsFinalResultStatus(existing.status)) {
                     error = "PAYMASTER_CLIENT_FEE_RESERVATION_MISSING";
                     return false;
                 }
+                if (!ValidatePrunedClientFinalFee(batch, session, attempt, client_fee_ledger, error)) return false;
             }
         }
     }

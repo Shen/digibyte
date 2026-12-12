@@ -168,6 +168,40 @@ bool paymaster_store::internal::ValidateExactObservedTransaction(const CWallet& 
     return true;
 }
 
+static bool MatchesClientSignature(const ProviderAttempt& attempt, const UserAuthorizationRecord& authorization)
+{
+    return authorization.version == UserAuthorizationRecord::CURRENT_VERSION &&
+           authorization.commit_key == attempt.commit_key &&
+           authorization.attempt_id == attempt.attempt_id &&
+           authorization.canonical_psbt_hash == Hash(attempt.user_signed_psbt) &&
+           authorization.accepted_at > 0 &&
+           authorization.accepted_at >= attempt.client_manifest_accepted_at &&
+           authorization.retry_until == attempt.retry_until;
+}
+
+bool paymaster_store::internal::ValidatePrunedClientFinalFee(WalletBatch& batch, const PaymentSession& session,
+    const ProviderAttempt& attempt, const ClientFeeLedger& ledger, std::string& error)
+{
+    // Both signing orders persist the final and spend its fee in one
+    // transaction. The ledger clock, not the current wall clock, controls
+    // pruning. Never use an incoming result to stand in for that prior final.
+    UserAuthorizationRecord authorization;
+    if (session.final_txid.IsNull() || session.final_txid != attempt.final_txid ||
+        session.session_id != attempt.session_id ||
+        attempt.client_manifest.request_id != session.request_id ||
+        attempt.client_manifest.canonical_request_hash != session.canonical_request_hash ||
+        attempt.client_manifest.user_dd_inputs != session.user_inputs ||
+        !batch.ReadPaymasterUserAuthorization(attempt.commit_key, authorization) ||
+        !MatchesClientSignature(attempt, authorization) ||
+        (attempt.client_manifest.service_fee.value != 0 &&
+            !TimeDeltaExceeds(ledger.accounting_time_high_water, authorization.accepted_at, PROVIDER_BUDGET_WINDOW_SECONDS))) {
+        error = "PAYMASTER_CLIENT_FEE_RESERVATION_MISSING";
+        return false;
+    }
+    CMutableTransaction final_transaction;
+    return ValidateClientFinalForObservation(attempt, Hash(attempt.final_transaction), final_transaction, error);
+}
+
 bool paymaster_store::internal::RestoreClientRecoveryFeeReservations(
     WalletBatch& batch, ClientFeeLedger& ledger, int64_t now,
     bool& changed, std::string& error, const PaymentSession* recovery_session)
@@ -205,33 +239,47 @@ bool paymaster_store::internal::RestoreClientRecoveryFeeReservations(
                 recovery_validated = true;
             }
 
-            // Older clients released this fee at one confirmation. Its row may
-            // even have aged out while the signed attempt remained recoverable.
-            // Reconstruct only from the exact, previously accepted signature.
-            PaymasterQuoteRequest request;
-            PaymasterQuoteResponse response;
-            CollaborativePSBTTemplate trusted;
-            PartiallySignedTransaction signed_psbt;
-            std::string decode_error;
+            // A provider-first client only signs a complete final. A user-first
+            // final may also have been stored before the recovery. Neither
+            // spent fee becomes an open reservation when its row ages out.
+            if (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST ||
+                (entry == ledger.reservations.end() && !attempt.final_txid.IsNull())) {
+                if (entry != ledger.reservations.end()) {
+                    error = "PAYMASTER_CLIENT_FEE_RESERVATION_CONFLICT";
+                    return false;
+                }
+                if (!ValidatePrunedClientFinalFee(batch, session, attempt, ledger, error)) return false;
+                continue;
+            }
+
             if (attempt.accepted_client_manifest_id.IsNull() ||
                 attempt.accepted_client_manifest_id != attempt.client_manifest.manifest_id ||
                 attempt.client_manifest_accepted_at <= 0 ||
                 attempt.client_manifest.request_id != session.request_id ||
                 attempt.client_manifest.session_id != session.session_id ||
-                attempt.client_manifest.user_dd_inputs != session.user_inputs ||
-                !LoadAttemptAuthorizationArtifacts(attempt, request, response, trusted, error) ||
+                attempt.client_manifest.canonical_request_hash != session.canonical_request_hash ||
+                attempt.client_manifest.user_dd_inputs != session.user_inputs) {
+                error = "PAYMASTER_CLIENT_FEE_AUTHORIZATION_MISMATCH";
+                return false;
+            }
+            const DDCents fee = attempt.client_manifest.service_fee;
+            // Older user-first clients released this fee at one confirmation.
+            // Reconstruct the open liability from the accepted user signature.
+            PaymasterQuoteRequest request;
+            PaymasterQuoteResponse response;
+            CollaborativePSBTTemplate trusted;
+            PartiallySignedTransaction signed_psbt;
+            std::string decode_error;
+            if (!LoadAttemptAuthorizationArtifacts(attempt, request, response, trusted, error) ||
                 !ValidateClientAuthorizationManifest(attempt.client_manifest, request.intent,
                     response.quote, attempt.capacity_snapshot, trusted, error) ||
-                attempt.commit_key != GetPaymasterCommitKey(attempt.provider_id,
-                    request.intent.client_nonce, response.quote.intent_hash,
-                    response.quote.quote_id, response.quote.template_commitment) ||
                 !DecodeRawPSBT(signed_psbt, MakeByteSpan(attempt.user_signed_psbt), decode_error) ||
+                CanonicalBytes(signed_psbt) != attempt.user_signed_psbt ||
                 !ValidateCollaborativePSBT(signed_psbt, trusted,
                     CollaborativeSignatureStage::USER_SIGNED, error)) {
                 if (error.empty()) error = "PAYMASTER_CLIENT_FEE_AUTHORIZATION_MISMATCH";
                 return false;
             }
-            const DDCents fee = attempt.client_manifest.service_fee;
             const int64_t effective_now = std::max({now, ledger.accounting_time_high_water,
                                                   attempt.client_manifest_accepted_at});
             if (entry != ledger.reservations.end()) {
@@ -754,15 +802,7 @@ bool PaymasterStore::ValidateClientDurableFinalForBroadcast(
             return false;
         }
         const UserAuthorizationRecord& authorization = *user_authorization;
-        if (authorization.version != UserAuthorizationRecord::CURRENT_VERSION ||
-            authorization.commit_key != payment_attempt->commit_key ||
-            authorization.attempt_id != payment_attempt->attempt_id ||
-            authorization.canonical_psbt_hash !=
-                Hash(payment_attempt->user_signed_psbt) ||
-            authorization.accepted_at <= 0 ||
-            authorization.accepted_at <
-                payment_attempt->client_manifest_accepted_at ||
-            authorization.retry_until != payment_attempt->retry_until) {
+        if (!MatchesClientSignature(*payment_attempt, authorization)) {
             error = "PAYMASTER_USER_AUTHORIZATION_CONFLICT";
             return false;
         }

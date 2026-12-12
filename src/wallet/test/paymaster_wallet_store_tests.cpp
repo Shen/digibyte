@@ -320,8 +320,11 @@ bool BuildValidClientResultArtifacts(wallet::CWallet& wallet,
                                      bool with_dd_output = false,
                                      bool rpc_binding = false,
                                      DDCents service_fee = DDCents{0},
-                                     const ValidClientResultArtifacts* previous = nullptr)
+                                     const ValidClientResultArtifacts* previous = nullptr,
+                                     CollaborativeSigningOrder order = CollaborativeSigningOrder::USER_FIRST)
 {
+    const bool provider_first = order == CollaborativeSigningOrder::PROVIDER_FIRST;
+    const auto direct_version = provider_first ? PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION : DigiDollar::Paymaster::PROTOCOL_VERSION;
     artifacts.provider_identity_key = CKey{};
     artifacts.attempt = ProviderAttempt{};
     artifacts.final_transaction = CMutableTransaction{};
@@ -406,6 +409,7 @@ bool BuildValidClientResultArtifacts(wallet::CWallet& wallet,
     artifacts.genesis_hash = rpc_binding ? Params().GenesisBlock().GetHash() : uint256S("53");
 
     PaymentIntent intent;
+    if (provider_first) intent.version = PaymentIntent::PROVIDER_FIRST_VERSION;
     intent.genesis_hash = artifacts.genesis_hash;
     intent.provider_id = provider_id;
     intent.request_id = request_id;
@@ -431,7 +435,7 @@ bool BuildValidClientResultArtifacts(wallet::CWallet& wallet,
         transaction.vin[1].prevout, CMutableTransaction{*provider_tx},
         DGBSatoshis{2000}};
     PaymasterCapacityProof capacity_proof;
-    capacity_proof.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    capacity_proof.version = direct_version;
     capacity_proof.genesis_hash = intent.genesis_hash;
     capacity_proof.provider_id = intent.provider_id;
     capacity_proof.request_id = request_id;
@@ -459,7 +463,7 @@ bool BuildValidClientResultArtifacts(wallet::CWallet& wallet,
     }
 
     PaymasterCapacityRequest capacity_request;
-    capacity_request.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    capacity_request.version = direct_version;
     capacity_request.genesis_hash = intent.genesis_hash;
     capacity_request.provider_id = intent.provider_id;
     capacity_request.request_id = request_id;
@@ -518,15 +522,16 @@ bool BuildValidClientResultArtifacts(wallet::CWallet& wallet,
     }
 
     PaymasterQuoteRequest request;
-    request.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    request.version = direct_version;
     request.intent = intent;
     PaymasterQuoteResponse response;
-    response.version = DigiDollar::Paymaster::PROTOCOL_VERSION;
+    response.version = direct_version;
     response.request_id = request_id;
     response.session_id = session.session_id;
     response.quote = quote;
 
     ProviderAttempt& attempt = artifacts.attempt;
+    if (provider_first) attempt.version = ProviderAttempt::PROVIDER_FIRST_VERSION;
     attempt.session_id = session.session_id;
     attempt.attempt_id = attempt_id;
     attempt.provider_id = provider_id;
@@ -563,16 +568,22 @@ bool BuildValidClientResultArtifacts(wallet::CWallet& wallet,
     attempt.client_manifest_accepted_at = now;
 
     PartiallySignedTransaction signed_psbt{trusted.psbt};
-    if (!SignCollaborativePSBTForParty(
-            wallet, signed_psbt, trusted, SigningParty::USER, error)) {
-        return false;
-    }
-    attempt.user_signed_psbt = SerializePaymasterTestObject(signed_psbt);
-    if (!SignCollaborativePSBTForParty(
-            wallet, signed_psbt, trusted, SigningParty::PROVIDER, error) ||
+    const auto sign = [&](SigningParty party) {
+        return SignCollaborativePSBTForParty(wallet, signed_psbt, trusted, party,
+            order, std::numeric_limits<int64_t>::max(), error);
+    };
+    if (!sign(provider_first ? SigningParty::PROVIDER : SigningParty::USER)) return false;
+    if (!provider_first) attempt.user_signed_psbt = SerializePaymasterTestObject(signed_psbt);
+    if (!sign(provider_first ? SigningParty::USER : SigningParty::PROVIDER) ||
         !FinalizeAndExtractPSBT(signed_psbt, artifacts.final_transaction)) {
         if (error.empty()) error = "PAYMASTER_TEST_FINALIZE";
         return false;
+    }
+    if (provider_first) {
+        attempt.user_signed_psbt = SerializePaymasterTestObject(signed_psbt);
+        attempt.final_transaction = SerializePaymasterTestObject(artifacts.final_transaction);
+        attempt.final_txid = CTransaction{artifacts.final_transaction}.GetHash();
+        attempt.state = AttemptState::FINAL_COMMITTED;
     }
     artifacts.user_input = transaction.vin[0].prevout;
     return true;
@@ -580,14 +591,15 @@ bool BuildValidClientResultArtifacts(wallet::CWallet& wallet,
 
 void SeedResultlessClientPayment(wallet::CWallet& wallet, const std::string& request_id,
                                 PaymentSession& session, ValidClientResultArtifacts& artifacts,
-                                DDCents service_fee = DDCents{0})
+                                DDCents service_fee = DDCents{0},
+                                CollaborativeSigningOrder order = CollaborativeSigningOrder::USER_FIRST)
 {
     PaymasterStore store{wallet};
     std::string error;
     BOOST_REQUIRE(store.CreateOrJoinSession(request_id, uint256::ONE,
         FeeMode::PAYMASTER, 100, session, error) == CreatePaymasterSessionResult::CREATED);
     BOOST_REQUIRE_MESSAGE(BuildValidClientResultArtifacts(wallet, session, request_id,
-        uint256S("98"), 101, artifacts, error, nullptr, true, true, service_fee), error);
+        uint256S("98"), 101, artifacts, error, nullptr, true, true, service_fee, nullptr, order), error);
     session.attempt_ids = {artifacts.attempt.attempt_id};
     session.user_inputs = {artifacts.user_input};
     session.state = SessionState::PENDING_PROVIDER;
@@ -603,6 +615,14 @@ void SeedResultlessClientPayment(wallet::CWallet& wallet, const std::string& req
         service_fee, 101, error), error);
     LOCK(wallet.cs_wallet);
     WalletBatch batch{wallet.GetDatabase()};
+    if (order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        const auto& attempt = artifacts.attempt;
+        session.final_txid = attempt.final_txid;
+        session.pending_phase = PendingPhase::PROVIDER_SIGNED_KNOWN;
+        BOOST_REQUIRE_MESSAGE(SpendClientFee(ledger, attempt.commit_key, 101, error), error);
+        BOOST_REQUIRE(batch.WritePaymasterUserAuthorization({UserAuthorizationRecord::CURRENT_VERSION,
+            attempt.commit_key, attempt.attempt_id, Hash(attempt.user_signed_psbt), 101, attempt.retry_until}, false));
+    }
     BOOST_REQUIRE(batch.WritePaymasterAttempt(artifacts.attempt));
     BOOST_REQUIRE(batch.WritePaymasterTemplate(artifacts.attempt.template_commitment, artifacts.attempt.attempt_id));
     BOOST_REQUIRE(batch.WritePaymasterUnsignedTx(artifacts.attempt.unsigned_txid, artifacts.attempt.attempt_id));
@@ -719,13 +739,9 @@ void SetFinalWalletObservation(wallet::CWallet& wallet, const CMutableTransactio
     }
 }
 
-// Simulate a pre-fix wallet that released the original fee at one confirmation.
-CMutableTransaction SeedLegacyClientRecovery(wallet::CWallet& wallet,
-                                             PaymentSession& session,
-                                             ValidClientResultArtifacts& artifacts)
+CMutableTransaction SeedRecoveryAfterSignedPayment(wallet::CWallet& wallet, PaymentSession& session,
+                                                    const ValidClientResultArtifacts& artifacts, int64_t now)
 {
-    SeedResultlessClientPayment(wallet, "550e8400-e29b-41d4-a716-4466554400b1",
-                               session, artifacts, DDCents{100});
     LOCK(wallet.cs_wallet);
     WalletBatch batch{wallet.GetDatabase()};
     BOOST_REQUIRE(batch.WritePaymasterReservation({InputReservation::CURRENT_VERSION,
@@ -744,11 +760,23 @@ CMutableTransaction SeedLegacyClientRecovery(wallet::CWallet& wallet,
     recovery.recovery_txid = CTransaction{transaction}.GetHash();
     recovery.final_transaction = SerializePaymasterTestObject(transaction);
     recovery.raw_transaction_hash = Hash(recovery.final_transaction);
-    recovery.created_at = 103;
-    PaymasterStore store{wallet};
-    std::string error;
+    recovery.created_at = now;
     SeedHistoricalSelfRecovery(wallet, recovery);
-    BOOST_REQUIRE(store.GetSessionByRequestId(session.request_id, session));
+    BOOST_REQUIRE(batch.ReadPaymasterSession(recovery.request_id, session));
+    return transaction;
+}
+
+// Simulate a pre-fix wallet that released the original fee at one confirmation.
+CMutableTransaction SeedLegacyClientRecovery(wallet::CWallet& wallet,
+                                             PaymentSession& session,
+                                             ValidClientResultArtifacts& artifacts)
+{
+    SeedResultlessClientPayment(wallet, "550e8400-e29b-41d4-a716-4466554400b1",
+                               session, artifacts, DDCents{100});
+    auto transaction = SeedRecoveryAfterSignedPayment(wallet, session, artifacts, 103);
+    LOCK(wallet.cs_wallet);
+    WalletBatch batch{wallet.GetDatabase()};
+    std::string error;
     session.state = SessionState::CANCELED_SAFE;
     session.pending_phase = PendingPhase::NONE;
     BOOST_REQUIRE(batch.WritePaymasterSession(session));
@@ -7645,6 +7673,69 @@ BOOST_AUTO_TEST_CASE(client_recovery_fee_repair_is_atomic_and_reorg_safe)
     BOOST_CHECK(database.m_records == corrupt_rows);
 }
 
+BOOST_FIXTURE_TEST_CASE(provider_first_recovery_after_spent_fee_pruning, PruneRegtestWalletTestingSetup)
+{
+    EnsurePruneChain(m_node);
+    ScopedRecoveryMockTime time{100};
+    PaymentSession session;
+    ValidClientResultArtifacts payment;
+    SeedResultlessClientPayment(m_wallet, "550e8400-e29b-41d4-a716-4466554400f7",
+        session, payment, DDCents{100}, CollaborativeSigningOrder::PROVIDER_FIRST);
+    ClientSafetyPolicy policy;
+    ClientFeeLedger ledger;
+    std::string error;
+    BOOST_REQUIRE(GetPaymasterClientSafetyPolicy(m_wallet, policy));
+    BOOST_REQUIRE(GetPaymasterClientFeeLedger(m_wallet, ledger));
+    BOOST_REQUIRE_EQUAL(ledger.reservations.size(), 1U);
+    BOOST_REQUIRE(ledger.reservations.front().state == BudgetReservationState::SPENT);
+    const int64_t now = 101 + PROVIDER_BUDGET_WINDOW_SECONDS + 1;
+    const auto recovery_key = uint256S("f701");
+    BOOST_CHECK(!ReserveClientFee(ledger, policy, recovery_key, DDCents{5}, now - 1, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_DAILY_FEE_LIMIT_EXCEEDED");
+    SetMockTime(now);
+    BOOST_REQUIRE_MESSAGE(ReserveClientFee(ledger, policy, recovery_key, DDCents{5}, now, error), error);
+    BOOST_REQUIRE_MESSAGE(SpendClientFee(ledger, recovery_key, now, error), error);
+    BOOST_REQUIRE_EQUAL(ledger.reservations.size(), 1U);
+    BOOST_REQUIRE(ledger.reservations.front().commit_key == recovery_key);
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterClientFeeLedger(ledger));
+    const auto recovery = SeedRecoveryAfterSignedPayment(m_wallet, session, payment, now);
+    const auto verify = [&](wallet::CWallet& wallet) {
+        ClientFeeLedger fees;
+        BOOST_REQUIRE(GetPaymasterClientFeeLedger(wallet, fees));
+        BOOST_CHECK(SerializePaymasterTestObject(fees) == SerializePaymasterTestObject(ledger));
+        // A later order scans every signed recovery before reserving a fee.
+        LOCK(wallet.cs_wallet);
+        WalletBatch batch{wallet.GetDatabase()};
+        bool changed{false};
+        BOOST_REQUIRE_MESSAGE(paymaster_store::internal::RestoreClientRecoveryFeeReservations(
+            batch, fees, now, changed, error), error);
+        BOOST_CHECK(!changed);
+        BOOST_REQUIRE_MESSAGE(ReserveClientFee(fees, policy, uint256S("f702"), DDCents{95}, now, error), error);
+    };
+    wallet::CWallet reopened{m_node.chain.get(), "provider-first-recovery", DuplicateMockDatabase(m_wallet.GetDatabase())};
+    verify(reopened);
+
+    // The full PSBT must still agree with the exact persisted final.
+    auto invalid = payment.attempt;
+    auto changed_final = payment.final_transaction;
+    changed_final.vin[1].scriptWitness.stack.at(0).at(0) ^= 1;
+    invalid.final_transaction = SerializePaymasterTestObject(changed_final);
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterAttempt(invalid));
+    const auto damaged = GetMockableDatabase(m_wallet).m_records;
+    PaymasterStore store{m_wallet};
+    BOOST_CHECK(!store.ReconcileFinalTransaction(CTransaction{recovery}, 0, false, now, error));
+    BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == damaged);
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WritePaymasterAttempt(payment.attempt));
+    for (const int depth : {1, 0, DEFAULT_REORG_SAFETY_DEPTH}) {
+        SetFinalWalletObservation(m_wallet, recovery, depth);
+        BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(CTransaction{recovery}, depth, false, now, error), error);
+        BOOST_REQUIRE(store.GetSessionByRequestId(session.request_id, session));
+        BOOST_CHECK(session.state == (depth ? SessionState::CANCELED_SAFE : SessionState::PENDING_PROVIDER));
+        BOOST_CHECK_EQUAL(IsPaymasterInputReserved(m_wallet, payment.user_input), depth < DEFAULT_REORG_SAFETY_DEPTH);
+        verify(m_wallet);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(client_legacy_recovery_fee_blocks_new_authorization)
 {
     ScopedRecoveryMockTime time{100};
@@ -7748,6 +7839,66 @@ BOOST_AUTO_TEST_CASE(client_legacy_recovery_fee_allows_late_provider_result)
     BOOST_REQUIRE_MESSAGE(store.StoreClientResult(result, result.genesis_hash,
         artifacts.attempt.attempt_id, 106, error), error);
     BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == before_replay);
+}
+
+BOOST_AUTO_TEST_CASE(user_first_replay_after_spent_fee_pruning)
+{
+    ScopedRecoveryMockTime time{100};
+    PaymentSession session;
+    ValidClientResultArtifacts payment;
+    SeedResultlessClientPayment(m_wallet, "550e8400-e29b-41d4-a716-4466554400f8", session, payment, DDCents{100});
+    PaymasterStore store{m_wallet};
+    const auto& attempt = payment.attempt;
+    LOCK(m_wallet.cs_wallet);
+    WalletBatch batch{m_wallet.GetDatabase()};
+    BOOST_REQUIRE(batch.WritePaymasterReservation({InputReservation::CURRENT_VERSION, payment.user_input,
+        session.request_id, session.session_id, ReservationRole::USER_DD, true, 101}));
+    auto result = MakeClientViewResult(payment);
+    result.status = PaymasterResultStatus::FINAL_COMMITTED;
+    result.txid = CTransaction{payment.final_transaction}.GetHash();
+    result.raw_transaction_hash = CTransaction{payment.final_transaction}.GetWitnessHash();
+    result.final_transaction = payment.final_transaction;
+    BOOST_REQUIRE(payment.provider_identity_key.SignSchnorr(
+        GetPaymasterResultSignatureHash(result), result.identity_signature, nullptr, uint256{}));
+    std::string error;
+    const auto receive = [&](int64_t now) {
+        return store.StoreClientResult(result, result.genesis_hash, attempt.attempt_id, now, error);
+    };
+    const int64_t later = 102 + PROVIDER_BUDGET_WINDOW_SECONDS + 1;
+    ClientSafetyPolicy policy;
+    ClientFeeLedger ledger;
+    BOOST_REQUIRE(batch.ReadPaymasterClientSafetyPolicy(policy));
+    BOOST_REQUIRE(batch.ReadPaymasterClientFeeLedger(ledger));
+    // Missing authority cannot be repaired by an incoming final, even with
+    // an old signature and an advanced ledger clock.
+    ClientFeeLedger missing;
+    missing.accounting_time_high_water = later;
+    BOOST_REQUIRE(batch.WritePaymasterClientFeeLedger(missing));
+    const auto before = GetMockableDatabase(m_wallet).m_records;
+    BOOST_CHECK(!receive(later));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_FEE_RESERVATION_MISSING");
+    BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == before);
+    BOOST_REQUIRE(batch.WritePaymasterClientFeeLedger(ledger));
+    BOOST_REQUIRE_MESSAGE(receive(102), error);
+    BOOST_REQUIRE(batch.ReadPaymasterClientFeeLedger(ledger));
+    BOOST_REQUIRE_EQUAL(ledger.reservations.size(), 1U);
+    BOOST_REQUIRE(ledger.reservations.front().state == BudgetReservationState::SPENT);
+    // Wall-clock age alone is insufficient if the ledger could not have
+    // pruned this debit yet.
+    missing.accounting_time_high_water = ledger.accounting_time_high_water;
+    BOOST_REQUIRE(batch.WritePaymasterClientFeeLedger(missing));
+    BOOST_CHECK(!receive(later));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_CLIENT_FEE_RESERVATION_MISSING");
+    BOOST_REQUIRE_MESSAGE(ReserveClientFee(ledger, policy, uint256S("f802"), DDCents{100}, later, error), error);
+    BOOST_REQUIRE_EQUAL(ledger.reservations.size(), 1U);
+    BOOST_REQUIRE(ledger.reservations.front().commit_key == uint256S("f802"));
+    BOOST_REQUIRE(batch.WritePaymasterClientFeeLedger(ledger));
+    const auto aged = GetMockableDatabase(m_wallet).m_records;
+    BOOST_REQUIRE_MESSAGE(receive(later), error);
+    BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == aged);
+    result.identity_signature.front() ^= 1;
+    BOOST_CHECK(!receive(later));
+    BOOST_CHECK(GetMockableDatabase(m_wallet).m_records == aged);
 }
 
 BOOST_FIXTURE_TEST_CASE(client_confirmed_payment_without_provider_result, PruneRegtestWalletTestingSetup)
