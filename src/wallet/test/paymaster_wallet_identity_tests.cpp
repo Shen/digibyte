@@ -1082,6 +1082,40 @@ BOOST_AUTO_TEST_CASE(provider_automation_capacity_pause_preserves_approval)
     BOOST_CHECK(policy.automatic_replenishment && policy.paid_maintenance_approved);
 }
 
+BOOST_AUTO_TEST_CASE(provider_start_wait_reports_only_current_worker_gate)
+{
+    using namespace paymaster_app;
+    CWallet wallet{m_node.chain.get(), "Pending provider", CreateMockableWalletDatabase()};
+    BOOST_REQUIRE(wallet.LoadWallet() == DBErrors::LOAD_OK);
+    Manager manager{true};
+    WalletContext context;
+    context.paymaster = &manager;
+    ProviderReadiness readiness;
+    readiness.have_identity = readiness.have_settings = true;
+    readiness.identity.provider_id = uint256::ONE;
+    readiness.settings.enabled = readiness.settings.autostart = true;
+    const std::string gate{"PAYMASTER_PROVIDER_RESTORE_REVIEW_REQUIRED"};
+    readiness.errors = {"PAYMASTER_OPERATIONAL_SLOT_MISSING", gate};
+    manager.SetProviderServiceStatus(wallet.GetName(), ProviderServiceState::WAITING_FOR_READINESS, gate);
+    const auto observe = [&] { return CaptureProviderLifecycleStatus(wallet, context, readiness, true); };
+    const auto pending = observe();
+    BOOST_CHECK(!pending.running);
+    BOOST_CHECK(pending.service.state == ProviderServiceState::WAITING_FOR_READINESS);
+    BOOST_CHECK_EQUAL(pending.service.last_error, gate);
+
+    readiness.errors.pop_back();
+    BOOST_CHECK(observe().service.last_error.empty());
+    readiness.errors.push_back(gate);
+    readiness.settings.autostart = false;
+    const auto stopped = observe();
+    BOOST_CHECK(stopped.service.state == ProviderServiceState::STOPPED);
+    BOOST_CHECK(stopped.service.last_error.empty());
+    readiness.settings.enabled = false;
+    readiness.settings.autostart = true;
+    BOOST_CHECK(observe().service.last_error.empty());
+    BOOST_CHECK_EQUAL(manager.GetProviderServiceStatus(wallet.GetName()).last_error, gate);
+}
+
 BOOST_AUTO_TEST_CASE(provider_sync_observation_preserves_unresolved_gates)
 {
     using namespace paymaster_rpc::internal;

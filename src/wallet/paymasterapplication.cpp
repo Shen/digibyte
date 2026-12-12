@@ -2880,13 +2880,19 @@ ProviderLifecycleStatus CaptureProviderLifecycleStatus(
     result.service = ProviderServiceStatusForObservation(
         manager->GetProviderServiceStatus(wallet.GetName()), readiness.ready, synchronized);
     if (!result.running) {
-        result.service = {};
         // An operator stop suppresses saved autostart for this wallet load;
         // an explicit start request in the same load is still honored.
         const bool autostart{readiness.settings.autostart && !manager->IsProviderStopHeld(wallet.GetName())};
         if (autostart || result.start_requested) {
+            // A restore or readiness gate can prevent the worker from
+            // starting at all. Keep its reason only while it still applies.
+            if (std::find(readiness.errors.begin(), readiness.errors.end(), result.service.last_error) == readiness.errors.end()) {
+                result.service.last_error.clear();
+            }
             result.service.state = wallet.IsLocked() ? ProviderServiceState::WAITING_FOR_UNLOCK
-                                                   : ProviderServiceState::WAITING_FOR_READINESS;
+                                                     : ProviderServiceState::WAITING_FOR_READINESS;
+        } else {
+            result.service = {};
         }
     } else if (readiness.settings.operation_mode == ProviderOperationMode::MANUAL) {
         result.service.state = ProviderServiceState::MANUAL;
