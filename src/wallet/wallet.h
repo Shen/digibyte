@@ -635,6 +635,9 @@ public:
     //! check whether we support the named feature
     bool CanSupportFeature(enum WalletFeature wf) const override EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { AssertLockHeld(cs_wallet); return IsFeatureSupported(nWalletVersion, wf); }
 
+    /** Return one spending wallet transaction while cs_wallet is held.
+     * With confirmed_only, pending transactions cannot prove a spend. */
+    const CWalletTx* GetSpendingTx(const COutPoint& outpoint, bool confirmed_only) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool IsSpent(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     // Whether this or any known scriptPubKey with the same single key has been spent.

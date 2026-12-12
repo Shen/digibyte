@@ -6,8 +6,8 @@
 
 #include <paymaster/conflict.h>
 
-#include <optional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,8 +38,8 @@ class PaymasterInputConflictProof {
 public:
     const PaymasterConflictClosure& Record() const { return m_record; }
     const uint256& Winner() const { return m_inclusion.winner; }
-    /** Backfill a missing spend of a client DD input from its active block. */
-    bool RecordClientSpend(CWallet& wallet, std::string& error) const;
+    /** Persist the proved DD winner and other confirmed spends before releasing inputs. */
+    bool RecordClientSpends(CWallet& wallet, Span<const COutPoint> inputs, std::string& error) const;
     bool Recheck(CWallet& wallet, std::string& error) const;
     bool Recheck(CWallet& wallet, const CTransaction& original, const uint256& provider,
                  const uint256& authority, std::string& error) const;

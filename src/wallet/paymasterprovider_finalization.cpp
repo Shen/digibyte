@@ -579,6 +579,10 @@ bool ApplyExactPaymasterFinalObservation(CWallet& wallet,
     // gap after a disconnect notification has already corrected the wallet.
     LOCK(wallet.cs_wallet);
     {
+        // AddToWallet also runs the incoming DD hook for new or changed
+        // rows. Respect its recursive wallet -> DD -> chain lock order.
+        auto* dd_wallet = wallet.GetDDWallet();
+        LOCK(dd_wallet && IsDigiDollarTransaction(*transaction) ? &dd_wallet->cs_dd_wallet : nullptr);
         LOCK(cs_main);
         LOCK(node->mempool->cs);
         std::unique_lock<RecursiveMutex> stem_lock;
@@ -1156,9 +1160,22 @@ bool PaymasterInputConflictProof::Recheck(CWallet& wallet, std::string& error) c
     return true;
 }
 
-bool PaymasterInputConflictProof::RecordClientSpend(CWallet& wallet, std::string& error) const
+bool PaymasterInputConflictProof::RecordClientSpends(CWallet& wallet, Span<const COutPoint> inputs, std::string& error) const
 {
     AssertLockHeld(wallet.cs_wallet);
+    // A prior AddToWallet failure can leave a confirmed row only in
+    // memory. Recheck all distinct spenders, including those recovered
+    // on earlier passes, before the reservation checkpoint can advance.
+    std::set<uint256> checked;
+    const COutPoint shared{m_record.shared_input_hash, m_record.shared_input_index};
+    const bool spends_user = std::find(inputs.begin(), inputs.end(), shared) != inputs.end();
+    if (spends_user) checked.insert(Winner());
+    for (const auto& input : inputs) {
+        const auto* spender = wallet.GetSpendingTx(input, /*confirmed_only=*/true);
+        if (spender && checked.insert(spender->GetHash()).second &&
+            !PersistWalletRecord(wallet, *spender, error)) return false;
+    }
+    if (!spends_user) return true;
     const auto* saved = wallet.GetWalletTx(Winner());
     const auto* confirmed = saved ? saved->state<TxStateConfirmed>() : nullptr;
     if (confirmed) {
