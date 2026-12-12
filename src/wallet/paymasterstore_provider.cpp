@@ -1926,13 +1926,22 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_HISTORY_BINDING";
         return false;
     }
+    node::NodeContext* node = m_wallet.chain().context();
     if (!session.final_txid.IsNull()) {
         // A shallow reorg leaves the exact first confirmation on disk. Resume
         // only with that commit authenticated and its sources still protected.
         ProviderCommitRecord commit;
         ProviderCommitArtifacts artifacts;
         std::vector<ProviderPoolEntry> pool;
-        if (session.state != SessionState::MEMPOOL || variants.empty() ||
+        // The persisted state follows the former winner. A different
+        // authenticated family member may now be the live predecessor.
+        // CheckFeeReplacementRelay checks its exact ID and fee before signing.
+        const bool pending = session.state == SessionState::PENDING_PROVIDER &&
+            session.pending_phase == PendingPhase::PENDING_NETWORK;
+        if ((session.state != SessionState::MEMPOOL && !pending) || variants.empty() ||
+            !node || !node->mempool ||
+            (!node->mempool->get(attempt.unsigned_txid) &&
+             std::none_of(variants.begin(), variants.end(), [&](const uint256& txid) { return node->mempool->get(txid) != nullptr; })) ||
             !batch.ReadPaymasterProviderCommit(attempt.commit_key, commit) ||
             !ValidateProviderCommitArtifacts(attempt, commit, artifacts, error) ||
             (commit.HasReplacementAuthorization() && std::find(variants.begin(), variants.end(), commit.final_txid) == variants.end()) ||
@@ -1969,7 +1978,6 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
         error = "PAYMASTER_REPLACEMENT_PREDECESSOR";
         return false;
     }
-    node::NodeContext* node = m_wallet.chain().context();
     ProviderPolicy policy;
     ProviderSettings settings;
     ProviderSafetyPolicy safety;
