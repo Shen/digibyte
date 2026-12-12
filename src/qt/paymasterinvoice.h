@@ -21,7 +21,7 @@ inline std::optional<DigiDollar::Paymaster::DigiDollarInvoiceURI> ParseInvoiceLi
 {
     std::string error;
     if (!PaymentLinks::IsDigiDollar(uri)) return std::nullopt;
-    const auto canonical = QStringLiteral("digidollar:") + uri.mid(DigiDollar::PAYMENT_SCHEME.size());
+    const QString canonical = QStringLiteral("digidollar:") + uri.mid(DigiDollar::PAYMENT_SCHEME.size());
     return DigiDollar::Paymaster::ParseDigiDollarInvoiceURI(canonical.toStdString(), IsInvoiceAddress, error);
 }
 
