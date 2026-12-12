@@ -5999,6 +5999,17 @@ void PaymasterWidgetTests::paymasterClientUnlockLeaseSurvivesWalletModelClose()
     mini_gui.walletModel.reset();
     unlock.reset();
     QVERIFY(wallet->IsLocked());
+
+    // A modal unlock can itself close the model. The injected transport
+    // must not receive authority and the old wallet must already be locked.
+    mini_gui.initModelForWallet(m_node, wallet);
+    QObject::connect(mini_gui.walletModel.get(), &WalletModel::requireUnlock, [&] {
+        QVERIFY(wallet->Unlock(passphrase));
+        mini_gui.walletModel.reset();
+    });
+    unlock = PaymasterQt::RequestUnlock(*mini_gui.walletModel);
+    QVERIFY(!unlock->isValid());
+    QVERIFY(wallet->IsLocked());
 }
 
 void PaymasterWidgetTests::paymasterSigningWaitKeepsGuiResponsive()
@@ -6082,7 +6093,7 @@ void PaymasterWidgetTests::paymasterSigningWaitKeepsGuiResponsive()
         QTRY_COMPARE(prompts, before + 1);
         if (outcome == "switch" || outcome == "close") {
             QTRY_VERIFY(wallet->IsLocked());
-            QVERIFY(!completed);
+            QVERIFY2(!completed, qPrintable(outcome));
         } else {
             QTRY_VERIFY(completed);
             if (outcome == "success") QVERIFY2(error.isEmpty(), qPrintable(error));

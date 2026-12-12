@@ -9,14 +9,17 @@
 #include <QUrl>
 
 #include <exception>
+#include <memory>
 #include <utility>
 
 std::shared_ptr<WalletModel::UnlockContext> PaymasterQt::RequestUnlock(WalletModel& model)
 {
-    const bool was_locked = model.getEncryptionStatus() == WalletModel::Locked;
+    const auto wallet = model.walletShared();
+    QPointer<WalletModel> guard{&model};
+    const bool was_locked = wallet->isLocked();
     if (was_locked) Q_EMIT model.requireUnlock();
-    const bool valid = model.getEncryptionStatus() != WalletModel::Locked;
-    return std::make_shared<WalletModel::UnlockContext>(model.walletShared(), valid, was_locked);
+    if (!guard && was_locked) wallet->lock();
+    return std::make_shared<WalletModel::UnlockContext>(wallet, guard && !wallet->isLocked(), was_locked);
 }
 
 void PaymasterQt::ExecuteSigningRpcAsync(WalletModel& model, std::string command, UniValue params,
@@ -37,6 +40,13 @@ void PaymasterQt::ExecuteSigningRpcAsyncDetailed(WalletModel& model, std::string
     interfaces::Node* const node = &model.node();
     QPointer<WalletModel> guard{&model};
     QPointer<WorkQueue> queue{&model.asyncWorkQueue()};
+    // A request invalidated during a modal unlock stays invalid even if the
+    // same wallet is selected again before the worker finishes relocking.
+    // These checks all run on the GUI thread.
+    is_current = [active = std::make_shared<bool>(true), check = std::move(is_current)] {
+        if (*active && !check()) *active = false;
+        return *active;
+    };
     // Hold one mutation slot across preflight, the unlock dialog and signing.
     // Merely checking IsLocked can wait, so it too stays off the Qt thread.
     queue->submit({WorkQueue::Kind::MUTATION, false}, {},
