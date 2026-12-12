@@ -306,11 +306,12 @@ UniValue ProviderLiquidityStatusToJSON(const ProviderReadiness& readiness,
         readiness.pool_entries, PoolPurpose::ADMISSION, PoolAsset::DGB,
         policy.target_admission_dgb);
     const int64_t operational_dgb_minimum = readiness.have_policy
-        ? readiness.policy.maximum_network_fee.value
+        ? MinimumProviderOperationalDGBValue(readiness.policy)
         : std::numeric_limits<int64_t>::max();
     const auto operational_dgb = CountLiquiditySlots(
         readiness.pool_entries, PoolPurpose::OPERATIONAL, PoolAsset::DGB,
-        policy.target_operational_dgb, operational_dgb_minimum);
+        policy.target_operational_dgb, operational_dgb_minimum,
+        readiness.have_policy ? &readiness.policy : nullptr);
     const auto admission_carriers = CountLiquiditySlots(
         readiness.pool_entries, PoolPurpose::ADMISSION,
         PoolAsset::DD_CARRIER, policy.target_admission_carriers);
@@ -392,7 +393,10 @@ UniValue ProviderLiquidityStatusToJSON(const ProviderReadiness& readiness,
     result.pushKV("maintenance_fee_spent_last_day_satoshis", usage.spent_last_day.value);
     result.pushKV("carrier_base_cents", carrier_base);
     result.pushKV("carrier_withdrawable_excess_cents", carrier_excess);
-    if (wallet && readiness.have_policy && missing > 0) {
+    // A cap below the minimum fee has no fundable operational slot size.
+    // Never present the unavailable-value sentinel as a capital estimate.
+    if (wallet && readiness.have_policy && missing > 0 &&
+        (operational_dgb.missing == 0 || operational_dgb_minimum != std::numeric_limits<int64_t>::max())) {
         // Capital only, not a fee quote or authorization. Pending replacements
         // already count toward the targets and must not be requested twice.
         int64_t required_dgb{0};
@@ -400,7 +404,7 @@ UniValue ProviderLiquidityStatusToJSON(const ProviderReadiness& readiness,
             checked_add(required_dgb, MIN_ADMISSION_DGB_SATOSHIS);
         }
         for (size_t i = 0; i < operational_dgb.missing; ++i) {
-            checked_add(required_dgb, std::max<int64_t>(MIN_ADMISSION_DGB_SATOSHIS, operational_dgb_minimum));
+            checked_add(required_dgb, operational_dgb_minimum);
         }
         const int64_t required_dd = 100 * (admission_carriers.missing + operational_carriers.missing);
         const auto observed = CaptureProviderFunding(*wallet);

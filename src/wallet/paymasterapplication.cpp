@@ -851,7 +851,9 @@ LiquiditySlotCounts CountLiquiditySlots(
         if (entry.state == PoolEntryState::AVAILABLE &&
             entry.confirmation_height > 0) {
             ++result.ready;
-        } else {
+        } else if (entry.state != PoolEntryState::RESERVED || entry.confirmation_height <= 0) {
+            // Confirmed reservations already cover their own target. They
+            // provide no free capacity and await no confirmation.
             ++result.pending;
         }
     }

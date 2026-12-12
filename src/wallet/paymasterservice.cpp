@@ -65,6 +65,22 @@
 
 namespace wallet::paymaster_app {
 using namespace DigiDollar::Paymaster;
+static bool CanStartProviderMaintenance(const ProviderReadiness& readiness)
+{
+    const auto is_liquidity_error = [](const std::string& value) {
+        return value == "PAYMASTER_POOLS_NOT_PREPARED" ||
+               value == "PAYMASTER_ADMISSION_DGB_MISSING" ||
+               value == "PAYMASTER_ADMISSION_CARRIERS_MISSING" ||
+               value == "PAYMASTER_OPERATIONAL_SLOT_MISSING";
+    };
+    return !readiness.ready && !readiness.errors.empty() &&
+           readiness.settings.operation_mode == ProviderOperationMode::AUTOMATIC &&
+           readiness.have_policy && readiness.have_liquidity_policy &&
+           readiness.liquidity_policy.automatic_replenishment &&
+           ProviderLiquidityTargetsSatisfyPolicy(readiness.liquidity_policy, readiness.policy) &&
+           std::all_of(readiness.errors.begin(), readiness.errors.end(), is_liquidity_error);
+}
+
 static ProviderStartResult StartPaymasterImpl(WalletContext& context, CWallet& target, bool wait_for_readiness,
                                               ExecutionMode mode, const PaymasterId* scheduled_provider)
 {
@@ -143,21 +159,7 @@ static ProviderStartResult StartPaymasterImpl(WalletContext& context, CWallet& t
         }
     }
     const bool drain_only{!readiness.ready && drain_work};
-    const auto is_liquidity_error = [](const std::string& value) {
-        return value == "PAYMASTER_POOLS_NOT_PREPARED" ||
-               value == "PAYMASTER_ADMISSION_DGB_MISSING" ||
-               value == "PAYMASTER_ADMISSION_CARRIERS_MISSING" ||
-               value == "PAYMASTER_OPERATIONAL_SLOT_MISSING";
-    };
-    const bool maintenance_start =
-        !readiness.ready && !readiness.errors.empty() &&
-        readiness.settings.operation_mode == ProviderOperationMode::AUTOMATIC &&
-        readiness.have_policy && readiness.have_liquidity_policy &&
-        readiness.liquidity_policy.automatic_replenishment &&
-        ProviderLiquidityTargetsSatisfyPolicy(
-            readiness.liquidity_policy, readiness.policy) &&
-        std::all_of(readiness.errors.begin(), readiness.errors.end(),
-                    is_liquidity_error);
+    const bool maintenance_start = CanStartProviderMaintenance(readiness);
     Announcement announcement;
     if (readiness.ready || drain_only || maintenance_start) {
         if (!start_guard ||
@@ -485,23 +487,7 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
     std::string first_error;
     bool accept_new_requests{state != ProviderServiceState::DRAIN_ONLY};
 
-    if (!accept_new_requests) {
-        ProviderWorkGuard drain_guard{*manager, wallet.GetName(), identity.provider_id};
-        if (!drain_guard.Acquired()) return;
-        // Drain-only is a temporary admission gate, not an operator policy.
-        // Expiry/cancellation and rolling limits can restore readiness without
-        // another start RPC. Reconcile and check the full current prerequisites
-        // before resuming; every request still checks its own persisted limits.
-        const auto readiness = GetProviderReadiness(wallet, context, /*wait_for_sync=*/false);
-        if (readiness.ready && AutomaticProviderStateIsSynchronized(wallet)) {
-            state = ProviderServiceState::ACTIVE;
-            accept_new_requests = true;
-        } else {
-            first_error = readiness.errors.empty() ? "PAYMASTER_PROVIDER_SYNCING" : readiness.errors.front();
-        }
-    }
-
-    if (accept_new_requests) {
+    {
         ProviderWorkGuard maintenance_guard{
             *manager, wallet.GetName(), identity.provider_id};
         if (!maintenance_guard.Acquired()) {
@@ -517,19 +503,26 @@ void RunPaymasterProviderServiceCycleImpl(WalletContext& context, CWallet& walle
             BackgroundFailure(context, wallet, failure);
             return;
         }
-        // Do not replenish the same outputs twice while finite setup is
-        // pending. Confirmed usable slots still serve new requests, exactly
-        // as below the refill target; setup-bound inputs stay excluded by
-        // the journal checks in readiness and slot selection.
-        if (setup_pending) {
+        const auto liquidity = GetProviderReadiness(wallet, context, /*wait_for_sync=*/false);
+        // A draining payment can consume the last slot. Allow the same
+        // maintenance as a fresh start, keeping admission closed until the
+        // wallet is synchronized and the full readiness check passes.
+        const bool drain_synced = accept_new_requests || AutomaticProviderStateIsSynchronized(wallet);
+        if (!accept_new_requests && drain_synced && liquidity.ready) {
+            state = ProviderServiceState::ACTIVE;
+            accept_new_requests = true;
+        }
+        if (!accept_new_requests && (!drain_synced || !CanStartProviderMaintenance(liquidity))) {
+            first_error = liquidity.errors.empty() ? "PAYMASTER_PROVIDER_SYNCING" : liquidity.errors.front();
+        } else if (setup_pending) {
+            // Do not replenish the same outputs twice while finite setup is
+            // pending. Confirmed usable slots still serve new requests.
             first_error = "PAYMASTER_POOL_PREPARATION_PENDING";
-            if (!GetProviderReadiness(wallet, context, /*wait_for_sync=*/false).ready) {
+            if (!liquidity.ready) {
                 accept_new_requests = false;
                 state = ProviderServiceState::WAITING_FOR_READINESS;
             }
         } else {
-            ProviderReadiness liquidity = GetProviderReadiness(
-                wallet, context, /*wait_for_sync=*/false);
             const ProviderLiquidityPolicy liquidity_policy =
                 liquidity.have_liquidity_policy
                     ? liquidity.liquidity_policy

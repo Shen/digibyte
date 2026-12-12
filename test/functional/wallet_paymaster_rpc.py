@@ -70,7 +70,7 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         parser.add_argument("--legacy-client-policy-only", action="store_true",
                             help="Run authentic v1 client-policy reload and upgrade through RPC and CLI only")
         parser.add_argument("--reserved-capacity-only", action="store_true",
-                            help="Run automatic admission with three independent reserved payment slots only")
+                            help="Run automatic admission, drain and refill checks for reserved payment slots")
         parser.add_argument("--offer-models-only", action="store_true",
                             help="Run dual-model previews and diagnostic fee rejections through RPC and CLI only")
         parser.add_argument("--restricted-disabled-only", action="store_true",
@@ -317,6 +317,53 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         assert_equal(client.listpaymasterreservations(), reservations)
         assert_equal(client.listdigidollarsendsessions(), sessions)
 
+    def check_refill_after_drain(self, harness, provider, client):
+        self.log.info("Complete the only admitted quote in drain mode and automatically replace its spent slot")
+        node = self.nodes[0]
+        # Keep the recipient output out of subsequent provider funding.
+        node.createwallet("drain-recipient", descriptors=True)
+        recipient = node.get_wallet_rpc("drain-recipient")
+        harness.fund_client_dd(119)  # 100 cents plus the configured 19% service fee.
+        wait_for_paymaster_idle(self, provider.startpaymaster)
+        self.wait_until(lambda: bool(client.getpaymasteroffers(100)))
+        options, _, send = harness.wait_for_quote(
+            "550e8400-e29b-41d4-a716-446655442010", recipient.getdigidollaraddress(), 100)
+        quote = send()
+        assert_equal(quote["user_total_cents"], 119)
+        wait_for_paymaster_idle(self, provider.stoppaymaster)
+        provider.setpaymasterruntimesettings({"operation_mode": "automatic", "autostart": False})
+        started = wait_for_paymaster_idle(self, provider.startpaymaster)
+        assert_equal(started["service_state"], "drain_only")
+        assert_equal(started["ready"], False)
+        options["authorization_commitment"] = quote["authorization_commitment"]
+        result = {}
+
+        def have_payment():
+            result.update(send())
+            return result.get("processed", False)
+
+        self.wait_until(have_payment, timeout=30)
+        assert_equal(result["session_state"], "MEMPOOL")
+        node.mockscheduler(5)
+        assert_equal(node.getrawmempool(), [result["txid"]])
+        status = provider.getpaymasterliquiditystatus()
+        assert_equal(status["operational_carriers"]["pending"], 1)
+        assert_equal(status["operational_dgb"]["missing"], 1)
+        self.generatetoaddress(node, 1, provider.getnewaddress())
+        self.sync_blocks()
+        self.wait_until(lambda: provider.getpaymasterliquiditystatus()["operational_dgb"]["pending"] == 1)
+        node.mockscheduler(5)
+        assert_equal(len(node.getrawmempool()), 1)
+        assert_equal(provider.getpaymasterinfo()["ready"], False)
+        self.generatetoaddress(node, 1, provider.getnewaddress())
+        self.sync_blocks()
+        self.wait_until(lambda: provider.getpaymasterinfo()["service_state"] == "active")
+        assert_equal(provider.getpaymasterinfo()["ready"], True)
+        assert_equal(provider.getpaymastersafetystatus()["user_paid"]["completed_last_day"], 1)
+        assert_equal(recipient.getdigidollarbalance()["total"], 100)
+        assert_equal(node.getrawmempool(), [])
+        wait_for_paymaster_idle(self, provider.stoppaymaster)
+
     def check_reserved_capacity(self, harness, provider, client):
         self.log.info("Independent free slots remain usable while earlier offers reserve capacity")
         targets = {
@@ -344,7 +391,8 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         provider.startpaymaster()
         before = provider.getpaymastersafetystatus()
         recipient = provider.getdigidollaraddress()
-        for index in range(3):
+
+        def reserve_slot(index):
             options = {
                 "request_id": f"550e8400-e29b-41d4-a716-44665544200{index}",
                 "fee_mode": "paymaster", "privacy": "standard",
@@ -357,6 +405,10 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
                 return response.get("authorization_required", False)
 
             self.wait_until(receive_quote, timeout=20)
+            return options
+
+        for index in range(3):
+            options = reserve_slot(index)
             self.nodes[0].mockscheduler(5)
             self.wait_until(lambda: provider.getpaymasteroperatorinfo()["provider"]["pool"]["complete_operational_slots"] == 2 - index)
             self.log.info("Offer %d: %d independent payment reserves remain", index + 1, 2 - index)
@@ -385,6 +437,41 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         assert_equal(self.nodes[0].getrawmempool(), [])
         assert_equal(provider.getpaymastersafetystatus()["user_paid"]["active_quotes"], 0)
 
+        self.log.info("Refill one missing DGB slot while a confirmed quote reservation remains in use")
+        # Mock time stays fixed so the quote cannot expire during the refill.
+        reserve_slot(3)
+
+        def reserved_inputs():
+            return {(entry["txid"], entry["vout"], entry["reservation_id"])
+                    for entry in provider.getpaymasterpoolinfo()["pool"]
+                    if entry["state"] == "reserved"}
+
+        held = reserved_inputs()
+        assert_equal(len(held), 2)
+        usage = provider.getpaymastersafetystatus()["user_paid"]
+        assert_equal(usage["active_quotes"], 1)
+        status = provider.getpaymasterliquiditystatus()
+        for key in ("operational_dgb", "operational_carriers"):
+            assert_equal(status[key]["ready"], 2)
+            assert_equal(status[key]["counted_toward_target"], 3)
+            assert_equal(status[key]["pending"], 0)
+        liquidity["target_operational_dgb"] = 4
+        wait_for_paymaster_idle(self, lambda: provider.setpaymasterliquiditypolicy(liquidity))
+        self.wait_until(lambda: provider.getpaymasterliquiditystatus()["operational_dgb"]["pending"] == 1)
+        self.nodes[0].mockscheduler(5)
+        assert_equal(len(self.nodes[0].getrawmempool()), 1)
+        assert_equal(reserved_inputs(), held)
+        self.generatetoaddress(self.nodes[0], 1, provider.getnewaddress())
+        self.sync_blocks()
+        self.wait_until(lambda: provider.getpaymasterliquiditystatus()["operational_dgb"]["ready"] == 3)
+        status = provider.getpaymasterliquiditystatus()
+        assert_equal(status["operational_dgb"]["counted_toward_target"], 4)
+        assert_equal(status["operational_dgb"]["missing"], 0)
+        assert_equal(status["operational_carriers"]["ready"], 2)
+        assert_equal(reserved_inputs(), held)
+        assert_equal(provider.getpaymastersafetystatus()["user_paid"], usage)
+        assert_equal(self.nodes[0].getrawmempool(), [])
+
     def run_test(self):
         if self.options.legacy_client_policy_only:
             self.check_legacy_client_policy()
@@ -400,6 +487,7 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
             self.check_offer_models(provider, client)
             return
         if self.options.reserved_capacity_only:
+            self.check_refill_after_drain(harness, provider, client)
             self.check_reserved_capacity(harness, provider, client)
             return
         if self.options.client_protection_only:

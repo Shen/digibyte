@@ -618,6 +618,9 @@ BOOST_AUTO_TEST_CASE(provider_funding_preserves_unknown_amounts_and_readiness)
     const auto liquidity = [&] {
         return paymaster_rpc::internal::ProviderLiquidityStatusToJSON(readiness, 1000, &wallet).find_value("refill_funding");
     };
+    readiness.policy.maximum_network_fee = DGBSatoshis{MIN_PAYMASTER_TX_FEE - 1};
+    BOOST_CHECK(liquidity().isNull());
+    readiness.policy.maximum_network_fee = DGBSatoshis{MIN_PAYMASTER_TX_FEE};
     BOOST_CHECK_EQUAL(liquidity().find_value("available_dgb_satoshis").getInt<int64_t>(), 2 * COIN);
     WalletContext context;
     context.chain = m_node.chain.get();
@@ -928,6 +931,45 @@ BOOST_AUTO_TEST_CASE(provider_activity_ignores_completed_and_expired_authority)
     BOOST_CHECK_EQUAL(activity.capacity_requests, 0U);
     BOOST_CHECK_EQUAL(activity.reserved_outputs, 0U);
     BOOST_CHECK_EQUAL(activity.pending_confirmations, 0U);
+}
+
+BOOST_AUTO_TEST_CASE(provider_refill_distinguishes_confirmed_reservations_from_pending_replacements)
+{
+    using namespace paymaster_app;
+    for (const auto asset : {PoolAsset::DGB, PoolAsset::DD_CARRIER}) {
+        ProviderPoolEntry reserved;
+        reserved.purpose = PoolPurpose::OPERATIONAL;
+        reserved.asset = asset;
+        reserved.state = PoolEntryState::RESERVED;
+        reserved.confirmation_height = 1;
+        if (asset == PoolAsset::DGB) reserved.dgb_value = DGBSatoshis{MIN_PAYMASTER_TX_FEE};
+        else reserved.carrier_value = DDCents{100};
+        const auto count = [&](const std::vector<ProviderPoolEntry>& entries) {
+            return CountLiquiditySlots(entries, PoolPurpose::OPERATIONAL, asset, 2);
+        };
+        auto counts = count({reserved});
+        BOOST_CHECK_EQUAL(counts.target_counted, 1U);
+        BOOST_CHECK_EQUAL(counts.ready, 0U);
+        BOOST_CHECK_EQUAL(counts.pending, 0U);
+        BOOST_CHECK_EQUAL(counts.missing, 1U);
+
+        auto replacement = reserved;
+        replacement.state = PoolEntryState::PENDING_SUCCESSOR;
+        replacement.confirmation_height = 0;
+        counts = count({reserved, replacement});
+        BOOST_CHECK_EQUAL(counts.ready, 0U);
+        BOOST_CHECK_EQUAL(counts.pending, 1U);
+        BOOST_CHECK_EQUAL(counts.missing, 0U);
+        replacement.state = PoolEntryState::AVAILABLE;
+        BOOST_CHECK_EQUAL(count({reserved, replacement}).pending, 1U);
+        replacement.confirmation_height = 2;
+        counts = count({reserved, replacement});
+        BOOST_CHECK_EQUAL(counts.ready, 1U);
+        BOOST_CHECK_EQUAL(counts.pending, 0U);
+        BOOST_CHECK_EQUAL(counts.missing, 0U);
+        reserved.confirmation_height = 0;
+        BOOST_CHECK_EQUAL(count({reserved, replacement}).pending, 1U);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(provider_automation_capacity_pause_preserves_approval)
@@ -5241,6 +5283,22 @@ BOOST_AUTO_TEST_CASE(partial_dgb_refill_funds_whole_slots_and_preserves_recovery
     BOOST_CHECK_EQUAL(capital.find_value("available_dgb_satoshis").getInt<int64_t>(), 30000000);
     BOOST_CHECK_EQUAL(capital.find_value("shortfall_dgb_satoshis").getInt<int64_t>(), 30000000);
 
+    // A previous fixed-fee slot at the cap cannot guarantee change when
+    // the provider switches to variable fees with that same cap.
+    auto estimated = readiness;
+    estimated.policy.version = ProviderPolicy::ESTIMATED_VERSION;
+    auto old_slot = pool.front();
+    old_slot.outpoint = COutPoint{uint256::ONE, 4};
+    old_slot.purpose = PoolPurpose::OPERATIONAL;
+    old_slot.dgb_value = offer.maximum_network_fee;
+    estimated.pool_entries.push_back(old_slot);
+    const auto required = MinimumProviderOperationalDGBValue(estimated.policy);
+    BOOST_REQUIRE(required > old_slot.dgb_value.value);
+    const auto estimated_status = ProviderLiquidityStatusToJSON(estimated, 2000, &wallet);
+    BOOST_CHECK_EQUAL(estimated_status.find_value("operational_dgb").find_value("ready").getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(estimated_status.find_value("operational_dgb").find_value("missing").getInt<int>(), 3);
+    BOOST_CHECK_EQUAL(estimated_status.find_value("refill_funding").find_value("required_dgb_satoshis").getInt<int64_t>(), 3 * required);
+
     // A lower transaction fee ceiling must still stop even a smaller refill.
     auto low_fee = policy;
     low_fee.maximum_maintenance_fee_per_transaction = DGBSatoshis{1};
@@ -5990,6 +6048,7 @@ BOOST_AUTO_TEST_CASE(partial_carrier_refill_preserves_whole_slots_and_admission_
     policy.target_operational_carriers = 1;
     ProviderReadiness readiness;
     readiness.have_policy = readiness.have_liquidity_policy = true;
+    BOOST_REQUIRE(GetPaymasterProviderPolicy(wallet, readiness.policy));
     readiness.liquidity_policy = policy;
     readiness.pool_entries = {protected_carrier};
     const auto status = ProviderLiquidityStatusToJSON(readiness, 2000, &wallet);
