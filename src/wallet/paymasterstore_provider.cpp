@@ -2651,7 +2651,9 @@ bool PaymasterStore::ExpireProviderCapacityReservations(
         pool_by_outpoint.emplace(pool[index].outpoint, index);
     }
 
-    for (const auto& [request_hash, response] : responses) {
+    for (const auto& item : responses) {
+        const auto& request_hash = item.first;
+        const auto& response = item.second;
         PaymasterCapacityProof proof;
         PaymasterCapacityRequest request;
         if (!ReadBoundProviderCapacity(batch, identity, Params().GenesisBlock().GetHash(),

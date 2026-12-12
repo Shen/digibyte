@@ -901,14 +901,14 @@ BOOST_AUTO_TEST_CASE(transfer_finance_rejects_changed_manifest_economics_at_ever
     session.created_at = session.updated_at = attempt.created_at;
     BOOST_REQUIRE(batch.WritePaymasterSession(session));
     BOOST_REQUIRE(batch.WritePaymasterProviderCommit(commit));
-    const auto corrupted = [&](int field) {
-        ProviderAttempt changed{attempt};
+    const auto corrupted = [&original = attempt](int field) {
+        ProviderAttempt changed{original};
         if (field == 0) ++changed.provider_manifest.service_fee.value;
         if (field == 1) ++changed.provider_manifest.network_fee.value;
         if (field == 2) changed.provider_manifest.funding_model = FundingModel::SPONSORED;
         // Retain the saved manifest id: a derived event is not an independent
         // authority for the unauthenticated economics underneath that id.
-        BOOST_REQUIRE(changed.provider_manifest.manifest_id == attempt.provider_manifest.manifest_id);
+        BOOST_REQUIRE(changed.provider_manifest.manifest_id == original.provider_manifest.manifest_id);
         return changed;
     };
     for (const bool prior_event : {false, true}) {
