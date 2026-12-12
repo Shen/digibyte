@@ -259,7 +259,7 @@ public:
 
     bool confirmedUserPaid() const;
 
-    qint64 confirmedPaymentFee() const;
+    DigiDollar::Paymaster::SetupNetworkFee confirmedPaymentFee() const;
 
     static QString slotStatusText(const QString& name,
                                   const UniValue& status);
@@ -500,7 +500,8 @@ public:
     bool userPaidSelected() const { return m_user_paid->isChecked(); }
 
     const UniValue& preservedPolicy() const { return m_unrepresentable_policy_snapshot; }
-    void applyWithProviderRestart(std::function<void(bool)> apply, std::function<void(const QString&)> failed);
+    void applyWithProviderRestart(std::function<void(bool)> apply, std::function<void(const QString&)> failed,
+                                  std::optional<std::string> reviewed_offer = std::nullopt);
     void finishProviderSettingsRestart(std::function<bool(const UniValue&)> verified, std::function<void(const QString&)> failed);
     void closeWalletDialogs();
     void resetWalletPresentation();
@@ -675,6 +676,7 @@ private:
     bool m_loading_policy{false};
     bool m_policy_loaded{false};
     bool m_policy_dirty{false};
+    std::optional<std::string> m_policy_edit_hash{DigiDollar::Paymaster::ReviewedProviderPolicyHash(UniValue{})};
     bool m_policy_readback_pending{false};
     QString m_pending_policy_hash;
     UniValue m_unrepresentable_policy_snapshot{UniValue::VOBJ};

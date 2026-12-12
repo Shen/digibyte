@@ -352,7 +352,8 @@ void ProviderConfiguration::observePolicy(const UniValue& result)
 }
 
 
-void ProviderConfiguration::applyWithProviderRestart(std::function<void(bool)> apply, std::function<void(const QString&)> failed)
+void ProviderConfiguration::applyWithProviderRestart(std::function<void(bool)> apply, std::function<void(const QString&)> failed,
+                                                     std::optional<std::string> reviewed_offer)
 {
     if (m_panel.privacyEnabled()) return;
     if (m_panel.busy() || m_panel.hasPendingOperatorReview() || !m_panel.hasRpcTransport()) {
@@ -367,7 +368,7 @@ void ProviderConfiguration::applyWithProviderRestart(std::function<void(bool)> a
         // never silently drop Save or weaken the 30-second freshness gate.
         const auto context = m_panel.overview().operatorSnapshot();
         failed(tr("Checking current provider status before saving. Your edits have been kept; no settings have been changed yet."));
-        m_panel.deferOperatorReview([this, generation, settings_generation, context, apply, failed] {
+        m_panel.deferOperatorReview([this, generation, settings_generation, context, apply, failed, reviewed_offer] {
             if (generation != m_panel.walletGeneration() || settings_generation != m_settings_restart_generation || m_panel.privacyEnabled()) return;
             if (!m_panel.hasCompleteMutationSnapshots()) {
                 failed(tr("Settings were not saved: current provider status could not be verified. Your edits have been kept. Retry saving after the status check succeeds."));
@@ -379,9 +380,14 @@ void ProviderConfiguration::applyWithProviderRestart(std::function<void(bool)> a
                 failed(tr("The provider wallet or identity changed during the status check. No settings were saved; review the selected wallet before retrying."));
                 return;
             }
-            applyWithProviderRestart(apply, failed);
+            applyWithProviderRestart(apply, failed, reviewed_offer);
         });
         m_panel.overview().refreshOperatorStatus();
+        return;
+    }
+    if (reviewed_offer && reviewed_offer != DigiDollar::Paymaster::ReviewedProviderPolicyHash(
+            m_panel.overview().operatorSnapshot().find_value("provider").find_value("policy"))) {
+        failed(tr("The saved offer changed while you were editing. No settings were changed. Discard the draft and review the current offer."));
         return;
     }
     if (!m_panel.overview().running()) { apply(false); return; }
@@ -457,6 +463,7 @@ void ProviderConfiguration::resetWalletPresentation()
 {
     m_policy_readback_pending = false;
     m_pending_policy_hash.clear();
+    m_policy_edit_hash = DigiDollar::Paymaster::ReviewedProviderPolicyHash(UniValue{});
     m_unrepresentable_policy_snapshot = UniValue{UniValue::VOBJ};
     applyRecommendedPolicyDefaults(/*mark_dirty=*/false);
     restoreFundingSafetyDefaults(m_user_paid_safety, /*recommended_defaults=*/true, /*mark_dirty=*/false);
@@ -580,6 +587,9 @@ void ProviderConfiguration::setPolicyMutationEnabled(bool enabled)
 
 void ProviderConfiguration::loadPolicy(const UniValue& policy)
 {
+    // Keep the offer that populated the controls bound to all edits, even
+    // when a background read refreshes the overview while the draft is dirty.
+    m_policy_edit_hash = DigiDollar::Paymaster::ReviewedProviderPolicyHash(policy);
     if (!IsCompleteProviderPolicy(policy)) return;
     showPolicySaveStatus({});
     m_policy_limits_review->hide();
@@ -2256,6 +2266,10 @@ void ProviderConfiguration::savePolicy()
         showPolicySaveStatus(tr("The saved merchant offer is read-only here. Use setpaymasterpolicy to change it."));
         return;
     }
+    if (!m_policy_edit_hash) {
+        showPolicySaveStatus(tr("The saved offer could not be verified. Refresh the provider status and review the offer again."));
+        return;
+    }
     if (m_scope->currentData().toString() == QLatin1String("restricted")) {
         const QString message = m_panel.overview().readinessExplanation(QStringLiteral("PAYMASTER_RESTRICTED_SPONSORSHIP_DISABLED"));
         m_panel.showStatus(message);
@@ -2307,6 +2321,7 @@ void ProviderConfiguration::savePolicy()
     const UniValue requested_policy = policy;
     UniValue params{UniValue::VARR};
     params.push_back(std::move(policy));
+    params.push_back(*m_policy_edit_hash);
     const ErrorHandler failed = [this](const QString& error) {
         m_panel.showStatus(error);
         showPolicySaveStatus(error);
@@ -2346,10 +2361,14 @@ void ProviderConfiguration::savePolicy()
                      }, failed);
                  } else m_panel.refreshStatus();
              }, false, [this, restart](const QString& error) {
-                 const bool safety_conflict = PaymasterQt::StableCode(m_panel.rpcFailure()) == QLatin1String("PAYMASTER_PROVIDER_SAFETY_POLICY_CONFLICT");
+                 const auto code = PaymasterQt::StableCode(m_panel.rpcFailure());
+                 const bool safety_conflict = code == QLatin1String("PAYMASTER_PROVIDER_SAFETY_POLICY_CONFLICT");
                  QString message = safety_conflict
                      ? tr("Offer not saved: the selected payment models or network-fee ceiling do not match the saved spending limits. Your saved offer is unchanged. Review and save compatible limits first, then save this offer.")
                      : tr("The policy save could not be confirmed. Your edits have been kept. Check the current status before retrying.");
+                 if (code == QLatin1String("PAYMASTER_PROVIDER_POLICY_CHANGED")) {
+                     message = tr("The saved offer changed. Your draft was not saved. Refresh the provider status and review the current offer before editing again.");
+                 }
                  if (restart) message += tr(" The provider was paused and was not automatically restarted.");
                  m_panel.showStatus(message);
                  showPolicySaveStatus(message);
@@ -2358,7 +2377,7 @@ void ProviderConfiguration::savePolicy()
                      m_review_policy_limits->show();
                  }
              });
-    }, failed);
+    }, failed, m_policy_edit_hash);
 }
 
 void ProviderConfiguration::buildConnection(PageBindings& pages)

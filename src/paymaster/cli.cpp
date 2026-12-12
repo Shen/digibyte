@@ -64,7 +64,7 @@ SetupChoices SetupCliDefaults(const UniValue& snapshot)
         paid |= model.get_str() == "user_paid";
         sponsored |= model.get_str() == "sponsored";
     }
-    result.safety = SetupDefaultSafety(result.policy.find_value("maximum_network_fee_dgb_satoshis").getInt<int64_t>(), paid, sponsored, result.policy.find_value("sponsorship_scope").get_str() == "restricted");
+    result.safety = SetupDefaultSafety(result.policy.find_value("maximum_network_fee_dgb_satoshis").getInt<int64_t>(), paid, sponsored, UsesRestrictedSponsorshipBudget(result.policy));
     retain(result.safety, snapshot.find_value("safety").find_value("policy"));
     result.liquidity = SetupDefaultLiquidity(paid);
     const auto& liquidity = provider.find_value("liquidity");
@@ -346,7 +346,7 @@ class OperatorCli
         std::vector<std::pair<std::string, std::string>> result;
         if (OperatorAllowsModel(policy, "user_paid")) result.emplace_back("user_paid", "Customer-paid payments");
         if (OperatorAllowsModel(policy, "sponsored")) {
-            const bool restricted = policy.find_value("sponsorship_scope").get_str() == "restricted";
+            const bool restricted = UsesRestrictedSponsorshipBudget(policy);
             result.emplace_back(restricted ? "restricted_sponsored" : "public_sponsored", restricted ? "Restricted sponsored payments" : "Public sponsored payments");
         }
         return result;
@@ -631,6 +631,10 @@ public:
                 return EXIT_SUCCESS;
             }
         }
+        if (IsMerchantProviderPolicy(snapshot.find_value("provider").find_value("policy"))) {
+            std::cout << "This provider uses merchant vouchers or discounts. Use the provider RPCs to review or change its offer and limits. No setup changes were made.\n";
+            return EXIT_FAILURE;
+        }
         OperatorStep(2, "Check how customers reach the node");
         std::cout << "The public endpoint is the address customers use. The bind address is where this node listens locally.\n"
                   << "For 24/7 service, the node must stay online with a working inbound route. Local readiness alone does not prove reachability.\n";
@@ -713,7 +717,7 @@ public:
         std::cout << "Payment fees and reserve-refill fees have SEPARATE budgets. Both can be spent.\n"
                   << "Limits are rolling hour/day ceilings, not a daily target or a fixed fee. Reaching a limit interrupts new work.\n";
         const auto recommended = SetupDefaultSafety(choices.policy.find_value("maximum_network_fee_dgb_satoshis").getInt<int64_t>(), paid,
-            OperatorAllowsModel(choices.policy, "sponsored"), choices.policy.find_value("sponsorship_scope").get_str() == "restricted");
+            OperatorAllowsModel(choices.policy, "sponsored"), UsesRestrictedSponsorshipBudget(choices.policy));
         const auto active_models = OperatorBudgetModels(choices.policy);
         for (const auto& model : OperatorStoredBudgetModels(choices.policy, choices.safety)) {
             const bool active = std::any_of(active_models.begin(), active_models.end(), [&](const auto& item) { return item.first == model.first; });
@@ -775,10 +779,10 @@ public:
             std::cout << "Customer-paid service needs at least 3 DD capacity-check reserves and 1 DD payment reserve. Sponsored-only pool preparation requires zero for both DD counts. Review the targets.\n";
             OperatorFields(choices.liquidity, true);
         }
-        const auto capital = CalculateSetupCapital(choices.policy.find_value("maximum_network_fee_dgb_satoshis").getInt<int64_t>(),
+        const auto capital = CalculateSetupCapital(ReadSetupNetworkFee(choices.policy),
             choices.liquidity.find_value("target_admission_dgb").getInt<int64_t>(), choices.liquidity.find_value("target_operational_dgb").getInt<int64_t>(),
             choices.liquidity.find_value("target_admission_carriers").getInt<int64_t>(), choices.liquidity.find_value("target_operational_carriers").getInt<int64_t>());
-        if (!capital) throw std::runtime_error("Reserve capital exceeds the DGB money range; review the capacity and offer ceiling");
+        if (!capital) throw std::runtime_error("Reserve capital is unavailable. Review the capacity and offer ceiling.");
         std::cout << "Minimum target capital: " << SetupFormatNumber(capital->dgb_satoshis, 8) << " DGB + "
                   << SetupFormatNumber(capital->carrier_cents, 2) << " DD, before network fees. Existing usable reserves count toward this target.\n"
                   << "The funding preview determines the missing capital. Customer-payment budgets, recurring refill fees and the finite setup fee approval are separate.\n";

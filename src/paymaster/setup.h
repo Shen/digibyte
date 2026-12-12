@@ -28,6 +28,12 @@ UniValue SetupDefaultSafety(int64_t advertised_fee, bool user_paid, bool sponsor
  * Admission uses three independent proofs; payment reserves scale with capacity. */
 UniValue SetupLiquidityPreset(bool user_paid, int capacity);
 UniValue SetupDefaultLiquidity(bool user_paid);
+/** The fee ceiling alone does not determine the per-payment reserve. */
+struct SetupNetworkFee {
+    int64_t maximum_satoshis{0};
+    bool estimate{false};
+};
+SetupNetworkFee ReadSetupNetworkFee(const UniValue& policy, std::optional<int64_t> draft_ceiling = std::nullopt);
 struct SetupCapital {
     int64_t dgb_satoshis{0};
     int64_t carrier_cents{0};
@@ -39,7 +45,7 @@ bool CheckSetupTargets(int64_t admission_dgb, int64_t operational_dgb,
 /** Minimum reserve capital at a known provider fee ceiling. Counts outside
  * CheckProviderTargets(STRUCTURE), an unknown/nonpositive ceiling and totals
  * outside MoneyRange have no value. */
-std::optional<SetupCapital> CalculateSetupCapital(int64_t maximum_network_fee_satoshis,
+std::optional<SetupCapital> CalculateSetupCapital(SetupNetworkFee network_fee,
     int64_t admission_dgb, int64_t operational_dgb,
     int64_t admission_carriers, int64_t operational_carriers);
 UniValue SetupNodePrerequisites(const UniValue& snapshot);
@@ -64,6 +70,11 @@ std::string OperatorSummary(const UniValue& snapshot);
 std::string OperatorAmount(int64_t satoshis);
 int64_t OperatorRemaining(int64_t limit, int64_t spent, int64_t reserved);
 UniValue OperatorBudgets(const UniValue& snapshot);
+/** Guided setup cannot edit merchant voucher or discount terms. */
+bool IsMerchantProviderPolicy(const UniValue& policy);
+/** The offer hash reviewed by the operator. Zero requests creation only.
+ * A present policy with missing or malformed metadata has no usable hash. */
+std::optional<std::string> ReviewedProviderPolicyHash(const UniValue& policy);
 /** Display mapping for the sponsored limits in a saved provider policy. */
 bool UsesRestrictedSponsorshipBudget(const UniValue& policy);
 /** Known cross-policy fee conflicts only; not policy validation or readiness. */

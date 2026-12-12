@@ -10,7 +10,8 @@ class CWallet;
 struct WalletContext;
 namespace paymaster_app {
 DigiDollar::Paymaster::ProviderIdentityRecord CreateProviderIdentity(CWallet& wallet_ref, const std::string& display_name);
-DigiDollar::Paymaster::ProviderPolicy SaveProviderPolicy(WalletContext& context, CWallet& wallet_ref, DigiDollar::Paymaster::ProviderPolicy policy);
+DigiDollar::Paymaster::ProviderPolicy SaveProviderPolicy(WalletContext& context, CWallet& wallet_ref, DigiDollar::Paymaster::ProviderPolicy policy,
+                                                       std::optional<uint256> expected_provider_policy_hash = std::nullopt);
 DigiDollar::Paymaster::ProviderSafetyPolicy SaveProviderSafetyPolicy(WalletContext& context, CWallet& wallet_ref, DigiDollar::Paymaster::ProviderSafetyPolicy policy);
 DigiDollar::Paymaster::ClientSafetyPolicy SaveClientSafetyPolicy(CWallet& wallet_ref, DigiDollar::Paymaster::ClientSafetyPolicy policy);
 ProviderEnabledResult EnableProvider(WalletContext& context, CWallet& wallet_ref, bool requested_enabled);

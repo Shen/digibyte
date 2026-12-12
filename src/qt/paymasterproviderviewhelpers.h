@@ -355,7 +355,7 @@ public:
                            std::array<QSpinBox*, 4> targets,
                            std::array<DgbAmountLineEdit*, 3> fees,
                            std::function<bool()> user_paid,
-                           std::function<qint64()> payment_fee)
+                           std::function<DigiDollar::Paymaster::SetupNetworkFee()> payment_fee)
         : QWidget(parent), m_targets(targets), m_fees(fees),
           m_user_paid(std::move(user_paid)), m_payment_fee(std::move(payment_fee))
     {
@@ -514,7 +514,7 @@ private:
     std::array<QSpinBox*, 4> m_targets;
     std::array<DgbAmountLineEdit*, 3> m_fees;
     std::function<bool()> m_user_paid;
-    std::function<qint64()> m_payment_fee;
+    std::function<DigiDollar::Paymaster::SetupNetworkFee()> m_payment_fee;
     QComboBox* m_preset;
     QWidget* m_manual;
     QLabel* m_summary;
@@ -703,7 +703,7 @@ bool IsBoundedOptionalString(const UniValue& value, size_t maximum,
 
 bool IsCompleteProviderPolicy(const UniValue& policy);
 
-bool IsMerchantProviderPolicy(const UniValue& policy);
+using DigiDollar::Paymaster::IsMerchantProviderPolicy;
 
 using DigiDollar::Paymaster::UsesRestrictedSponsorshipBudget;
 

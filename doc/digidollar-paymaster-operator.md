@@ -8,6 +8,12 @@ must remain open.
 
 ## First provider setup
 
+For a conditional `setpaymasterpolicy` update, pass the reviewed
+`expected_provider_policy_hash` as the second argument. Use 64 zeroes to
+require first creation. On `PAYMASTER_PROVIDER_POLICY_CHANGED`, reload and
+review the current offer and tariff. Omitting the hash retains the existing
+unconditional update. The guided setup and Qt editor check the reviewed offer.
+
 Before setup, confirm Mainnet (`getblockchaininfo.chain` is `main`), the node
 data directory and provider wallet. The same wallet name on another node is
 not the same provider. Use a fresh identity for each independent provider;
@@ -185,7 +191,11 @@ editing an existing offer. Saving identical spending limits preserves the
 policy revision bound to outstanding quotes.
 
 A confirmed slot reserved for a payment remains protected and counts toward
-the reserve target. A separate missing slot can still be refilled. After
+the reserve target. A separate missing slot can still be refilled. If the
+available DGB covers an output but cannot fund its transaction fee,
+`PAYMASTER_POOL_WAITING_DGB` leaves confirmed complete slots available for
+payments and announcements. Specific planning and signing errors still stop
+the affected work. After
 draining open payments, the automatic service can replace a consumed last
 slot under the same readiness, approval and budget checks as a fresh start.
 

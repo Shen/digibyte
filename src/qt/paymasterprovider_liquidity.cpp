@@ -485,10 +485,9 @@ QString ProviderLiquidity::liquidityApprovalText(
     const LiquidityPolicyValues& values) const
 {
     const auto basis = refillApprovalBasis();
-    qint64 fee{0};
-    const auto capital = GetInt64Field(basis.find_value("provider").find_value("policy"), "maximum_network_fee_dgb_satoshis", fee)
-        ? DigiDollar::Paymaster::CalculateSetupCapital(fee, values.admission_dgb, values.operational_dgb,
-            values.admission_carriers, values.operational_carriers) : std::nullopt;
+    const auto fee = DigiDollar::Paymaster::ReadSetupNetworkFee(basis.find_value("provider").find_value("policy"));
+    const auto capital = DigiDollar::Paymaster::CalculateSetupCapital(fee, values.admission_dgb, values.operational_dgb,
+        values.admission_carriers, values.operational_carriers);
     const QString bound_dgb = capital ? PaymasterWidgetImpl::dgbAmount(capital->dgb_satoshis) : tr("unavailable or outside the supported amount range");
     return tr("Automatic refill: %1.\n\n").arg(values.automatic_replenishment ? tr("on") : tr("off")) + tr(
         "Save these reserve settings and approve the listed paid-refill limits?\n\n"
@@ -539,9 +538,8 @@ void ProviderLiquidity::saveLiquidityPolicy()
     UniValue approval_basis;
     if (values.paid_maintenance_approved) {
         approval_basis = refillApprovalBasis();
-        qint64 fee{0};
-        if (!GetInt64Field(approval_basis.find_value("provider").find_value("policy"), "maximum_network_fee_dgb_satoshis", fee) ||
-            !DigiDollar::Paymaster::CalculateSetupCapital(fee, values.admission_dgb, values.operational_dgb,
+        const auto fee = DigiDollar::Paymaster::ReadSetupNetworkFee(approval_basis.find_value("provider").find_value("policy"));
+        if (!DigiDollar::Paymaster::CalculateSetupCapital(fee, values.admission_dgb, values.operational_dgb,
                 values.admission_carriers, values.operational_carriers)) {
             m_liquidity_policy_status->setText(tr("Refill approval requires a complete current provider offer and reserve capital within the supported amount range. Refresh the provider status before reviewing this change."));
             return;
@@ -1103,9 +1101,9 @@ void ProviderLiquidity::saveQuickRefill(bool enabled)
     const auto generation = m_panel.walletGeneration();
     const auto saved = m_saved_liquidity_policy;
     const UniValue approval_basis = enabled ? refillApprovalBasis() : UniValue{};
-    qint64 advertised_fee{0};
-    const auto capital = enabled && GetInt64Field(approval_basis.find_value("provider").find_value("policy"), "maximum_network_fee_dgb_satoshis", advertised_fee)
-        ? DigiDollar::Paymaster::CalculateSetupCapital(advertised_fee,
+    const auto fee = DigiDollar::Paymaster::ReadSetupNetworkFee(approval_basis.find_value("provider").find_value("policy"));
+    const auto capital = enabled
+        ? DigiDollar::Paymaster::CalculateSetupCapital(fee,
             poolNumber(saved, "target_admission_dgb"), poolNumber(saved, "target_operational_dgb"),
             poolNumber(saved, "target_admission_carriers"), poolNumber(saved, "target_operational_carriers")) : std::nullopt;
     if (enabled && !capital) {

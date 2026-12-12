@@ -37,7 +37,14 @@ UniValue SetupDefaultPolicy()
 void RetainSetupNetworkFeeMode(UniValue& draft, const UniValue& saved)
 {
     const auto& estimated = saved.find_value("estimate_network_fee");
+    if (!estimated.isNull() && !estimated.isBool()) throw std::runtime_error("PAYMASTER_SETUP_STATUS_INCOMPLETE");
     if (estimated.isTrue()) draft.pushKV("estimate_network_fee", true);
+}
+
+bool IsMerchantProviderPolicy(const UniValue& policy)
+{
+    const auto& scope = policy.find_value("sponsorship_scope");
+    return scope.isStr() && (scope.get_str() == "merchant_voucher" || scope.get_str() == "merchant_discount");
 }
 
 UniValue ProjectSetupProviderPolicy(const UniValue& draft)
@@ -126,21 +133,37 @@ bool CheckSetupTargets(int64_t admission_dgb, int64_t operational_dgb,
     return CheckSetupTargetCounts(admission_dgb, operational_dgb, admission_carriers,
                                   operational_carriers, user_paid, ProviderTargetRule::CONFIGURATION, error);
 }
-std::optional<SetupCapital> CalculateSetupCapital(int64_t maximum_network_fee_satoshis,
+SetupNetworkFee ReadSetupNetworkFee(const UniValue& policy, std::optional<int64_t> draft_ceiling)
+{
+    const auto& mode = policy.find_value("estimate_network_fee");
+    if (!mode.isNull() && !mode.isBool()) return {};
+    int64_t maximum{0};
+    if (draft_ceiling) {
+        maximum = *draft_ceiling;
+    } else {
+        const auto& cap = policy.find_value("maximum_network_fee_dgb_satoshis");
+        if (!cap.isNum() || !ParseInt64(cap.getValStr(), &maximum)) return {};
+    }
+    return {maximum, mode.isTrue()};
+}
+std::optional<SetupCapital> CalculateSetupCapital(SetupNetworkFee network_fee,
     int64_t admission_dgb, int64_t operational_dgb,
     int64_t admission_carriers, int64_t operational_carriers)
 {
     std::string error;
-    if (maximum_network_fee_satoshis <= 0 || !MoneyRange(maximum_network_fee_satoshis) ||
+    if (network_fee.maximum_satoshis <= 0 || !MoneyRange(network_fee.maximum_satoshis) ||
         !CheckSetupTargetCounts(admission_dgb, operational_dgb, admission_carriers, operational_carriers,
                                 /*user_paid=*/false, ProviderTargetRule::STRUCTURE, error)) return std::nullopt;
     const int64_t admission = MIN_ADMISSION_DGB_SATOSHIS * admission_dgb;
-    // Same per-slot minimum as readiness, slot selection and funding: a fee
-    // ceiling above the executable fee needs room for standard BIP86 change.
-    // A ceiling below the executable fee cannot serve; keep its proposal.
-    const int64_t canonical = MinimumProviderOperationalDGBValue(DGBSatoshis{maximum_network_fee_satoshis});
+    // Estimated fees require room for standard change even at the ceiling.
+    ProviderPolicy policy;
+    policy.maximum_network_fee = DGBSatoshis{network_fee.maximum_satoshis};
+    if (network_fee.estimate) policy.version = ProviderPolicy::ESTIMATED_VERSION;
+    const int64_t canonical = MinimumProviderOperationalDGBValue(policy);
+    if (network_fee.estimate && canonical == std::numeric_limits<int64_t>::max()) return std::nullopt;
+    // Preserve the draft for a fixed ceiling below the executable fee.
     const int64_t payment = canonical == std::numeric_limits<int64_t>::max()
-        ? std::max(MIN_ADMISSION_DGB_SATOSHIS, maximum_network_fee_satoshis) : canonical;
+        ? std::max(MIN_ADMISSION_DGB_SATOSHIS, network_fee.maximum_satoshis) : canonical;
     if (payment > (MAX_MONEY - admission) / operational_dgb) return std::nullopt;
     return SetupCapital{admission + payment * operational_dgb,
                         100 * (admission_carriers + operational_carriers)};
@@ -243,9 +266,17 @@ void CheckSetupSaved(const SetupStep& step, const UniValue& snapshot)
 {
     const auto& provider = snapshot.find_value("provider");
     UniValue saved;
-    if (step.method == "setpaymasterpolicy")
+    if (step.method == "setpaymasterpolicy") {
         saved = provider.find_value("policy");
-    else if (step.method == "setpaymastersafetypolicy")
+        // A fixed-fee draft omits the optional mode. A subset comparison
+        // alone would accept a concurrent switch to estimated fees.
+        const auto& estimate = saved.find_value("estimate_network_fee");
+        if (!saved.isObject() || !ReviewedProviderPolicyHash(saved) ||
+            (!estimate.isNull() && !estimate.isBool()) ||
+            estimate.isTrue() != step.expected.find_value("estimate_network_fee").isTrue()) {
+            throw std::runtime_error("PAYMASTER_SETUP_STATE_CHANGED: " + step.method);
+        }
+    } else if (step.method == "setpaymastersafetypolicy")
         saved = snapshot.find_value("safety").find_value("policy");
     else if (step.method == "setpaymasterliquiditypolicy")
         saved = provider.find_value("liquidity").find_value("policy");
@@ -272,8 +303,14 @@ bool SetupPoolNeeded(const UniValue& preview)
     }
     return needed;
 }
+static void CheckGuidedOffer(const UniValue& policy)
+{
+    if (IsMerchantProviderPolicy(policy)) throw std::runtime_error("PAYMASTER_MERCHANT_SETUP_REQUIRES_RPC");
+}
+
 void CheckSetupChoices(const SetupChoices& choices)
 {
+    CheckGuidedOffer(choices.policy);
     ProviderPolicy policy;
     for (const auto& model : choices.policy.find_value("funding_models").get_array().getValues()) {
         const auto name = model.get_str();
@@ -291,8 +328,9 @@ void CheckSetupChoices(const SetupChoices& choices)
     policy.min_payment = DDCents{choices.policy.find_value("min_amount_cents").getInt<int64_t>()};
     policy.max_payment = DDCents{choices.policy.find_value("max_amount_cents").getInt<int64_t>()};
     policy.quote_ttl = choices.policy.find_value("quote_ttl").getInt<int64_t>();
-    policy.maximum_network_fee = DGBSatoshis{choices.policy.find_value("maximum_network_fee_dgb_satoshis").getInt<int64_t>()};
-    if (choices.policy.find_value("estimate_network_fee").isTrue()) policy.version = ProviderPolicy::ESTIMATED_VERSION;
+    const auto network_fee = ReadSetupNetworkFee(choices.policy);
+    policy.maximum_network_fee = DGBSatoshis{network_fee.maximum_satoshis};
+    if (network_fee.estimate) policy.version = ProviderPolicy::ESTIMATED_VERSION;
     std::string error;
     if (!CheckNewSponsorshipScope(policy.sponsorship_scope, error)) throw std::runtime_error(error);
     if (!ValidateProviderPolicy(policy, error)) throw std::runtime_error(error);
@@ -351,8 +389,11 @@ std::vector<SetupStep> BuildSetupPlan(const UniValue& snapshot, const SetupChoic
     CheckSetupContext(snapshot, snapshot);
     const auto recovery = SetupRecoveryIssue(snapshot.find_value("provider"));
     if (!recovery.empty()) throw std::runtime_error(recovery + ": review wallet recovery before changing setup; do not reset its checkpoint");
-    CheckSetupChoices(choices);
     const auto& provider = snapshot.find_value("provider");
+    CheckGuidedOffer(provider.find_value("policy"));
+    CheckSetupChoices(choices);
+    const auto reviewed_hash = ReviewedProviderPolicyHash(provider.find_value("policy"));
+    if (!reviewed_hash) throw std::runtime_error("PAYMASTER_SETUP_STATUS_INCOMPLETE");
     if (provider.find_value("provider_id").isNull() && !IsValidPaymasterDisplayName(choices.display_name))
         throw std::runtime_error("PAYMASTER_INVALID_DISPLAY_NAME");
     // Setup of an existing provider pauses it and saves new policy before it
@@ -398,6 +439,7 @@ std::vector<SetupStep> BuildSetupPlan(const UniValue& snapshot, const SetupChoic
         add("setpaymastersafetypolicy", bridge, bridge);
     }
     add("setpaymasterpolicy", choices.policy, choices.policy);
+    steps.back().params.push_back(*reviewed_hash);
     add("setpaymastersafetypolicy", choices.safety, choices.safety);
     // Recurring refill must not create the initial pool before the operator
     // approves the exact finite funding plan. Save the targets with refill
@@ -471,6 +513,14 @@ void CheckWorkflowFundingPreview(const UniValue& preview)
 }
 } // namespace
 
+std::optional<std::string> ReviewedProviderPolicyHash(const UniValue& policy)
+{
+    if (policy.isNull()) return std::string(64, '0');
+    const auto& hash = policy.find_value("policy_hash");
+    if (!SetupHash(hash)) return std::nullopt;
+    return hash.get_str();
+}
+
 SetupWorkflow::SetupWorkflow(const UniValue& snapshot, const SetupChoices& choices, UniValue reviewed_funding)
     : m_steps(BuildSetupPlan(snapshot, choices)), m_snapshot(snapshot),
       m_approved_funding(std::move(reviewed_funding))
@@ -529,8 +579,20 @@ void SetupWorkflow::Observe(const UniValue& snapshot)
 {
     RequirePhase(Phase::OBSERVE);
     CheckSetupContext(m_snapshot, snapshot);
+    // A concurrent RPC can change the offer after review or during a retry.
+    CheckGuidedOffer(snapshot.find_value("provider").find_value("policy"));
     if (m_step > 0) CheckSetupSaved(m_steps.at(m_step - 1), snapshot);
     const bool reconciled = m_reconcile_call && StepAlreadySaved(snapshot);
+    // Reject a stale review before pausing service or touching its limits.
+    // A verified or reconciled policy write has already changed the hash.
+    const auto next = m_steps.begin() + m_step + (m_verify_reply || reconciled ? 1 : 0);
+    const auto offer = std::find_if(m_steps.begin(), m_steps.end(), [](const auto& step) { return step.method == "setpaymasterpolicy"; });
+    if (offer < next) {
+        // Later funding and enable steps still depend on the exact new offer.
+        CheckSetupSaved(*offer, snapshot);
+    } else if (offer != m_steps.end() && ReviewedProviderPolicyHash(snapshot.find_value("provider").find_value("policy")) != offer->params[1].get_str()) {
+        throw std::runtime_error("PAYMASTER_PROVIDER_POLICY_CHANGED");
+    }
     if (m_verify_reply) VerifyStep(snapshot);
     m_snapshot = snapshot;
     if (m_verify_reply || reconciled) ++m_step;

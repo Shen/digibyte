@@ -44,6 +44,7 @@
 #include <wallet/paymasterpsbt.h>
 #include <wallet/paymasterstore.h>
 #include <wallet/spend.h>
+#include <wallet/walletdb.h>
 
 #include <util/overflow.h>
 #include <util/moneystr.h>
@@ -79,7 +80,24 @@ DigiDollar::Paymaster::ProviderIdentityRecord CreateProviderIdentity(CWallet& wa
     return identity;
 }
 
-DigiDollar::Paymaster::ProviderPolicy SaveProviderPolicy(WalletContext& context, CWallet& wallet_ref, DigiDollar::Paymaster::ProviderPolicy policy)
+// Keep the wallet locked through the dependent write. Only a verified absence
+// permits first-time setup. An unreadable policy must never count as absent.
+static void CheckReviewedProviderPolicy(CWallet& wallet, const uint256& expected, bool allow_creation)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    ProviderPolicy advertised;
+    const auto status = WalletBatch{wallet.GetDatabase()}.ReadPaymasterPolicyWithStatus(advertised);
+    if (expected.IsNull()) {
+        if (allow_creation && status == DatabaseReadStatus::NOT_FOUND) return;
+    } else if (status == DatabaseReadStatus::FOUND && GetProviderPolicyHash(advertised) == expected) {
+        return;
+    }
+    throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_POLICY_CHANGED");
+}
+
+DigiDollar::Paymaster::ProviderPolicy SaveProviderPolicy(WalletContext& context, CWallet& wallet_ref, DigiDollar::Paymaster::ProviderPolicy policy,
+                                                       std::optional<uint256> expected_provider_policy_hash)
 {
     auto* wallet = &wallet_ref;
     DigiDollar::Paymaster::ProviderIdentityRecord identity;
@@ -103,6 +121,8 @@ DigiDollar::Paymaster::ProviderPolicy SaveProviderPolicy(WalletContext& context,
                                "PAYMASTER_PROVIDER_RUNNING");
         }
     }
+    LOCK(wallet->cs_wallet);
+    if (expected_provider_policy_hash) CheckReviewedProviderPolicy(*wallet, *expected_provider_policy_hash, /*allow_creation=*/true);
     std::string error;
     if (!SetPaymasterProviderPolicy(*wallet, policy, GetTime(), error)) {
         throw ApplicationError(ErrorKind::WALLET, error);
@@ -310,13 +330,7 @@ DigiDollar::Paymaster::ProviderLiquidityPolicy SaveLiquidityPolicy(WalletContext
             throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_LIQUIDITY_POLICY_CHANGED");
         }
     }
-    if (expected_provider_policy_hash) {
-        ProviderPolicy advertised;
-        if (!GetPaymasterProviderPolicy(*wallet, advertised) ||
-            GetProviderPolicyHash(advertised) != *expected_provider_policy_hash) {
-            throw ApplicationError(ErrorKind::WALLET, "PAYMASTER_PROVIDER_POLICY_CHANGED");
-        }
-    }
+    if (expected_provider_policy_hash) CheckReviewedProviderPolicy(*wallet, *expected_provider_policy_hash, /*allow_creation=*/false);
     int64_t policy_time = GetTime();
     ProviderLiquidityPolicy current_policy;
     if (GetPaymasterProviderLiquidityPolicy(

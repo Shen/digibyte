@@ -149,6 +149,7 @@ struct ProviderSetup::SetupWizardContext {
     QPointer<WalletModel> setup_model{};
     QString setup_wallet_name{};
     QString setup_wallet_id{};
+    std::optional<std::string> reviewed_offer;
     QCheckBox* wallet_confirmation{nullptr};
     std::shared_ptr<bool> setup_start_requested{};
     std::shared_ptr<UniValue> reviewed_pool{};
@@ -1307,7 +1308,11 @@ ProviderSetup::SetupPoolControls ProviderSetup::buildSetupLiquidityPage(Paymaste
     auto* reserve_editor = new PaymasterReserveEditor(pool_content, QStringLiteral("paymasterSetup"),
         {admission_dgb, operational_dgb, admission_carriers, operational_carriers},
         {custom_maintenance_per_transaction, custom_maintenance_per_hour, custom_maintenance_per_day},
-        [wizard_user_paid] { return wizard_user_paid->isChecked(); }, selected_network_fee);
+        [wizard_user_paid] { return wizard_user_paid->isChecked(); },
+        [this, selected_network_fee] {
+            const auto& policy = m_panel.overview().operatorSnapshot().find_value("provider").find_value("policy");
+            return DigiDollar::Paymaster::ReadSetupNetworkFee(policy, selected_network_fee());
+        });
     pool_layout->addRow(reserve_editor);
     connect(wizard_user_paid, &QCheckBox::toggled, reserve_editor, [reserve_editor] { reserve_editor->synchronize(true); });
     connect(network_fee, qOverload<int>(&QSpinBox::valueChanged), reserve_editor, [reserve_editor] { reserve_editor->synchronize(); });
@@ -2328,6 +2333,12 @@ private:
         if (!current()) return;
         try {
             if (!m_workflow) {
+                if (!m_context.reviewed_offer || m_context.reviewed_offer != DigiDollar::Paymaster::ReviewedProviderPolicyHash(
+                        snapshot.find_value("provider").find_value("policy"))) {
+                    fail(tr("The saved offer changed during setup. Close the assistant and review the current offer before continuing."));
+                    m_progress.setup_retry->setVisible(false);
+                    return;
+                }
                 m_workflow.emplace(snapshot, *m_choices, *m_context.reviewed_pool);
                 m_needs_quiesce = snapshot.find_value("provider").find_value("enabled").isTrue();
             }
@@ -2497,7 +2508,8 @@ bool ProviderSetup::showSetupWizard()
         ? setup_model->getWalletName()
         : QString{};
 
-    SetupWizardContext context{setup_model, setup_wallet_name, setup_wallet_id};
+    SetupWizardContext context{setup_model, setup_wallet_name, setup_wallet_id,
+        DigiDollar::Paymaster::ReviewedProviderPolicyHash(m_panel.overview().operatorSnapshot().find_value("provider").find_value("policy"))};
 
     PaymasterSetupWizard wizard(widget());
     m_setup_wizard = &wizard;

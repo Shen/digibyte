@@ -133,6 +133,7 @@ RPCHelpMan setpaymasterpolicy()
                                                                                                 {"maximum_network_fee_dgb_satoshis", RPCArg::Type::NUM, RPCArg::Optional::NO, "Positive absolute provider network-fee cap"},
                                                                                                 {"estimate_network_fee", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Estimate the initial DGB miner fee using the provider node rate (Regtest)"},
                                                                                             }},
+            {"expected_provider_policy_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Save only if the current policy hash still matches. Use 64 zeros to require no existing offer. Omit for an unconditional update."},
         },
         RPCResult{RPCResult::Type::OBJ, "", /*optional=*/false, "Persisted canonical policy", {
                                                                                                   {RPCResult::Type::ARR, "funding_models", "Enabled funding models", {{RPCResult::Type::STR, "", "sponsored or user_paid"}}},
@@ -151,7 +152,11 @@ RPCHelpMan setpaymasterpolicy()
             auto wallet = GetWalletForJSONRPCRequest(request);
             if (!wallet) return UniValue::VNULL;
             auto& context = EnsureWalletContext(request.context);
-            return ToJSON(SaveProviderPolicy(context, *wallet, ParseProviderPolicy(request.params[0].get_obj())));
+            std::optional<uint256> expected_provider_policy_hash;
+            if (!request.params[1].isNull()) {
+                expected_provider_policy_hash = ParseHashV(request.params[1], "expected_provider_policy_hash");
+            }
+            return ToJSON(SaveProviderPolicy(context, *wallet, ParseProviderPolicy(request.params[0].get_obj()), expected_provider_policy_hash));
         }),
     };
 }

@@ -73,7 +73,8 @@ UniValue SaveWorkflowStep(const SetupStep& step, UniValue& snapshot)
         provider.pushKV("provider_id", reply.find_value("provider_id"));
         provider.pushKV("display_name", reply.find_value("display_name"));
     } else if (step.method == "setpaymasterpolicy") {
-        provider.pushKV("policy", step.expected);
+        reply.pushKV("policy_hash", std::string(64, 'd'));
+        provider.pushKV("policy", reply);
     } else if (step.method == "setpaymastersafetypolicy") {
         auto safety = snapshot.find_value("safety");
         safety.pushKV("policy", step.expected);
@@ -129,6 +130,8 @@ BOOST_AUTO_TEST_CASE(workflow_checks_context_replies_and_saved_state_before_adva
     BOOST_CHECK_EQUAL(workflow.StepIndex(), 1U);
     const auto policy = workflow.Next();
     BOOST_CHECK_EQUAL(policy.call.method, "setpaymasterpolicy");
+    BOOST_REQUIRE_EQUAL(policy.call.params.size(), 2U);
+    BOOST_CHECK_EQUAL(policy.call.params[1].get_str(), std::string(64, '0'));
     workflow.AcceptReply(policy.call.expected);
     BOOST_CHECK_THROW(workflow.Observe(saved), std::runtime_error);
     SaveWorkflowStep(policy.call, saved);
@@ -342,6 +345,24 @@ BOOST_AUTO_TEST_CASE(guided_setup_preserves_the_saved_network_fee_mode)
     BOOST_CHECK(draft.find_value("estimate_network_fee").isTrue());
     draft.pushKV("quote_ttl", 75);
     BOOST_CHECK(ProjectSetupProviderPolicy(draft).find_value("estimate_network_fee").isTrue());
+
+    ProviderPolicy expected;
+    expected.version = ProviderPolicy::ESTIMATED_VERSION;
+    expected.maximum_network_fee = DGBSatoshis{20000000};
+    const auto payment = MinimumProviderOperationalDGBValue(expected);
+    BOOST_REQUIRE_GT(payment, expected.maximum_network_fee.value);
+    const auto saved = CalculateSetupCapital(ReadSetupNetworkFee(draft), 3, 2, 3, 2);
+    BOOST_REQUIRE(saved);
+    BOOST_CHECK_EQUAL(saved->dgb_satoshis, 3 * MIN_ADMISSION_DGB_SATOSHIS + 2 * payment);
+    expected.maximum_network_fee = DGBSatoshis{50000000};
+    const auto edited = CalculateSetupCapital(ReadSetupNetworkFee(draft, expected.maximum_network_fee.value), 3, 1, 0, 0);
+    BOOST_REQUIRE(edited);
+    BOOST_CHECK_EQUAL(edited->dgb_satoshis, 3 * MIN_ADMISSION_DGB_SATOSHIS + MinimumProviderOperationalDGBValue(expected));
+    BOOST_CHECK(!CalculateSetupCapital(ReadSetupNetworkFee(draft, MAX_MONEY - 30000000), 3, 1, 0, 0));
+    BOOST_CHECK(!CalculateSetupCapital(ReadSetupNetworkFee(draft, MAX_MONEY), 3, 1, 0, 0));
+    draft.pushKV("estimate_network_fee", "unknown");
+    BOOST_CHECK(!CalculateSetupCapital(ReadSetupNetworkFee(draft), 3, 1, 0, 0));
+    BOOST_CHECK(!CalculateSetupCapital(ReadSetupNetworkFee(draft, 20000000), 3, 1, 0, 0));
 }
 
 BOOST_AUTO_TEST_CASE(edited_sponsored_proposal_preserves_the_fee_draft_and_raw_validation)
@@ -389,22 +410,22 @@ BOOST_AUTO_TEST_CASE(edited_sponsored_proposal_preserves_the_fee_draft_and_raw_v
 
 BOOST_AUTO_TEST_CASE(target_capital_requires_a_known_fee_and_checks_money_range)
 {
-    const auto capital = CalculateSetupCapital(50000000, 3, 1, 3, 1);
+    const auto capital = CalculateSetupCapital({50000000}, 3, 1, 3, 1);
     BOOST_REQUIRE(capital);
     BOOST_CHECK_EQUAL(capital->dgb_satoshis, 80000000);
     BOOST_CHECK_EQUAL(capital->carrier_cents, 400);
-    const auto minimum = CalculateSetupCapital(1, 3, 1, 3, 1);
+    const auto minimum = CalculateSetupCapital({1}, 3, 1, 3, 1);
     BOOST_REQUIRE(minimum);
     BOOST_CHECK_EQUAL(minimum->dgb_satoshis, 40000000);
-    const auto limit = CalculateSetupCapital(MAX_MONEY - 30000000, 3, 1, 0, 0);
+    const auto limit = CalculateSetupCapital({MAX_MONEY - 30000000}, 3, 1, 0, 0);
     BOOST_REQUIRE(limit);
     BOOST_CHECK_EQUAL(limit->dgb_satoshis, MAX_MONEY);
-    BOOST_CHECK(!CalculateSetupCapital(MAX_MONEY - 29999999, 3, 1, 0, 0));
-    BOOST_CHECK(!CalculateSetupCapital(MAX_MONEY, 3, 16, 3, 16));
+    BOOST_CHECK(!CalculateSetupCapital({MAX_MONEY - 29999999}, 3, 1, 0, 0));
+    BOOST_CHECK(!CalculateSetupCapital({MAX_MONEY}, 3, 16, 3, 16));
     // Just above the executable fee a slot also needs standard BIP86 change,
     // exactly as readiness and funding require.
     const int64_t ceiling{MIN_PAYMASTER_TX_FEE + 1};
-    const auto change = CalculateSetupCapital(ceiling, 3, 1, 0, 0);
+    const auto change = CalculateSetupCapital({ceiling}, 3, 1, 0, 0);
     BOOST_REQUIRE(change);
     const int64_t payment_slot{change->dgb_satoshis - 3 * MIN_ADMISSION_DGB_SATOSHIS};
     BOOST_CHECK_EQUAL(payment_slot, MinimumProviderOperationalDGBValue(DGBSatoshis{ceiling}));
@@ -413,7 +434,7 @@ BOOST_AUTO_TEST_CASE(target_capital_requires_a_known_fee_and_checks_money_range)
     // rule needs three admission slots and paired carriers.
     for (const auto& counts : {std::array<int64_t, 4>{0, 1, 0, 0}, {2, 1, 3, 1}, {3, 1, 0, 1},
              {3, 1, 2, 1}, {3, 1, 1, 0}, {int64_t{1} << 40, 1, 0, 0}})
-        BOOST_CHECK(!CalculateSetupCapital(50000000, counts[0], counts[1], counts[2], counts[3]));
+        BOOST_CHECK(!CalculateSetupCapital({50000000}, counts[0], counts[1], counts[2], counts[3]));
     std::string error;
     BOOST_CHECK(CheckSetupTargets(3, 1, 3, 1, /*user_paid=*/true, error));
     BOOST_CHECK(!CheckSetupTargets(3, 1, 3, 0, /*user_paid=*/true, error));
@@ -424,11 +445,11 @@ BOOST_AUTO_TEST_CASE(target_capital_requires_a_known_fee_and_checks_money_range)
     BOOST_CHECK(!CheckSetupTargets(3, 1, 0, 1, /*user_paid=*/false, error));
     BOOST_CHECK_EQUAL(error, "PAYMASTER_INVALID_POOL_TARGET");
     for (const int64_t fee : {int64_t{-1}, int64_t{0}, MAX_MONEY + 1})
-        BOOST_CHECK(!CalculateSetupCapital(fee, 3, 1, 3, 1));
-    BOOST_CHECK(!CalculateSetupCapital(50000000, -1, 1, 3, 1));
-    BOOST_CHECK(!CalculateSetupCapital(50000000, 3, 0, 3, 1));
-    BOOST_CHECK(!CalculateSetupCapital(50000000, 3, 17, 3, 1));
-    BOOST_CHECK(!CalculateSetupCapital(50000000, 3, 1, 17, 1));
+        BOOST_CHECK(!CalculateSetupCapital({fee}, 3, 1, 3, 1));
+    BOOST_CHECK(!CalculateSetupCapital({50000000}, -1, 1, 3, 1));
+    BOOST_CHECK(!CalculateSetupCapital({50000000}, 3, 0, 3, 1));
+    BOOST_CHECK(!CalculateSetupCapital({50000000}, 3, 17, 3, 1));
+    BOOST_CHECK(!CalculateSetupCapital({50000000}, 3, 1, 17, 1));
 }
 
 BOOST_AUTO_TEST_CASE(offer_fee_conflicts_are_model_specific_and_read_only)
@@ -846,6 +867,94 @@ BOOST_AUTO_TEST_CASE(cli_currency_and_percentage_inputs_are_exact_and_retry_inva
     BOOST_CHECK_EQUAL(SetupReadNumber(slots, output, field("target_admission_dgb"), 3), 3);
     BOOST_CHECK(output.str().find("Please try again") != std::string::npos);
 }
+BOOST_AUTO_TEST_CASE(reviewed_offer_remains_bound_through_setup_pause_and_retry)
+{
+    auto snapshot = Snapshot();
+    auto provider = snapshot.find_value("provider");
+    provider.pushKV("settings_present", true);
+    provider.pushKV("provider_id", std::string(64, 'a'));
+    auto previous = SetupDefaultPolicy();
+    previous.pushKV("fee_rate_bps", 75);
+    provider.pushKV("policy", previous);
+    snapshot.pushKV("provider", provider);
+    BOOST_CHECK_THROW(BuildSetupPlan(snapshot, Choices()), std::runtime_error);
+    for (const auto& malformed : {std::string(64, '0'), std::string(64, 'x'), std::string(63, 'a')}) {
+        previous.pushKV("policy_hash", malformed);
+        BOOST_CHECK(!ReviewedProviderPolicyHash(previous));
+    }
+
+    previous.pushKV("policy_hash", std::string(64, 'b'));
+    provider.pushKV("policy", previous);
+    snapshot.pushKV("provider", provider);
+    SetupWorkflow workflow{snapshot, Choices()};
+    auto changed = snapshot;
+    previous.pushKV("policy_hash", std::string(64, 'c'));
+    previous.pushKV("fee_rate_bps", 90);
+    provider.pushKV("policy", previous);
+    changed.pushKV("provider", provider);
+    const auto stale = [](const std::runtime_error& error) {
+        return std::string{error.what()} == "PAYMASTER_PROVIDER_POLICY_CHANGED";
+    };
+    BOOST_CHECK_EXCEPTION(workflow.Observe(changed), std::runtime_error, stale);
+    workflow.Observe(snapshot);
+    const auto pause = workflow.Next().call;
+    BOOST_REQUIRE_EQUAL(pause.method, "stoppaymaster");
+    workflow.AcceptReply(SaveWorkflowStep(pause, snapshot));
+    BOOST_CHECK_EXCEPTION(workflow.Observe(changed), std::runtime_error, stale);
+    workflow.Observe(snapshot);
+    const auto write = workflow.Next().call;
+    BOOST_REQUIRE_EQUAL(write.method, "setpaymasterpolicy");
+    BOOST_REQUIRE_EQUAL(write.params.size(), 2U);
+    BOOST_CHECK_EQUAL(write.params[1].get_str(), std::string(64, 'b'));
+    workflow.Retry();
+    BOOST_CHECK_EXCEPTION(workflow.Observe(changed), std::runtime_error, stale);
+    // A lost successful reply must be reconciled despite the new hash.
+    SaveWorkflowStep(write, snapshot);
+    workflow.Observe(snapshot);
+    const auto safety = workflow.Next().call;
+    BOOST_REQUIRE_EQUAL(safety.method, "setpaymastersafetypolicy");
+    workflow.AcceptReply(SaveWorkflowStep(safety, snapshot));
+    auto latest = snapshot.find_value("provider");
+    auto estimated = latest.find_value("policy");
+    estimated.pushKV("policy_hash", std::string(64, 'e'));
+    estimated.pushKV("estimate_network_fee", true);
+    latest.pushKV("policy", estimated);
+    snapshot.pushKV("provider", latest);
+    BOOST_CHECK_THROW(workflow.Observe(snapshot), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(merchant_offers_require_rpc_before_guided_setup_can_pause_or_change_them)
+{
+    const auto requires_rpc = [](const std::runtime_error& error) {
+        return std::string{error.what()} == "PAYMASTER_MERCHANT_SETUP_REQUIRES_RPC";
+    };
+    for (bool voucher : {true, false}) {
+        auto snapshot = Snapshot();
+        auto provider = snapshot.find_value("provider");
+        provider.pushKV("settings_present", true);
+        provider.pushKV("operation_mode", "automatic");
+        provider.pushKV("running", true);
+        auto policy = SetupDefaultPolicy();
+        UniValue models{UniValue::VARR};
+        models.push_back(voucher ? "sponsored" : "user_paid");
+        policy.pushKV("funding_models", models);
+        policy.pushKV("sponsorship_scope", voucher ? "merchant_voucher" : "merchant_discount");
+        if (voucher) policy.pushKV("fee_rate_bps", 0);
+        provider.pushKV("policy", policy);
+        snapshot.pushKV("provider", provider);
+        const auto defaults = SetupCliDefaults(snapshot);
+        BOOST_CHECK(IsMerchantProviderPolicy(defaults.policy));
+        BOOST_CHECK_EQUAL(UsesRestrictedSponsorshipBudget(defaults.policy), voucher);
+        const auto& active = defaults.safety.find_value(voucher ? "restricted_sponsored" : "user_paid");
+        BOOST_CHECK_GT(active.find_value("maximum_network_fee_per_transaction_satoshis").getInt<int64_t>(), 0);
+        BOOST_CHECK_EQUAL(defaults.safety.find_value("public_sponsored").find_value("maximum_network_fee_per_transaction_satoshis").getInt<int64_t>(), 0);
+        BOOST_CHECK_EXCEPTION(CheckSetupChoices(defaults), std::runtime_error, requires_rpc);
+        BOOST_CHECK_EXCEPTION(BuildSetupPlan(snapshot, Choices()), std::runtime_error, requires_rpc);
+        SetupWorkflow reviewed{Snapshot(), Choices()};
+        BOOST_CHECK_EXCEPTION(reviewed.Observe(snapshot), std::runtime_error, requires_rpc);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(restricted_setup_is_disabled_before_any_mutation)
 {
     auto snapshot = Snapshot();
@@ -1033,10 +1142,14 @@ BOOST_AUTO_TEST_CASE(saved_state_is_checked_after_rpc_success)
     auto snapshot = Snapshot();
     BOOST_CHECK_THROW(CheckSetupSaved(policy_step, snapshot), std::runtime_error);
     auto provider = snapshot.find_value("provider");
-    provider.pushKV("policy", choices.policy);
+    auto policy = choices.policy;
+    provider.pushKV("policy", policy);
+    snapshot.pushKV("provider", provider);
+    BOOST_CHECK_THROW(CheckSetupSaved(policy_step, snapshot), std::runtime_error);
+    policy.pushKV("policy_hash", std::string(64, 'd'));
+    provider.pushKV("policy", policy);
     snapshot.pushKV("provider", provider);
     BOOST_CHECK_NO_THROW(CheckSetupSaved(policy_step, snapshot));
-    auto policy = choices.policy;
     policy.pushKV("fee_rate_bps", 75);
     provider.pushKV("policy", policy);
     snapshot.pushKV("provider", provider);

@@ -222,11 +222,6 @@ bool IsBoundedOptionalString(const UniValue& value, size_t maximum,
          (allow_empty || !value.get_str().empty()));
 }
 
-bool IsMerchantProviderPolicy(const UniValue& policy)
-{
-    return IsEnumString(policy.find_value("sponsorship_scope"), {"merchant_voucher", "merchant_discount"});
-}
-
 bool IsCompleteProviderPolicy(const UniValue& policy)
 {
     const UniValue& models = policy.find_value("funding_models");
@@ -249,7 +244,9 @@ bool IsCompleteProviderPolicy(const UniValue& policy)
         (models.size() != 1 || models[0].get_str() != (UsesRestrictedSponsorshipBudget(policy) ? "sponsored" : "user_paid"))) {
         return false;
     }
-    return (maximum_service_fee.isNull() || maximum_service_fee.isNum()) &&
+    const auto& estimate = policy.find_value("estimate_network_fee");
+    return (estimate.isNull() || estimate.isBool()) &&
+        (maximum_service_fee.isNull() || maximum_service_fee.isNum()) &&
         HasIntFields(policy,
                      {"fee_rate_bps", "min_amount_cents",
                       "max_amount_cents", "quote_ttl"}) &&

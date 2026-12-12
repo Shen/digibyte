@@ -1055,13 +1055,11 @@ bool ProviderOverview::confirmedUserPaid() const
     });
 }
 
-qint64 ProviderOverview::confirmedPaymentFee() const
+DigiDollar::Paymaster::SetupNetworkFee ProviderOverview::confirmedPaymentFee() const
 {
-    if (!snapshotCurrent() || !providerInfoAvailable()) return 0;
-    qint64 value{0};
+    if (!snapshotCurrent() || !providerInfoAvailable()) return {};
     const auto& policy = m_operator_snapshot.find_value("provider").find_value("policy");
-    if (GetInt64Field(policy, "maximum_network_fee_dgb_satoshis", value) && value > 0 && MoneyRange(value)) return value;
-    return 0; // An unavailable observation is not a setup proposal.
+    return DigiDollar::Paymaster::ReadSetupNetworkFee(policy);
 }
 
 QString ProviderOverview::slotStatusText(const QString& name,
