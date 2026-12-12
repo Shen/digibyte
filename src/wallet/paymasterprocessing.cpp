@@ -2865,6 +2865,7 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
             ErrorKind::WALLET,
             error.empty() ? "PAYMASTER_CLIENT_AUTHORIZATION_NOT_ACCEPTED" : error);
     }
+    const bool already_confirmed = session.state == SessionState::CONFIRMED;
     const bool observed_payment = ReconcileConfirmedClientPayment(*wallet, session, attempt);
     // Exact local confirmation has durably completed this payment. Retire its
     // leased response without treating the peer's claim as authority.
@@ -2965,7 +2966,9 @@ ClientResultReceipt ReceivePaymasterResult(WalletContext& context, CWallet& targ
     if (!store.ReconcileClientPaymentHistory(request_id, history_error))
         wallet->WalletLogPrintf("Paymaster client history update deferred: %s\n", history_error);
     PaymentResult result;
-    result.processed = observed_payment || accepted_result.has_value();
+    // Revalidating a retained confirmation protects every poll, but only
+    // consuming a result or settling a previously pending payment is progress.
+    result.processed = accepted_result.has_value() || (observed_payment && (!already_confirmed || receiver.has_value()));
     result.request_id = request_id;
     result.session_id = session.session_id;
     result.provider_id = attempt.provider_id;

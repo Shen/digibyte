@@ -321,6 +321,9 @@ class PaymasterFunctionalHarness:
                     time.sleep(5.1)
                     call_options["retry_transport"] = True
 
+        # A running service may still have its first announcement in flight.
+        # Wait before reserving any client inputs, then use the real request.
+        self.test.wait_until(lambda: bool(self.client.getpaymasteroffers(amount_cents)))
         initial = send()
         assert_equal(initial["request_id"], request_id)
         capacity_seen = False
