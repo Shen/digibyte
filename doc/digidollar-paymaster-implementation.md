@@ -8,7 +8,20 @@ The [client contract](digidollar-paymaster-integration.md) describes application
 The result is an ordinary `DD_TX_TRANSFER`. The client supplies DD inputs and
 the provider contributes DGB network-fee inputs. Each signs only its own inputs
 after checking the complete transaction. Consensus and script checks remain
-unchanged. There is one recipient; mint, redeem and batch sponsorship are absent.
+unchanged. A batch places the authorized recipients first, followed by any DD
+change, a provider fee or carrier successor when required, optional DGB change
+and the DD metadata. Compute the service fee once on the sum.
+
+The signed announcement capability at bit 2 selects canonical batch providers.
+The user-first, provider-first and merchant batch Direct quote versions are
+11, 12 and 13. Their intent versions are 7, 8 and 9 and client order versions
+are 8, 9 and 10. The request hash binds the script-sorted list, signing order
+and any linked session. The version 4 merchant voucher signs separate tariff
+and list commitments. Free vouchers use a zero tariff commitment. Provider
+budget reservations use version 3 for sponsored batches and 4 for paid ones,
+with one miner fee and a bucket per recipient. Direct versions 9 and 10 retain
+the original ordered Regtest format. Single-recipient merchant quotes use
+version 8. Fee replacement and variable network fees retain their own gates.
 
 Amounts are integer DD cents or DGB satoshis. Recipient bounds are
 100..10,000,000 cents and user total is at most 10,000,000 cents. Provider terms

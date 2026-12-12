@@ -3,6 +3,29 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Paymaster funding for sendmanydigidollar (2026-12-12)
+
+The source and tests at `b216675191` were checked in an isolated Windows
+x64 Release build. MSVC project generation and the daemon, CLI, Qt application,
+Boost and Qt test targets succeeded with toolset v143 and Qt 5.15.10.
+All 695 Boost `paymaster_*` cases passed with 130,876 assertions.
+The Qt console redaction case passed. The dependency and shared-path checks
+passed against the approved policy at `baeeed6c61`, as did all seven boundary
+checker fixtures.
+
+Twelve Regtest runs passed. The four [canonical batch scenarios](digidollar-paymaster-testing.md)
+transferred 100 and 401 cents in one transaction from a wallet with zero DGB.
+The public and merchant sponsors charged zero. The public paid and discounted
+merchant cases charged 3 and 6 cents respectively. A competing voucher claim
+was rejected. The checks included CLI replay, wallet reload after provider
+signing, disconnection and reconfirmation of the paid transfer, and one
+provider accounting event. Both single-invoice modes and the ordered legacy
+merchant batch passed. The remaining runs covered `wallet_paymaster_rpc.py`
+and ordinary DigiDollar transfer, amount units, caps and activation gating.
+
+Mainnet coverage used the genesis hash in offline protocol checks. No public
+network payments or cross-platform release certification were performed.
+
 ## Opt-in replacement template and relay (2026-12-11)
 
 The focused transaction-builder tests cover construction of two consecutive

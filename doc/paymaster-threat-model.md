@@ -19,7 +19,11 @@ The GUI cannot grant authority by displaying an offer or clearing a form.
 
 ## What each observer can see
 
-These are the existing public user-paid and sponsored single-transfer paths.
+For a batch, each authenticated quote provider sees the entire group and
+the transaction links all recipients publicly. The voucher and tariff remain
+private to the merchant, payer and provider. The invoice URI carries commitments
+and the aggregate amount. The Qt console filters voucher issuance and both
+send commands. Keep private voucher arguments out of shell history.
 Funding mode changes the DD outputs and provider inputs. Both modes use the
 same Direct authentication, quote and signature sequence.
 

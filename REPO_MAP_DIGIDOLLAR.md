@@ -647,7 +647,7 @@ Ordinary DD consensus/history checks remain authoritative. See
     RC32+); its optional Paymaster exact-outflow mode can deduct the rounded
     service fee from a fixed gross amount and atomically bind all ordinary
     spendable DD for an explicit wallet sweep
-  - `sendmanydigidollar()` → sends DD to multiple recipients in one transaction (RC32+, commit `9143bed9b9`)
+  - `sendmanydigidollar()` → sends DD to multiple recipients in one transaction with wallet DGB or [Paymaster funding](doc/digidollar-paymaster-integration.md#batch-payments)
   - `redeemdigidollar()` → redeems DD to unlock DGB collateral
   - `listdigidollarpositions()` → lists all collateral positions and minted DD
 - **Address Management:**

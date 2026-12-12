@@ -1,9 +1,9 @@
 # Paymaster client integration contract
 
 Integration version is 1. Use authenticated local wallet RPC and inspect
-`getpaymasterclientinfo` from the selected build. Paymaster supports one DD
-recipient per `senddigidollar` payment. `sendmanydigidollar` funds fees from
-the sending wallet.
+`getpaymasterclientinfo` from the selected build. Use `senddigidollar` for a single
+recipient and `sendmanydigidollar` for a group paid in one transaction. Both
+accept Paymaster funding on networks with active DigiDollar, including Mainnet.
 
 Examples target Mainnet. Before preparing an order, verify `network` is `main`
 and `genesis_hash` from `getpaymasterclientinfo` matches the intended chain.
@@ -39,7 +39,48 @@ changed manual selection ends wallet emptying and invalidates the offer preview;
 the entered amount and fee deduction stay visible for review. Canceling the
 input dialog preserves the draft. An existing request retains its original order.
 
-### Provider-first signing on Regtest
+### Batch payments
+
+```text
+sendmanydigidollar "" amounts [comment] [selected_inputs] [amount_unit] [options]
+```
+
+Omitting `options` pays the miner from the wallet's DGB. To use a Paymaster,
+pass the same fee mode, request UUID, fee cap, privacy, selection, signing order
+and optional provider/offer pair as for a single payment. Verify the wallet
+reports `maximum_batch_recipients` and check `merchant_voucher_models` for
+invoice support. Use `fee_mode="paymaster"` to require provider funding.
+`auto` checks funding for the whole batch. With suitable DGB inputs,
+the wallet requires an explicit direct send. Use
+`getpaymasteroffers 501 '{"batch":true}'` to preview public providers for a
+total of 501 cents. For an exact selection, include both
+`preferred_provider_id` and `preferred_offer_id` from the same offer.
+
+Example JSON-RPC parameters for preparation, with placeholder addresses:
+
+```json
+["", {"DD_FIRST":100,"DD_SECOND":401}, "", null, "cents",
+ {"fee_mode":"paymaster","request_id":"550e8400-e29b-41d4-a716-446655442520",
+  "maximum_paymaster_fee_cents":3,"signing_order":"provider_first"}]
+```
+
+The wallet orders distinct output scripts by their bytes. Check every
+`address`, `amount_cents` and `vout` in `resume_order.recipients`, the chosen
+provider, `network_fee_satoshis`, `service_fee_cents` and `user_total_cents`.
+At 50 basis points, 501 cents plus the rounded 3-cent fee costs 504 cents.
+A sponsored payment costs 501 cents. The payer always adds the single fee.
+Batch requests reject fee subtraction and wallet sweeps. The maximum is
+`maximum_batch_recipients` (32), subject to the DD metadata limit with change
+and fee outputs. A one-entry map follows the single-payment contract.
+
+Poll with the same arguments. After review, repeat with the returned
+`authorization_commitment`. Use the existing publication and recovery actions
+for the selected signing order. Reordering the JSON keys resumes the order.
+Changing an amount or destination needs a new request and approval. Reconcile
+every output against the same confirmed `txid`. Each contacted quote provider
+learns the complete recipient group.
+
+### Provider-first signing
 
 Select `signing_order="provider_first"` in the intent passed to
 `requestpaymasterquote`. Supply the exact selected DD inputs.
@@ -48,9 +89,9 @@ Once the wallet returns a validated quote, pass its original unsigned
 Repeat with the same arguments while waiting for the authenticated response.
 When the call returns `processed=true`, its `psbt` contains the retained
 provider witnesses only. Receipt of those witnesses leaves the transaction
-unpublished. The default `user_first` workflow remains available on Regtest.
+unpublished. Public offers also support the default `user_first` workflow.
 
-A merchant voucher issuer on Regtest uses `sponsorship_scope="merchant_voucher"`
+A merchant voucher issuer uses `sponsorship_scope="merchant_voucher"`
 with sponsored funding and finite `restricted_sponsored` safety limits. The
 provider signs vouchers with `issuemerchantpaymastervoucher` for an exact DD
 address, amount and invoice commitment. Its signed directory entry advertises
@@ -63,7 +104,7 @@ covers the provider's quoted miner fee up to the signed ceiling. If the
 provider has signed, the customer can publish through the same provider-first
 action even after the provider disconnects.
 
-For a discounted customer tariff on Regtest, configure
+For a discounted customer tariff, configure
 `sponsorship_scope="merchant_discount"` with `user_paid` funding. The policy
 rate is the reference rate. The tariff halves it and rounds down to the next
 multiple of ten basis points. The existing DD fee calculation rounds up to
@@ -90,8 +131,18 @@ Pass the same address and cent amount as the link and supply `invoice_uri` and
 returned terms, then repeat the exact request with its
 `authorization_commitment`.
 
-In DigiByte-Qt, open the DigiDollar receive request and choose **Show merchant
-invoice QR…**. Paste the `invoice_uri` returned by the issuance RPC. Share the
+For a merchant batch, supply `recipients` as an array of
+`{"address":"DD_FIRST","amount_cents":100}` entries to
+`issuemerchantpaymastervoucher`. The default `batch_format="canonical"`
+returns a link with an empty address and a mandatory `req-pm-batch` hash.
+Deliver the address-to-amount map and private voucher separately. Use the
+invoice options above with `sendmanydigidollar` and the matching map. The
+voucher fixes the issuer, invoice, network, list, amount and fee ceilings.
+Only the issuing provider can honor it. Submit batch links via RPC.
+The single-address Qt form rejects them.
+
+For a single invoice in DigiByte-Qt, open the DigiDollar receive request
+and choose **Show merchant invoice QR…**. Paste the `invoice_uri` returned by the issuance RPC. Share the
 QR or copied link and deliver the voucher privately. In the DigiDollar send
 form, paste the link with the address paste button. The operating system can
 also deliver the link to DigiByte-Qt. Configure that scheme association on the
@@ -106,9 +157,9 @@ On Regtest, a sponsored `requestpaymasterquote` can carry an ordered
 `recipients` array of `{address, amount_cents}` entries. Supply
 `signing_order: provider_first` and the selected DD inputs. Public batches use
 an exact `offer_id`. Merchant batches use an `invoice_commitment` and the
-private voucher from `issuemerchantpaymastervoucher`, issued for the same
-ordered recipients. Both use zero DD service fee and a maximum total of
-100,000 DD. The session returns the bound amounts under
+private voucher from `issuemerchantpaymastervoucher`, issued with
+`batch_format="ordered"` for the same ordered recipients. Both
+use zero DD service fee and a maximum total of 100,000 DD. The session returns the bound amounts under
 `resume_order.recipients` with each expected output index. Use
 `payment_confirmed` and the session `txid` to reconcile the whole payment.
 
@@ -435,7 +486,7 @@ promise funds, provider capacity or additional Tor prerequisites. A changing
 tip can produce temporary not-ready snapshots. Locked wallets can perform
 only unsigned steps that do not need input-control proofs.
 
-Available sponsorship scope is public. New restricted policies, descriptors,
+Public offer discovery excludes merchant vouchers. New legacy restricted policies, descriptors,
 requests and first authorization fail with
 `PAYMASTER_RESTRICTED_SPONSORSHIP_DISABLED`. Legacy records remain readable
 for already accepted transfers/recovery.
