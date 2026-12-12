@@ -379,11 +379,14 @@ Core's own durable idempotency and authorization checks.
 ## Response handling for applications
 
 Use authenticated RPC or the CLI to read full results. The Qt RPC console
-hides arguments, replies and errors for commands that can carry payment
+hides arguments, result data and error details for commands that can carry payment
 artifacts, including `getdigidollarsendsession`, `resolvepaymastersession`,
 `submitpaymasterdigidollar`, `processpaymastersubmits` and
 `processpaymasterresult`. The summary in `listdigidollarsendsessions`
-remains visible.
+remains visible. The console distinguishes RPC completion from failure and
+may show a numeric error code. Completion alone says nothing about settlement.
+These protections apply to nested calls too. Direct ordinary wallet calls
+such as `encryptwallet` still show successful replies, including backup warnings.
 
 The table describes the normalized send/session view, not every low-level RPC
 response. Do not deserialize a quote or a recovery envelope as a send result.

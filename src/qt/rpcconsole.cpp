@@ -73,29 +73,26 @@ const struct {
 
 namespace {
 
-// Do not add commands carrying private keys or other spend-authorizing
-// capabilities to the console transcript or history.
-const QStringList historyFilter = QStringList()
-                                  << "importprivkey"
-                                  << "importmulti"
-                                  << "sethdseed"
-                                  << "signmessagewithprivkey"
-                                  << "signrawtransactionwithkey"
-                                  // Arguments or results can carry a voucher, signed PSBT, replacement
-                                  // approval or transaction, including replies to a session lookup.
-                                  << "requestpaymasterquote"
-                                  << "senddigidollar"
-                                  << "sendmanydigidollar"
-                                  << "issuemerchantpaymastervoucher"
-                                  << "walletprocesspaymasterpsbt"
-                                  << "submitpaymasterdigidollar"
-                                  << "processpaymastersubmits"
-                                  << "processpaymasterresult"
-                                  << "getdigidollarsendsession"
-                                  << "resolvepaymastersession"
-                                  << "walletpassphrase"
-                                  << "walletpassphrasechange"
-                                  << "encryptwallet";
+// Keep private keys and passphrases out of history and error messages. Direct
+// successes include useful results such as signatures and backup instructions.
+const QStringList sensitiveInputs{
+    "importprivkey", "sethdseed", "signmessagewithprivkey", "signrawtransactionwithkey",
+    "walletpassphrase", "walletpassphrasechange", "encryptwallet",
+};
+
+// Also suppress the result. importmulti embeds per-entry errors in a successful
+// reply. Paymaster replies can contain vouchers, PSBTs or signed transactions.
+const QStringList sensitiveInputsAndResults{
+    "importmulti", "requestpaymasterquote", "senddigidollar", "sendmanydigidollar",
+    "issuemerchantpaymastervoucher", "walletprocesspaymasterpsbt", "submitpaymasterdigidollar",
+    "processpaymastersubmits", "processpaymasterresult", "getdigidollarsendsession",
+    "resolvepaymastersession",
+};
+
+struct ConsoleRedaction {
+    bool hide_errors{false};
+    bool hide_result{false};
+};
 }
 
 /* Object for executing console RPC commands in a separate thread.
@@ -106,8 +103,7 @@ class RPCExecutor : public QObject
 public:
     explicit RPCExecutor(interfaces::Node& node) : m_node(node) {}
 
-public Q_SLOTS:
-    void request(const QString &command, const WalletModel* wallet_model);
+    void request(const QString& command, const WalletModel* wallet_model, ConsoleRedaction redaction);
 
 Q_SIGNALS:
     void reply(int category, const QString &command);
@@ -216,9 +212,10 @@ public:
  * @param[in]    strCommand  Command line to split
  * @param[in]    fExecute    set true if you want the command to be executed
  * @param[out]   pstrFilteredOut  Command line, filtered to remove any sensitive data
+ * @param[out]   redaction  Which parts of the reply must be withheld from the console
  */
-
-bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strResult, const std::string &strCommand, const bool fExecute, std::string * const pstrFilteredOut, const WalletModel* wallet_model)
+static bool ParseConsoleCommand(interfaces::Node* node, std::string& strResult, const std::string& strCommand, bool fExecute,
+                                std::string* pstrFilteredOut, const WalletModel* wallet_model, ConsoleRedaction& redaction)
 {
     std::vector< std::vector<std::string> > stack;
     stack.emplace_back();
@@ -243,13 +240,23 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     std::vector<std::pair<size_t, size_t>> filter_ranges;
 
     auto add_to_current_stack = [&](const std::string& strArg) {
-        if (stack.back().empty() && (!nDepthInsideSensitive) && historyFilter.contains(QString::fromStdString(strArg), Qt::CaseInsensitive)) {
-            nDepthInsideSensitive = 1;
-            filter_begin_pos = chpos;
-        }
         // Make sure stack is not empty before adding something
         if (stack.empty()) {
             stack.emplace_back();
+        }
+        if (stack.back().empty()) {
+            const auto method = QString::fromStdString(strArg);
+            const bool hide_result = sensitiveInputsAndResults.contains(method, Qt::CaseInsensitive);
+            if (hide_result || sensitiveInputs.contains(method, Qt::CaseInsensitive)) {
+                redaction.hide_errors = true;
+                // Inspect every method, even inside an already filtered range.
+                // An outer RPC can reflect a nested result in arbitrary form.
+                if (hide_result || stack.size() > 1) redaction.hide_result = true;
+                if (!nDepthInsideSensitive) {
+                    nDepthInsideSensitive = 1;
+                    filter_begin_pos = chpos;
+                }
+            }
         }
         stack.back().push_back(strArg);
     };
@@ -266,6 +273,7 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     };
 
     std::string strCommandTerminated = strCommand;
+    if (strCommandTerminated.empty()) return false;
     if (strCommandTerminated.back() != '\n')
         strCommandTerminated += "\n";
     for (chpos = 0; chpos < strCommandTerminated.size(); ++chpos)
@@ -371,6 +379,7 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
                     }
                     if ((ch == ')' || ch == '\n') && stack.size() > 0)
                     {
+                        if (stack.back().empty()) throw std::runtime_error("Invalid Syntax");
                         if (fExecute) {
                             // Convert argument list to JSON objects in method-dependent way,
                             // and pass it along with the method name to the dispatcher.
@@ -439,6 +448,8 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
             assert(!stack.empty());
             close_out_params();
         }
+        // Never put an incomplete sensitive invocation into history.
+        if (nDepthInsideSensitive) return false;
         *pstrFilteredOut = strCommand;
         for (auto i = filter_ranges.rbegin(); i != filter_ranges.rend(); ++i) {
             pstrFilteredOut->replace(i->first, i->second - i->first, "(…)");
@@ -460,7 +471,14 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     }
 }
 
-void RPCExecutor::request(const QString &command, const WalletModel* wallet_model)
+bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string& result, const std::string& command, bool execute,
+                                     std::string* filtered, const WalletModel* wallet_model)
+{
+    ConsoleRedaction redaction;
+    return ParseConsoleCommand(node, result, command, execute, filtered, wallet_model, redaction);
+}
+
+void RPCExecutor::request(const QString& command, const WalletModel* wallet_model, ConsoleRedaction redaction)
 {
     try
     {
@@ -495,24 +513,28 @@ void RPCExecutor::request(const QString &command, const WalletModel* wallet_mode
             return;
         }
 
-        Q_EMIT reply(RPCConsole::CMD_REPLY, QString::fromStdString(result));
+        Q_EMIT reply(RPCConsole::CMD_REPLY, redaction.hide_result ? QString{} : QString::fromStdString(result));
     }
     catch (UniValue& objError)
     {
         try // Nice formatting for standard-format error
         {
             int code = objError.find_value("code").getInt<int>();
+            if (redaction.hide_errors) {
+                Q_EMIT reply(RPCConsole::CMD_ERROR, RPCConsole::tr("RPC failed (code %1).").arg(code));
+                return;
+            }
             std::string message = objError.find_value("message").get_str();
             Q_EMIT reply(RPCConsole::CMD_ERROR, QString::fromStdString(message) + " (code " + QString::number(code) + ")");
         }
         catch (const std::runtime_error&) // raised when converting to invalid type, i.e. missing code or message
-        {   // Show raw JSON object
-            Q_EMIT reply(RPCConsole::CMD_ERROR, QString::fromStdString(objError.write()));
+        {
+            Q_EMIT reply(RPCConsole::CMD_ERROR, redaction.hide_errors ? RPCConsole::tr("RPC failed.") : QString::fromStdString(objError.write()));
         }
     }
     catch (const std::exception& e)
     {
-        Q_EMIT reply(RPCConsole::CMD_ERROR, QString("Error: ") + QString::fromStdString(e.what()));
+        Q_EMIT reply(RPCConsole::CMD_ERROR, redaction.hide_errors ? RPCConsole::tr("RPC failed.") : QString("Error: ") + QString::fromStdString(e.what()));
     }
 }
 
@@ -1069,9 +1091,10 @@ void RPCConsole::on_lineEdit_returnPressed()
     }
 
     std::string strFilteredCmd;
+    ConsoleRedaction redaction;
     try {
         std::string dummy;
-        if (!RPCParseCommandLine(nullptr, dummy, cmd.toStdString(), false, &strFilteredCmd)) {
+        if (!ParseConsoleCommand(nullptr, dummy, cmd.toStdString(), false, &strFilteredCmd, nullptr, redaction)) {
             // Failed to parse command, so we cannot even filter it for the history
             throw std::runtime_error("Invalid command line");
         }
@@ -1111,12 +1134,10 @@ void RPCConsole::on_lineEdit_returnPressed()
     //: A console message indicating an entered command is currently being executed.
     message(CMD_REPLY, tr("Executing…"));
     m_is_executing = true;
-    // Sensitive RPCs can echo a PSBT or another spend-authorizing artifact in
-    // their result. Redact the reply as well as the invocation and history.
-    m_hide_current_reply = strFilteredCmd != cmd.toStdString();
+    m_hide_current_reply = redaction.hide_result;
 
-    QMetaObject::invokeMethod(m_executor, [this, cmd, wallet_model] {
-        m_executor->request(cmd, wallet_model);
+    QMetaObject::invokeMethod(m_executor, [this, cmd, wallet_model, redaction] {
+        m_executor->request(cmd, wallet_model, redaction);
     });
 
     cmd = QString::fromStdString(strFilteredCmd);
@@ -1167,7 +1188,10 @@ void RPCConsole::startExecutor()
         // Remove "Executing…" message.
         ui->messagesWidget->undo();
         if (m_hide_current_reply) {
-            message(CMD_REPLY, tr("Sensitive command result hidden."));
+            // Only a fixed failure message and optional numeric code can reach
+            // this point. A completed RPC does not imply a settled payment.
+            const auto status = category == CMD_ERROR ? command : tr("RPC completed.");
+            message(category, status + " " + tr("Sensitive command result hidden."));
         } else {
             message(category, command);
         }

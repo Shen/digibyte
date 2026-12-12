@@ -11,6 +11,7 @@
 #include <consensus/digidollar.h>
 #include <digidollar/scripts.h>
 #include <interfaces/chain.h>
+#include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <key_io.h>
 #include <node/interface_ui.h>
@@ -47,6 +48,7 @@
 #include <support/allocators/secure.h>
 #include <test/util/setup_common.h>
 #include <timedata.h>
+#include <util/message.h>
 #include <util/strencodings.h>
 #include <validation.h>
 #include <wallet/ddcoincontrol.h>
@@ -123,6 +125,7 @@
 #include <QThread>
 #include <QTreeWidget>
 #include <QTemporaryDir>
+#include <QTextEdit>
 #include <QtTest/QtTestWidgets>
 #include <QtWidgets/qtestsupport_widgets.h>
 
@@ -640,8 +643,9 @@ UniValue FinanceTestSnapshot()
 
 void PaymasterWidgetTests::paymasterBatchConsoleRedaction()
 {
-    for (const std::string command : {"sendmanydigidollar", "issuemerchantpaymastervoucher",
-                                      "submitpaymasterdigidollar", "processpaymasterresult",
+    for (const std::string command : {"requestpaymasterquote", "senddigidollar", "sendmanydigidollar",
+                                      "issuemerchantpaymastervoucher", "walletprocesspaymasterpsbt",
+                                      "submitpaymasterdigidollar", "processpaymastersubmits", "processpaymasterresult",
                                       "getdigidollarsendsession", "resolvepaymastersession"}) {
         const std::string input = "help(" + command + "(SYNTHETIC_VOUCHER))";
         std::string result, filtered;
@@ -657,6 +661,100 @@ void PaymasterWidgetTests::paymasterBatchConsoleRedaction()
     QVERIFY(filtered == "listdigidollarsendsessions");
     QVERIFY(RPCConsole::RPCParseCommandLine(nullptr, result, "getblockcount", false, &filtered));
     QVERIFY(filtered == "getblockcount");
+    QVERIFY(!RPCConsole::RPCParseCommandLine(nullptr, result, "walletpassphrase(echo(SYNTHETIC_SECRET", false, &filtered));
+
+    TestChain100Setup test;
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-console");
+    loader->registerRpcs();
+
+    // RPC dispatch is case-sensitive, but redaction is case-insensitive. Use a
+    // scoped alias to return a known secret without creating a live session.
+    const CRPCCommand session{"test", "GETDIGIDOLLARSENDSESSION",
+        [](const JSONRPCRequest& request, UniValue& out, bool) {
+            if (!request.params.empty()) {
+                const auto& argument = request.params[0].get_str();
+                if (argument == "SYNTHETIC_ERROR") throw JSONRPCError(RPC_INVALID_PARAMETER, "SYNTHETIC_REFLECTED_ERROR");
+                if (argument == "SYNTHETIC_NO_CODE") throw UniValue{"SYNTHETIC_UNSTRUCTURED_ERROR"};
+            }
+            out = UniValue{"SYNTHETIC_SIGNED_RESULT"};
+            return true;
+        }, {}, 0};
+    const auto session_handler = test.m_node.chain->handleRpc(session);
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    auto& context = *loader->context();
+    AddWallet(context, wallet);
+    RPCConsole console(m_node, gui.platformStyle.get(), nullptr);
+    struct Cleanup {
+        RPCConsole& console;
+        WalletContext& context;
+        const std::shared_ptr<wallet::CWallet>& wallet;
+        ~Cleanup()
+        {
+            console.setClientModel(nullptr);
+            RemoveWallet(context, wallet, std::nullopt);
+        }
+    } cleanup{console, context, wallet};
+    console.setClientModel(gui.clientModel.get());
+    console.addWallet(gui.walletModel.get());
+    auto* input = console.findChild<QLineEdit*>("lineEdit");
+    auto* transcript = console.findChild<QTextEdit*>("messagesWidget");
+    QVERIFY(input && input->isEnabled() && transcript);
+    const auto key = QString::fromStdString(EncodeSecret(test.coinbaseKey));
+    const auto run = [&](const QString& command, const QString& history, const QString& expected, bool error = false) {
+        console.clear();
+        input->setText(command);
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_VERIFY2_WITH_TIMEOUT(transcript->toPlainText().contains(expected), qPrintable(history), 10000);
+        QCOMPARE(transcript->toHtml().contains(QStringLiteral("src=\"cmd-error\"")), error);
+        QVERIFY(!transcript->toPlainText().contains("SYNTHETIC_"));
+        QVERIFY(!transcript->toPlainText().contains(key));
+        QTest::keyClick(input, Qt::Key_Up);
+        QCOMPARE(input->text(), history);
+    };
+
+    // A wallet backup warning, a rejected password change and a successful
+    // retry must remain distinguishable without repeating either passphrase.
+    run("encryptwallet SYNTHETIC_OLD", "encryptwallet(…)", "You need to make a new backup.");
+    QVERIFY(wallet->IsCrypted() && wallet->IsLocked());
+    run("walletpassphrasechange SYNTHETIC_WRONG SYNTHETIC_NEW", "walletpassphrasechange(…)", "RPC failed (code -14).", true);
+    run("walletpassphrasechange SYNTHETIC_OLD SYNTHETIC_NEW", "walletpassphrasechange(…)", "null");
+    QVERIFY(wallet->Unlock(SecureString{"SYNTHETIC_NEW"}));
+    QVERIFY(wallet->Lock());
+
+    std::string signature;
+    QVERIFY(MessageSign(test.coinbaseKey, "ordinary", signature));
+    run(QStringLiteral("signmessagewithprivkey %1 ordinary").arg(key), "signmessagewithprivkey(…)", QString::fromStdString(signature));
+    const auto& funding = *test.m_coinbase_txns.front();
+    CMutableTransaction spend;
+    spend.vin.emplace_back(COutPoint{funding.GetHash(), 0});
+    spend.vout.push_back(funding.vout.front());
+    spend.vout.front().nValue -= 1000;
+    run(QStringLiteral("signrawtransactionwithkey %1 '[\"%2\"]'").arg(QString::fromStdString(EncodeHexTx(CTransaction{spend})), key),
+        "signrawtransactionwithkey(…)", "\"complete\": true");
+
+    const QString hidden{"RPC completed. Sensitive command result hidden."};
+    run("GETDIGIDOLLARSENDSESSION", "GETDIGIDOLLARSENDSESSION(…)", hidden);
+    // Classification must not depend on the filtered text differing from the input.
+    run("GETDIGIDOLLARSENDSESSION(…)", "GETDIGIDOLLARSENDSESSION(…)", hidden);
+    run("echo(GETDIGIDOLLARSENDSESSION(SYNTHETIC_INPUT))", "echo(GETDIGIDOLLARSENDSESSION(…))", hidden);
+    run(QStringLiteral("signmessagewithprivkey(%1,GETDIGIDOLLARSENDSESSION())").arg(key), "signmessagewithprivkey(…)", hidden);
+    run(QStringLiteral("GETDIGIDOLLARSENDSESSION(signmessagewithprivkey(%1,ordinary))").arg(key), "GETDIGIDOLLARSENDSESSION(…)", hidden);
+    run(QStringLiteral("echo(signmessagewithprivkey(%1,ordinary))").arg(key), "echo(signmessagewithprivkey(…))", hidden);
+    QVERIFY(!transcript->toPlainText().contains(QString::fromStdString(signature)));
+    run("echo(GETDIGIDOLLARSENDSESSION(SYNTHETIC_ERROR))", "echo(GETDIGIDOLLARSENDSESSION(…))",
+        "RPC failed (code -8). Sensitive command result hidden.", true);
+    run("GETDIGIDOLLARSENDSESSION SYNTHETIC_NO_CODE", "GETDIGIDOLLARSENDSESSION(…)",
+        "RPC failed. Sensitive command result hidden.", true);
+    run("sendmanydigidollar recipient SYNTHETIC_BAD_JSON", "sendmanydigidollar(…)",
+        "RPC failed. Sensitive command result hidden.", true);
+    // Neither the previous command's error nor its suppression applies here.
+    run("getblockchaininfo()[chain]", "getblockchaininfo()[chain]", "regtest");
+    run("getblockhash 999999", "getblockhash 999999", "Block height out of range (code -8)", true);
 }
 
 void PaymasterWidgetTests::paymasterLiquidityPolicyDefaultsAndApprovalGuard()
