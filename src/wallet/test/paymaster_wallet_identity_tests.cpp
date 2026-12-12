@@ -4858,6 +4858,11 @@ BOOST_AUTO_TEST_CASE(v5_capacity_proof_survives_reload_replay_and_atomic_release
     CheckCapacityProofReservationLifecycle(*this, LEGACY_DIRECT_PROTOCOL_VERSION);
 }
 
+BOOST_AUTO_TEST_CASE(provider_first_capacity_survives_reload_drain_replay_and_release)
+{
+    CheckCapacityProofReservationLifecycle(*this, PROVIDER_FIRST_DIRECT_PROTOCOL_VERSION);
+}
+
 BOOST_AUTO_TEST_CASE(capacity_expiry_failed_commit_preserves_checkpoint_guard)
 {
     CheckCapacityProofReservationLifecycle(*this, DigiDollar::Paymaster::PROTOCOL_VERSION, true);

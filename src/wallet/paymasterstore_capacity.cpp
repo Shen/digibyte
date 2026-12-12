@@ -81,25 +81,6 @@ bool DecodeCanonicalCapacityRequest(const std::vector<unsigned char>& bytes,
     }
 }
 
-uint256 GetPersistedCapacityRequestHash(const PaymasterCapacityProof& proof)
-{
-    PaymasterCapacityRequest request;
-    request.version = proof.version;
-    request.genesis_hash = proof.genesis_hash;
-    request.provider_id = proof.provider_id;
-    request.request_id = proof.request_id;
-    request.session_id = proof.session_id;
-    request.client_nonce = proof.client_nonce;
-    request.funding_model = proof.funding_model;
-    request.requires_carrier = proof.requires_carrier;
-    request.requested_slots = static_cast<uint16_t>(proof.liquidity_slots.size());
-    request.created_at = proof.created_at;
-    request.expires_at = proof.expires_at;
-    CDataStream stream{SER_NETWORK, ::PROTOCOL_VERSION};
-    stream << request;
-    return Hash(MakeUCharSpan(stream));
-}
-
 PaymasterCapacityRequest GetPersistedCapacityRequest(
     const PaymasterCapacityProof& proof)
 {
@@ -124,6 +105,46 @@ uint256 GetPersistedCapacitySessionKey(const PaymasterCapacityProof& proof)
     HashWriter hasher = TaggedHash("DigiByte Paymaster Capacity Session v1");
     hasher << proof.provider_id << proof.request_id << proof.session_id;
     return hasher.GetSHA256();
+}
+
+bool ReadBoundProviderCapacity(WalletBatch& batch, const ProviderIdentityRecord& identity,
+                               const uint256& expected_genesis, const uint256& request_hash,
+                               const std::vector<unsigned char>& encoded, PaymasterCapacityRequest& request,
+                               PaymasterCapacityProof& proof, std::string& error)
+{
+    if (!DecodeCanonicalCapacityProof(encoded, proof)) {
+        error = "PAYMASTER_CAPACITY_RESPONSE_ENCODING";
+        return false;
+    }
+    request = GetPersistedCapacityRequest(proof);
+    const auto order{SigningOrderForDirectVersion(request.version)};
+    if (!DirectVersionMatchesSigningOrder(request.version, order)) {
+        error = PersistedVersionError("PaymasterCapacityProof", request.version,
+                                      DigiDollar::Paymaster::PROTOCOL_VERSION, "PAYMASTER_INVALID_PERSISTED_CAPACITY_PROOF");
+        return false;
+    }
+    std::string validation_error;
+    if (request_hash != Hash(CanonicalBytes(request)) ||
+        request.genesis_hash != expected_genesis ||
+        proof.provider_id != identity.provider_id || proof.created_at <= 0 ||
+        !ValidateCapacityRequestEnvelope(request, expected_genesis, proof.created_at, order,
+                                         validation_error) ||
+        !ValidateCapacityProofEnvelope(proof, request, proof.created_at, order, validation_error) ||
+        !identity.identity_key.IsFullyValid() ||
+        GetPaymasterId(identity.identity_key) != identity.provider_id ||
+        !identity.identity_key.VerifySchnorr(
+            GetCapacityProofSignatureHash(proof), proof.identity_signature)) {
+        error = validation_error.empty() ? "PAYMASTER_CAPACITY_RESPONSE_BINDING_MISMATCH" : std::move(validation_error);
+        return false;
+    }
+    uint256 proof_nonce_hash, proof_session_hash;
+    if (batch.ReadPaymasterCapacityNonceWithStatus(proof.client_nonce, proof_nonce_hash) != DatabaseReadStatus::FOUND ||
+        batch.ReadPaymasterCapacitySessionWithStatus(GetPersistedCapacitySessionKey(proof), proof_session_hash) != DatabaseReadStatus::FOUND ||
+        proof_nonce_hash != request_hash || proof_session_hash != request_hash) {
+        error = "PAYMASTER_CAPACITY_RESPONSE_INDEX_MISMATCH";
+        return false;
+    }
+    return true;
 }
 
 // A capacity proof is useful only for the request and pool resources to which
@@ -201,34 +222,12 @@ ProviderCapacityProofStatus ReadProviderCapacityRequestForContinuationWithStatus
         return ProviderCapacityProofStatus::READ_ERROR;
     }
 
-    if (!DecodeCanonicalCapacityProof(encoded, proof)) {
-        error = "PAYMASTER_CAPACITY_RESPONSE_ENCODING";
+    if (!ReadBoundProviderCapacity(batch, identity, expected_genesis, request_hash, encoded, request, proof, error)) {
         return ProviderCapacityProofStatus::READ_ERROR;
     }
-    request = GetPersistedCapacityRequest(proof);
-    const auto order{SigningOrderForDirectVersion(request.version)};
-    std::string validation_error;
-    if (request_hash != GetPersistedCapacityRequestHash(proof) ||
-        request_hash != Hash(CanonicalBytes(request)) ||
-        request.genesis_hash != expected_genesis ||
-        proof.provider_id != provider_id || proof.created_at <= 0 ||
-        !ValidateCapacityRequestEnvelope(request, expected_genesis, proof.created_at, order,
-                                         validation_error) ||
-        !ValidateCapacityProofEnvelope(proof, request, proof.created_at, order, validation_error) ||
-        !identity.identity_key.IsFullyValid() ||
-        GetPaymasterId(identity.identity_key) != provider_id ||
-        !identity.identity_key.VerifySchnorr(
-            GetCapacityProofSignatureHash(proof), proof.identity_signature)) {
-        error = validation_error.empty() ? "PAYMASTER_CAPACITY_RESPONSE_BINDING_MISMATCH" : std::move(validation_error);
-        return ProviderCapacityProofStatus::READ_ERROR;
-    }
-    uint256 proof_nonce_hash, proof_session_hash;
     if ((nonce_status == DatabaseReadStatus::FOUND && proof.client_nonce != client_nonce) ||
         (nonce_status == DatabaseReadStatus::NOT_FOUND &&
-         (proof.request_id != request_id || proof.session_id != session_id)) ||
-        batch.ReadPaymasterCapacityNonceWithStatus(proof.client_nonce, proof_nonce_hash) != DatabaseReadStatus::FOUND ||
-        batch.ReadPaymasterCapacitySessionWithStatus(GetPersistedCapacitySessionKey(proof), proof_session_hash) != DatabaseReadStatus::FOUND ||
-        proof_nonce_hash != request_hash || proof_session_hash != request_hash) {
+         (proof.request_id != request_id || proof.session_id != session_id))) {
         error = "PAYMASTER_CAPACITY_RESPONSE_INDEX_MISMATCH";
         return ProviderCapacityProofStatus::READ_ERROR;
     }
@@ -256,6 +255,7 @@ ProviderCapacityProofStatus ReadProviderCapacityRequestForContinuationWithStatus
         error = "PAYMASTER_CAPACITY_ADMISSION_EXPIRED";
         return ProviderCapacityProofStatus::EXPIRED;
     }
+    const auto order{SigningOrderForDirectVersion(request.version)};
     if (!ValidateCapacityRequestEnvelope(request, expected_genesis, now, order, error) ||
         !ValidateCapacityProofEnvelope(proof, request, now, order, error)) {
         // An intact artifact that is not yet valid can reflect a local clock

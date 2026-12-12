@@ -2531,47 +2531,9 @@ bool PaymasterStore::ExpireProviderCapacityReservations(
 
     for (const auto& [request_hash, response] : responses) {
         PaymasterCapacityProof proof;
-        if (!DecodeCanonicalCapacityProof(response, proof) ||
-            proof.created_at <= 0 || proof.expires_at <= proof.created_at) {
-            error = "PAYMASTER_CAPACITY_RESPONSE_ENCODING";
-            return false;
-        }
-
         PaymasterCapacityRequest request;
-        request.version = proof.version;
-        request.genesis_hash = proof.genesis_hash;
-        request.provider_id = proof.provider_id;
-        request.request_id = proof.request_id;
-        request.session_id = proof.session_id;
-        request.client_nonce = proof.client_nonce;
-        request.funding_model = proof.funding_model;
-        request.requires_carrier = proof.requires_carrier;
-        request.requested_slots = static_cast<uint16_t>(proof.liquidity_slots.size());
-        request.created_at = proof.created_at;
-        request.expires_at = proof.expires_at;
-        std::string validation_error;
-        if (GetPersistedCapacityRequestHash(proof) != request_hash ||
-            proof.genesis_hash != Params().GenesisBlock().GetHash() ||
-            !ValidateCapacityProofEnvelope(proof, request, proof.expires_at - 1,
-                                           SigningOrderForDirectVersion(request.version),
-                                           validation_error) ||
-            proof.provider_id != identity.provider_id ||
-            !identity.identity_key.VerifySchnorr(GetCapacityProofSignatureHash(proof),
-                                                 proof.identity_signature)) {
-            error = validation_error.empty() ? "PAYMASTER_CAPACITY_RESPONSE_BINDING_MISMATCH" : std::move(validation_error);
-            return false;
-        }
-
-        uint256 indexed_request_hash;
-        if (!batch.ReadPaymasterCapacityNonce(proof.client_nonce,
-                                              indexed_request_hash) ||
-            indexed_request_hash != request_hash ||
-            !batch.ReadPaymasterCapacitySession(GetPersistedCapacitySessionKey(proof),
-                                                indexed_request_hash) ||
-            indexed_request_hash != request_hash) {
-            error = "PAYMASTER_CAPACITY_RESPONSE_INDEX_MISMATCH";
-            return false;
-        }
+        if (!ReadBoundProviderCapacity(batch, identity, Params().GenesisBlock().GetHash(),
+                                       request_hash, response, request, proof, error)) return false;
 
         ProviderCapacityReleaseRecord existing_release;
         const auto release_status = batch.ReadPaymasterCapacityReleaseWithStatus(request_hash, existing_release);

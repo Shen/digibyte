@@ -311,7 +311,12 @@ bool PersistEquivocation(WalletBatch& batch,
                          std::string& error);
 bool DecodeCanonicalCapacityProof(const std::vector<unsigned char>& bytes,
                                   PaymasterCapacityProof& proof);
-uint256 GetPersistedCapacityRequestHash(const PaymasterCapacityProof& proof);
+/** Validate the signed response and database indexes at creation time.
+ * Callers separately evaluate live admission, expiry and pool ownership. */
+bool ReadBoundProviderCapacity(WalletBatch& batch, const ProviderIdentityRecord& identity,
+                               const uint256& expected_genesis, const uint256& request_hash,
+                               const std::vector<unsigned char>& encoded, PaymasterCapacityRequest& request,
+                               PaymasterCapacityProof& proof, std::string& error);
 uint256 GetPersistedCapacitySessionKey(const PaymasterCapacityProof& proof);
 bool ReadProviderCapacityRequestForContinuation(
     WalletBatch& batch,

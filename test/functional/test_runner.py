@@ -381,6 +381,8 @@ BASE_SCRIPTS = [
     'wallet_paymaster_provider.py --descriptors --drain-recovery-only',
     'wallet_paymaster_provider.py --descriptors --cancel-burst-only',
     'wallet_paymaster_partial_capacity.py --descriptors',
+    'wallet_paymaster_capacity_restart.py --descriptors',
+    'wallet_paymaster_capacity_restart.py --descriptors --user-first',
     'wallet_paymaster_locks.py --descriptors',
     'wallet_paymaster_operator.py --descriptors',
     'wallet_paymaster_pool_setup.py --descriptors',

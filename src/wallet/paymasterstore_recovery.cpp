@@ -853,55 +853,9 @@ bool PaymasterStore::HasProviderDrainWork(
             return false;
         }
         PaymasterCapacityProof proof;
-        if (!DecodeCanonicalCapacityProof(response, proof)) {
-            error = "PAYMASTER_CAPACITY_RESPONSE_ENCODING";
-            return false;
-        }
-        if (!DigiDollar::Paymaster::IsSupportedDirectProtocolVersion(proof.version)) {
-            error = PersistedVersionError(
-                "PaymasterCapacityProof", proof.version,
-                DigiDollar::Paymaster::PROTOCOL_VERSION,
-                "PAYMASTER_INVALID_PERSISTED_CAPACITY_PROOF");
-            return false;
-        }
-
         PaymasterCapacityRequest request;
-        request.version = proof.version;
-        request.genesis_hash = proof.genesis_hash;
-        request.provider_id = proof.provider_id;
-        request.request_id = proof.request_id;
-        request.session_id = proof.session_id;
-        request.client_nonce = proof.client_nonce;
-        request.funding_model = proof.funding_model;
-        request.requires_carrier = proof.requires_carrier;
-        request.requested_slots =
-            static_cast<uint16_t>(proof.liquidity_slots.size());
-        request.created_at = proof.created_at;
-        request.expires_at = proof.expires_at;
-        std::string validation_error;
-        if (GetPersistedCapacityRequestHash(proof) != request_hash ||
-            proof.genesis_hash != Params().GenesisBlock().GetHash() ||
-            proof.provider_id != provider_id ||
-            !ValidateCapacityProofEnvelope(proof, request, proof.created_at,
-                                           validation_error) ||
-            !identity.identity_key.VerifySchnorr(
-                GetCapacityProofSignatureHash(proof),
-                proof.identity_signature)) {
-            error = validation_error.empty() ? "PAYMASTER_CAPACITY_RESPONSE_BINDING_MISMATCH" : std::move(validation_error);
-            return false;
-        }
-
-        uint256 indexed_request_hash;
-        if (!batch.ReadPaymasterCapacityNonce(proof.client_nonce,
-                                              indexed_request_hash) ||
-            indexed_request_hash != request_hash ||
-            !batch.ReadPaymasterCapacitySession(
-                GetPersistedCapacitySessionKey(proof),
-                indexed_request_hash) ||
-            indexed_request_hash != request_hash) {
-            error = "PAYMASTER_CAPACITY_RESPONSE_INDEX_MISMATCH";
-            return false;
-        }
+        if (!ReadBoundProviderCapacity(batch, identity, Params().GenesisBlock().GetHash(),
+                                       request_hash, response, request, proof, error)) return false;
 
         const uint256 admission_key = GetProviderRequestSlotKey(
             proof.provider_id, proof.request_id, proof.session_id);
