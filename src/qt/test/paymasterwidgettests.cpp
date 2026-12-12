@@ -8641,8 +8641,25 @@ void PaymasterWidgetTests::paymasterClientReleasedInputsCanBeReservedAgain()
         rpc_error = QString::fromStdString(failure.write());
     }
     QVERIFY2(rpc_error.isEmpty(), qPrintable(rpc_error));
-    QCOMPARE(listed.find_value("count").getInt<int>(), 2);
-    QCOMPARE(listed.find_value("sessions")[0].find_value("request_id").get_str(), new_id);
+    // A bounded page cannot prove that the input was safely released.
+    // Only the detailed read may dismiss the previous owner's warning.
+    QCOMPARE(listed.find_value("count").getInt<int>(), 3);
+    const auto& historical = listed.find_value("sessions")[0];
+    QCOMPARE(historical.find_value("request_id").get_str(), old_id);
+    QVERIFY(historical.find_value("requires_attention").isTrue());
+    QVERIFY(!historical.exists("unsigned_closed"));
+    QCOMPARE(historical.find_value("allowed_actions").size(), size_t{1});
+    QCOMPARE(historical.find_value("allowed_actions")[0].get_str(), std::string{"refresh"});
+    QCOMPARE(listed.find_value("sessions")[1].find_value("request_id").get_str(), new_id);
+    QCOMPARE(listed.find_value("sessions")[2].find_value("request_id").get_str(), third_id);
+    UniValue lookup{UniValue::VOBJ};
+    lookup.pushKV("request_id", old_id);
+    UniValue detail_params{UniValue::VARR};
+    detail_params.push_back(lookup);
+    detail_params.push_back("refresh");
+    const auto detail = gui.walletModel->executeRpc("resolvepaymastersession", detail_params);
+    QVERIFY(detail.find_value("unsigned_closed").isTrue());
+    QVERIFY(detail.find_value("requires_attention").isFalse());
     bool live{true};
     QVERIFY2(store.ClientSessionHasLiveReservations(old_session, live, error), error.c_str());
     QVERIFY(!live);
@@ -8703,7 +8720,7 @@ void PaymasterWidgetTests::paymasterClientReleasedInputsCanBeReservedAgain()
     });
     form.setWalletModel(gui.walletModel.get());
     QVERIFY(client->sessionDiscoveryReady());
-    QCOMPARE(form.findChild<QComboBox*>("persistedPaymasterSessions")->count(), 2);
+    QCOMPARE(form.findChild<QComboBox*>("persistedPaymasterSessions")->count(), 3);
     QCOMPARE(commands, QStringList{"listdigidollarsendsessions"}); // Discovery never releases or resumes.
     QVERIFY(store.GetSessionByRequestId(old_id, old_session));
     QVERIFY(old_session.state == SessionState::FAILED);
@@ -8725,7 +8742,10 @@ void PaymasterWidgetTests::paymasterClientReleasedInputsCanBeReservedAgain()
         QVERIFY(live);
         const auto terminal_list = gui.walletModel->executeRpc("listdigidollarsendsessions", UniValue{UniValue::VARR});
         QCOMPARE(terminal_list.find_value("count").getInt<int>(),
-                 state == SessionState::CONFIRMED || state == SessionState::CANCELED_SAFE ? 1 : 2);
+                 state == SessionState::CONFIRMED || state == SessionState::CANCELED_SAFE ? 2 : 3);
+        const auto& first = terminal_list.find_value("sessions")[0];
+        QCOMPARE(first.find_value("request_id").get_str(), old_id);
+        QVERIFY(first.find_value("requires_attention").isTrue());
         UniValue options{UniValue::VOBJ};
         options.pushKV("active_only", false);
         UniValue params{UniValue::VARR};
