@@ -153,11 +153,17 @@ class PaymasterReadinessTest(DigiByteTestFramework):
                 "maximum_paymaster_fee_cents": 0,
                 "privacy": "high",
                 "maximum_provider_attempts": 1,
-                "selected_inputs": [],
+                "selected_inputs": [{"txid": "11" * 32, "vout": 0}],
             }
 
         def assert_high_privacy_rejected(expected_error, request_id):
             current_wallet = self.nodes[0].get_wallet_rpc("readiness")
+            # Exercise the privacy gate with a well-formed outpoint. Empty
+            # explicit selections are rejected earlier by the RPC parser.
+            assert_raises_rpc_error(
+                -8, "selected_inputs must not be empty", current_wallet.requestpaymasterquote,
+                provider_id, dict(high_privacy_intent(request_id), selected_inputs=[]),
+            )
             assert_raises_rpc_error(
                 -1,
                 expected_error,
