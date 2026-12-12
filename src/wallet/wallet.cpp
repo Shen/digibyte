@@ -1323,7 +1323,8 @@ bool CWallet::LoadToWallet(const uint256& hash, const UpdateWalletTxFn& fill_wtx
     return true;
 }
 
-bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxState& state, bool fUpdate, bool rescanning_old_block)
+bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxState& state, bool fUpdate,
+                                        bool rescanning_old_block, bool spends_dd)
 {
     const CTransaction& tx = *ptx;
     {
@@ -1344,7 +1345,7 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
 
         bool fExisted = mapWallet.count(tx.GetHash()) != 0;
         if (fExisted && !fUpdate) return false;
-        if (fExisted || IsMine(tx) || IsFromMe(tx))
+        if (fExisted || IsMine(tx) || IsFromMe(tx) || spends_dd)
         {
             /* Check if any keys in the wallet keypool that were supposed to be unused
              * have appeared in a new transaction. If so, remove those keys from the keypool.
@@ -1681,10 +1682,14 @@ void CWallet::RestoreTxStatesInMemory(const std::vector<std::pair<uint256, TxSta
 
 void CWallet::SyncTransaction(const CTransactionRef& ptx, const SyncTxState& state, bool update_tx, bool rescanning_old_block, int64_t rescan_block_time)
 {
-    // FIX #4: Process incoming DigiDollar transactions FIRST
-    // DD transfer outputs have 0 DGB value, which causes IsMine() to return false
-    // We need to process DD transactions before AddToWalletIfInvolvingMe() so that
-    // DD UTXOs are detected and added regardless of IsMine() result
+    // A transfer can spend only our zero-DGB DD outputs and return
+    // nothing to us. GetDebit then sees no DGB. Remember ownership
+    // before a rescan removes the input from the DD wallet.
+    const bool spends_dd = GetDigiDollarTxType(*ptx) == DD_TX_TRANSFER &&
+        std::any_of(ptx->vin.begin(), ptx->vin.end(), [&](const CTxIn& input) {
+            return IsMine(input.prevout) || (m_dd_wallet && m_dd_wallet->HasDDUTXO(input.prevout));
+        });
+    // Process DD outputs first, including DD keys outside ordinary script ownership.
     if (m_dd_wallet && IsDigiDollarTransaction(*ptx)) {
         // During rescan, use ProcessDDTxForRescan EXCLUSIVELY
         // It handles chronological UTXO tracking properly (add from MINT, remove on spend, add change/receive)
@@ -1703,7 +1708,7 @@ void CWallet::SyncTransaction(const CTransactionRef& ptx, const SyncTxState& sta
         }
     }
 
-    if (!AddToWalletIfInvolvingMe(ptx, state, update_tx, rescanning_old_block))
+    if (!AddToWalletIfInvolvingMe(ptx, state, update_tx, rescanning_old_block, spends_dd))
         return; // Not one of ours
 
     // If a transaction changes 'conflicted' state, that changes the balance
