@@ -3,6 +3,32 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Payment, provider and restart regressions (2026-12-12)
+
+Compared with `6b61f1b297`, the fixes through `7288af21de` passed targeted
+checks in an isolated incremental Windows x64 Release build. MSVC v143
+14.43.34808 used C++20 with wallet, SQLite and BDB enabled and Qt 5.15.10.
+The daemon, CLI, Qt application and both test executables built successfully.
+The baseline reproduced the missed merchant fee limit, the rejection of
+exact fee funding and the missing retry for a pending provider signature.
+
+* 89 Boost cases passed with 11,316 assertions. Coverage included DD input
+  locks, provider policy revisions, maintenance, capital release and recovery.
+* 45 Qt functions passed across 308 cases, excluding setup and cleanup.
+  The affected tests were rerun after rebuilding. Checks included a real
+  encrypted test wallet with simulated RPC replies, delayed approvals,
+  balance availability and reuse of a released input.
+* 32 distinct Regtest scenarios passed, including ordinary wallet and DD
+  transfers. Repeated checks covered backup adoption, reserved capacity,
+  percentage limits after signature handoff and legacy policy migration.
+  The combined refill scenario used a separate recipient to avoid changing
+  provider coin selection and kept the approved fee limit unchanged.
+
+The dependency and shared-path checks and seven checker fixtures passed.
+The [coverage map](digidollar-paymaster-testing.md#coverage-map) lists the
+focused tests. Full suites, other platforms, sanitizer and fuzz runs and
+public-network acceptance remain outside this evidence.
+
 ## Paymaster funding for sendmanydigidollar (2026-12-12)
 
 The source and tests at `b216675191` were checked in an isolated Windows

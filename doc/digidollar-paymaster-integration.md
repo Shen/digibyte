@@ -377,11 +377,12 @@ attempt details likewise do not restore those terms or prove payment.
 
 Core derives `allowed_actions`; a frontend may remove an action but cannot add
 financial authority. Use only actions documented for the method being called.
-In particular, a `resume` capability means resume the existing high-level send
-flow; it is not a `resolvepaymastersession` action string. That RPC accepts
-`refresh`, `retry_same`, `fallback`, `abandon_unsigned` and `cancel_to_self` under
-the current guards. State may change after inspection, so handle rejection of
-an action that was previously allowed.
+Use `resume`, `resume_provider_signature` and `unlock_to_publish` to guide the
+frontend. Do not pass these names as actions to `resolvepaymastersession`.
+That RPC accepts `refresh`, `retry_same`, `fallback`, `abandon_unsigned`,
+`publish` and `cancel_to_self` under the current guards. Regtest also supports
+the fee replacement actions. State may change after inspection, so handle
+rejection of an action that was previously allowed.
 
 After detail pruning, a validated client tombstone is returned with
 `artifact: "pruned_session"` and `allowed_actions: ["refresh", "dismiss"]`.
@@ -485,7 +486,9 @@ commit, result and recovery records are rechecked as well. Contradicting
 evidence sets `requires_attention` instead. Close an order and offer a new
 transfer only on this value; never infer it from `FAILED`, an empty
 `allowed_actions` list or other display fields. Session list summaries omit
-the field.
+the field. If a new session reserves an old input, the bounded list can
+still flag the earlier session for review. Refresh that session by ID to
+check closure. This read leaves the new owner's reservation intact.
 
 After `restorewallet`, a backup can predate a signature the user gave later.
 A client session created before the restore that was still open then, or was
