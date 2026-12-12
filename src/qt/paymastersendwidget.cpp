@@ -20,6 +20,7 @@
 #include <logging.h>
 #include <pubkey.h>
 #include <uint256.h>
+#include <paymaster/client.h>
 #include <paymaster/directory.h>
 #include <paymaster/reservation.h>
 #include <paymaster/types.h>
@@ -81,6 +82,14 @@ using PaymasterQt::IsTerminalPaymasterState;
 using PaymasterQt::PaymasterSessionSnapshot;
 
 namespace {
+QString ProviderFirstPrivacyWarning()
+{
+    return DigiDollarSendWidget::tr(
+        "When the Paymaster signs first, this wallet must publish the payment and cannot guarantee Tor-only relay. "
+        "Keep High privacy and use a payment where your wallet signs first, or explicitly select Standard privacy "
+        "before using a voucher invoice or asking the Paymaster to sign first.");
+}
+
 void ClearOfferWidgets(QLayout* layout)
 {
     while (auto* item = layout->takeAt(0)) {
@@ -334,7 +343,10 @@ void PaymasterSendWidget::connectSignals()
         invalidatePaymasterOfferPreview();
         updateFeeDisplay();
     });
-    connect(m_providerFirstCheck, &QCheckBox::toggled, this, [this] { invalidatePaymasterOfferPreview(); });
+    connect(m_providerFirstCheck, &QCheckBox::toggled, this, [this] {
+        invalidatePaymasterOfferPreview();
+        m_form.updateSendButton();
+    });
     connect(m_paymasterExplanationButton, &QPushButton::clicked,
             this, &PaymasterSendWidget::showPaymasterExplanation);
     connect(m_advancedPaymasterButton, &QPushButton::toggled, this, [this](bool checked) {
@@ -354,6 +366,7 @@ void PaymasterSendWidget::connectSignals()
         if (high) m_maxAttemptsSpin->setValue(1);
         m_maxAttemptsSpin->setEnabled(!high);
         invalidatePaymasterOfferPreview();
+        m_form.updateSendButton();
     });
     connect(m_selectionCombo, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this] { invalidatePaymasterOfferPreview(); });
@@ -1048,6 +1061,25 @@ bool PaymasterSendWidget::paymasterOnlySelected() const
 bool PaymasterSendWidget::paymasterModeSelected() const
 {
     return feeMode() != QStringLiteral("dgb");
+}
+
+bool PaymasterSendWidget::providerFirstSelected() const
+{
+    return hasInvoiceLink() || (m_providerFirstCheck && m_providerFirstCheck->isChecked() &&
+        Params().GetChainType() == ChainType::REGTEST && paymasterModeSelected());
+}
+
+QString PaymasterSendWidget::relayProfileProblem(bool opening_voucher_invoice) const
+{
+    using namespace DigiDollar::Paymaster;
+    if (!opening_voucher_invoice && !providerFirstSelected()) return {};
+    const auto privacy = m_privacyCombo->currentData().toString() == QLatin1String("high")
+        ? PrivacyProfile::HIGH : PrivacyProfile::STANDARD;
+    std::string error;
+    if (!CheckPaymentRelayProfile(privacy, CollaborativeSigningOrder::PROVIDER_FIRST, error)) {
+        return ProviderFirstPrivacyWarning();
+    }
+    return {};
 }
 
 QString PaymasterSendWidget::feeMode() const
@@ -2245,6 +2277,7 @@ bool PaymasterSendWidget::preparesPaymasterPayment() const
 
 bool PaymasterSendWidget::hasFeeFundingCandidate() const
 {
+    if (m_send.view().requestId.isEmpty() && !relayProfileProblem().isEmpty()) return false;
     if (hasInvoiceLink()) return m_walletModel && isReady();
     if (!paymasterOnlySelected() && (!m_walletModel || !m_walletModel->getSpendableDGBBalance())) return false;
     return m_walletModel && ((!paymasterOnlySelected() && hasOwnDgbForFees()) ||
@@ -2316,6 +2349,7 @@ QString PaymasterSendWidget::offerFundingProblem(qint64 total_cents) const
 
 QString PaymasterSendWidget::feeFundingProblem() const
 {
+    if (const QString problem = relayProfileProblem(); !problem.isEmpty()) return problem;
     if (!paymasterOnlySelected() && m_walletModel && !m_walletModel->getSpendableDGBBalance()) {
         return DigiDollarSendWidget::tr("Available DGB balance is unknown. Wait for a valid wallet balance before preparing this payment.");
     }
@@ -2398,7 +2432,9 @@ void PaymasterSendWidget::updateOfferCheckControls()
                                       !m_walletModel->digiDollarHistoryRefreshInProgress() &&
                                       !checking && m_send.view().requestId.isEmpty());
     if (m_offerCheckHelp) {
-        if (m_offerCheckState == OfferCheckState::NEEDS_BALANCE) {
+        if (const QString problem = relayProfileProblem(); !problem.isEmpty()) {
+            m_offerCheckHelp->setText(problem);
+        } else if (m_offerCheckState == OfferCheckState::NEEDS_BALANCE) {
             m_offerCheckHelp->setText(DigiDollarSendWidget::tr("A Paymaster supplies the DGB network fee. You still need the $DD to send. Offer checks resume automatically when enough $DD is available."));
         } else if (!paymasterOnlySelected() && hasOwnDgbForFees()) {
             m_offerCheckHelp->setText(DigiDollarSendWidget::tr("Automatic uses your DGB first. Core checks whether it covers the network fee; any Paymaster fallback requires approval of the exact fee."));
@@ -2907,6 +2943,10 @@ void PaymasterSendWidget::refreshPaymasterOffers()
 void PaymasterSendWidget::requestPaymasterOffers(bool background)
 {
     if (hasInvoiceLink() || (m_walletModel && !m_walletModel->isWalletViewSelected())) return;
+    if (!relayProfileProblem().isEmpty()) {
+        setOfferCheckStatus(OfferCheckState::FAILED, DigiDollarSendWidget::tr("The selected signing order is unavailable with High privacy."));
+        return;
+    }
     updateOfferSearchBalance();
     if (m_offerCheckState == OfferCheckState::NEEDS_BALANCE) return;
     if (m_walletModel && (m_walletModel->digiDollarHistoryRefreshInProgress() ||
@@ -2951,7 +2991,7 @@ void PaymasterSendWidget::requestPaymasterOffers(bool background)
     preview_options.pushKV("maximum_paymaster_fee_cents", m_feeCapSpin->value());
     preview_options.pushKV("privacy", m_privacyCombo->currentData().toString().toStdString());
     preview_options.pushKV("include_fee_rejected", true);
-    if (Params().GetChainType() == ChainType::REGTEST && m_providerFirstCheck->isChecked()) {
+    if (providerFirstSelected()) {
         preview_options.pushKV("signing_order", "provider_first");
     }
     const bool subtract_from_amount =
@@ -3262,7 +3302,7 @@ UniValue PaymasterSendWidget::buildPaymasterSendParams(const QString& address, C
         options.pushKV("preferred_provider_id", m_selectedOfferProvider.toStdString());
         options.pushKV("preferred_offer_id", m_selectedOfferId.toStdString());
     }
-    if (invoice || (Params().GetChainType() == ChainType::REGTEST && m_providerFirstCheck->isChecked() && paymasterModeSelected())) {
+    if (providerFirstSelected()) {
         options.pushKV("signing_order", "provider_first");
     }
     if (invoice) {
@@ -5908,6 +5948,13 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
 void PaymasterSendWidget::send(const QString& address, CAmount amount_cents)
 {
     if (!m_walletModel || !m_walletModel->isWalletViewSelected() || m_send.view().busy) return;
+    if (m_send.view().requestId.isEmpty()) {
+        const QString problem = relayProfileProblem();
+        if (!problem.isEmpty()) {
+            m_form.showWarning(DigiDollarSendWidget::tr("Paymaster privacy"), problem);
+            return;
+        }
+    }
     if (m_send.view().requestId.isEmpty() && historyBlocksPreparation()) {
         updateHistoryWaitState();
         return;
@@ -6028,7 +6075,10 @@ bool PaymasterSendWidget::subtractFee() const
 bool PaymasterSendWidget::DescribeBackendError(
     const QString& reasonFailed, QString& errorTitle, QString& errorMessage)
 {
-    if (reasonFailed.contains(QStringLiteral("PAYMASTER_CLIENT_PERCENTAGE_FEE_LIMIT_EXCEEDED"))) {
+    if (reasonFailed.contains(QStringLiteral("PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE"))) {
+        errorTitle = DigiDollarSendWidget::tr("Paymaster privacy");
+        errorMessage = ProviderFirstPrivacyWarning();
+    } else if (reasonFailed.contains(QStringLiteral("PAYMASTER_CLIENT_PERCENTAGE_FEE_LIMIT_EXCEEDED"))) {
         errorTitle = DigiDollarSendWidget::tr("Paymaster percentage limit exceeded");
         errorMessage = DigiDollarSendWidget::tr("The actual service fee exceeds your saved percentage of the amount received. Choose a cheaper offer or review your service-fee limits. No new signature was created.");
     } else if (reasonFailed.contains(QStringLiteral("PAYMASTER_CLIENT_SAFETY"))) {

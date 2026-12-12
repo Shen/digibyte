@@ -786,6 +786,13 @@ bool DigiDollarSendWidget::handleInvoiceLink(const QString& uri)
     }
 
     const bool bound = !invoice->voucher_commitment.IsNull();
+    if (bound) {
+        const QString problem = m_paymaster->relayProfileProblem(/*opening_voucher_invoice=*/true);
+        if (!problem.isEmpty()) {
+            showWarning(tr("DigiDollar invoice"), problem);
+            return false;
+        }
+    }
     clearInputFields();
     m_paymaster->setInvoiceLink(bound ? uri : QString{});
     m_addressEdit->setReadOnly(bound);

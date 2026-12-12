@@ -5025,6 +5025,75 @@ void PaymasterWidgetTests::paymasterClientProviderSignatureResume()
     QCOMPARE(publications, 0);
 }
 
+void PaymasterWidgetTests::paymasterClientHighPrivacySigningOrder()
+{
+    using namespace DigiDollar::Paymaster;
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-high-privacy");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    DigiDollarSendWidget form(gui.platformStyle.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    auto* privacy = form.findChild<QComboBox*>("paymasterPrivacy");
+    auto* provider_first = form.findChild<QCheckBox*>("paymasterProviderFirst");
+    auto* amount = form.findChild<QLineEdit*>("amountEdit");
+    QVERIFY(client && privacy && provider_first && amount);
+    QString warning;
+    int calls{0};
+    form.setDialogHandlerForTesting([&](QMessageBox::Icon, const QString&, const QString& text,
+                                        QMessageBox::StandardButtons, QMessageBox::StandardButton) {
+        warning = text;
+        return QMessageBox::Ok;
+    });
+    client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue&) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command == "listdigidollarsendsessions") return EmptyPaymasterSessionList();
+        ++calls;
+        return UniValue{};
+    });
+    form.setWalletModel(gui.walletModel.get());
+    form.findChild<QRadioButton*>("feeFundingPaymaster")->setChecked(true);
+    amount->setText("1.25");
+    form.setAvailableDigiDollarBalanceForTesting(1000);
+    privacy->setCurrentIndex(privacy->findData(QStringLiteral("high")));
+    QVERIFY(client->relayProfileProblem().isEmpty());
+    provider_first->setChecked(true);
+    client->refreshPaymasterOffers();
+    QVERIFY(client->feeFundingProblem().contains("Tor-only"));
+    QVERIFY(!client->hasFeeFundingCandidate());
+    client->send(QStringLiteral("RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx"), 125);
+    QVERIFY(warning.contains("Tor-only"));
+    QVERIFY(client->m_send.view().requestId.isEmpty());
+    provider_first->setChecked(false);
+
+    CDigiDollarAddress address;
+    QVERIFY(address.SetDigiDollar(CTxDestination{WitnessV1Taproot{XOnlyPubKey{uint256S("42")}}},
+        CChainParams::DIGIDOLLAR_ADDRESS_REGTEST));
+    DigiDollarInvoiceURI invoice;
+    invoice.address = address.ToString();
+    invoice.amount = DDCents{325};
+    invoice.sponsor = uint256S("01");
+    invoice.invoice_commitment = uint256S("02");
+    invoice.voucher_commitment = uint256S("03");
+    invoice.requires_sponsorship = true;
+    const QString link = PaymasterQt::FormatInvoiceLink(invoice);
+    QVERIFY(!link.isEmpty());
+    warning.clear();
+    QVERIFY(!form.handleInvoiceLink(link));
+    QVERIFY(warning.contains("Tor-only"));
+    QCOMPARE(privacy->currentData().toString(), QStringLiteral("high"));
+    QCOMPARE(amount->text(), QStringLiteral("1.25"));
+    QVERIFY(!client->hasInvoiceLink());
+    QCOMPARE(calls, 0);
+    privacy->setCurrentIndex(privacy->findData(QStringLiteral("standard")));
+    QVERIFY(form.handleInvoiceLink(link));
+    QVERIFY(client->hasInvoiceLink());
+    QCOMPARE(amount->text(), QStringLiteral("3.25"));
+}
+
 void PaymasterWidgetTests::paymasterClientMerchantResume()
 {
     using namespace DigiDollar::Paymaster;

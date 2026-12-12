@@ -59,6 +59,7 @@ public:
     bool isBusy() const { return m_send.view().busy; }
     bool canOpenInvoice() const { return !isBusy() && m_send.view().requestId.isEmpty() && !usesRecoveryReturnInputs(); }
     bool hasInvoiceLink() const { return !m_invoiceLink.isEmpty(); }
+    QString relayProfileProblem(bool opening_voucher_invoice = false) const;
     void setInvoiceLink(const QString& uri);
     bool isReady() const { return m_clientSafetyStatusKnown && m_clientSafetyConfigured && m_sessionDiscoveryReady && !historyBlocksPreparation(); }
     bool historyBlocksPreparation() const;
@@ -233,6 +234,7 @@ private:
 
 private:
     QString feeMode() const;
+    bool providerFirstSelected() const;
     void connectSignals();
     void walletViewSelectionChanged(bool selected);
     void setPaymasterBusy(bool busy);
