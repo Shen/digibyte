@@ -823,14 +823,32 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(quote["service_fee_cents"], service_fee)
         assert_equal({row["address"]: row["amount_cents"] for row in quote["resume_order"]["recipients"]}, amounts)
 
-        published = {}
+        def assert_provider_budget(status, *, reserved, spent):
+            budget = status[self.batch_funding_class(service_fee)]
+            assert_equal(budget["reserved_network_fee_satoshis"], reserved)
+            assert_equal(budget["spent_network_fee_last_day_satoshis"], spent)
+            assert_equal(budget["completed_last_day"], int(spent > 0))
+
+        if not user_first:
+            self.log.info("Tighten the provider's local quote limit after reserving the batch fee")
+            status = provider.getpaymastersafetystatus()
+            quoted_fee = quote["network_fee_satoshis"]
+            assert quoted_fee > 0
+            assert_provider_budget(status, reserved=quoted_fee, spent=0)
+            policy = status["policy"]
+            policy.pop("updated_at")
+            policy["maximum_active_quotes_total"] -= 1
+            saved = wait_for_paymaster_idle(self, lambda: provider.setpaymastersafetypolicy(policy))
+            assert_equal(saved["maximum_active_quotes_total"], policy["maximum_active_quotes_total"])
+            assert_provider_budget(provider.getpaymastersafetystatus(), reserved=quoted_fee, spent=0)
+            assert_equal(prepare(amounts)["authorization_commitment"], manifest)
+
+        signed = {}
 
         def receive_signature():
             result = prepare(amounts, authorization_commitment=manifest)
-            if user_first and result.get("txid"):
-                published.update(result)
-                return True
-            if not user_first and result.get("processed"):
+            if result.get("txid" if user_first else "processed"):
+                signed.update(result)
                 return True
             progress = wait_for_paymaster_idle(self, provider.processpaymastersubmits)
             assert_equal(progress.get("rejected", False), False)
@@ -842,7 +860,13 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             node.loadwallet("fallback-client")
             client = node.get_wallet_rpc("fallback-client")
             assert_equal(prepare(amounts)["authorization_commitment"], manifest)
-        if not user_first:
+        if user_first:
+            published = signed
+        else:
+            replay = prepare(amounts, authorization_commitment=manifest)
+            assert_equal(replay["processed"], True)
+            assert_equal(replay["psbt"], signed["psbt"])
+            assert_provider_budget(provider.getpaymastersafetystatus(), reserved=quoted_fee, spent=0)
             published = client.resolvepaymastersession({"request_id": options["request_id"]}, "publish",
                                                         {"authorization_commitment": manifest})
         self.sync_mempools()
@@ -873,6 +897,8 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             self.assert_batch_transfer_finance(provider, published["txid"], fee, service_fee)
             assert_equal(client.getpaymasterclientsafetystatus()["spent_service_fee_last_day_cents"], service_fee)
         assert_equal(prepare(amounts)["txid"], published["txid"])
+        if not user_first:
+            assert_provider_budget(provider.getpaymastersafetystatus(), reserved=0, spent=fee)
         assert_equal(client.getbalance(), 0)
 
     def sponsored_batch_payment(self, provider, client, first_wallet, second_wallet, provider_id):
@@ -1402,11 +1428,13 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             assert not any(event["kind"] == "transfer" for event in finance["events"])
         assert provider.releasepaymastercapital()["pool_entries"] >= len(sources)
 
-    def assert_batch_transfer_finance(self, provider, txid, miner_fee, service_fee=0):
-        classification = "restricted_sponsored_transfers" if self.options.merchant_batch else "public_sponsored_transfers"
-
+    def batch_funding_class(self, service_fee):
         if service_fee:
-            classification = "user_paid_transfers"
+            return "user_paid"
+        return "restricted_sponsored" if self.options.merchant_batch else "public_sponsored"
+
+    def assert_batch_transfer_finance(self, provider, txid, miner_fee, service_fee=0):
+        classification = self.batch_funding_class(service_fee) + "_transfers"
 
         def exact_finance():
             finance = provider.getpaymasterfinancestatus({"period": "all", "include_events": True})
