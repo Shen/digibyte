@@ -17221,13 +17221,20 @@ void PaymasterWidgetTests::paymasterClientOfferFundingConsistency()
         ++mutations;
         return UniValue{};
     });
+    // AUTO requires a known zero balance before it can select an offer.
+    // An unpolled wallet has unknown DGB availability and must stay blocked.
+    if (!own_dgb) {
+        LOCK(wallet->cs_wallet);
+        wallet->mapWallet.clear();
+        wallet->MarkDirty();
+    }
     wallet->EnsureDDWallet();
     wallet->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 99), balance);
     form.setWalletModel(gui.walletModel.get());
-    if (own_dgb) {
-        gui.walletModel->pollBalanceChanged();
-        QTRY_VERIFY(client->hasOwnDgbForFees());
-    }
+    gui.walletModel->updateTransaction();
+    gui.walletModel->pollBalanceChanged();
+    QTRY_VERIFY(gui.walletModel->getSpendableDGBBalance().has_value());
+    if (!own_dgb) QCOMPARE(*gui.walletModel->getSpendableDGBBalance(), CAmount{0});
     QCOMPARE(client->hasOwnDgbForFees(), own_dgb);
     form.setAvailableDigiDollarBalanceForTesting(balance);
     auto* mode_combo = form.findChild<QComboBox*>("paymasterFeeMode");
