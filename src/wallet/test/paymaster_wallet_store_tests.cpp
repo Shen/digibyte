@@ -3105,6 +3105,47 @@ BOOST_FIXTURE_TEST_CASE(current_wallet_observation_vetoes_stale_payment_pruning,
     BOOST_REQUIRE_MESSAGE(store.ReconcileFinalSessionsAtTip(107, error), error);
 }
 
+BOOST_FIXTURE_TEST_CASE(recovery_receipt_survives_conflicted_original, PruneRegtestWalletTestingSetup)
+{
+    EnsurePruneChain(m_node);
+    ScopedRecoveryMockTime time{100};
+    PaymasterStore store{m_wallet};
+    PaymentSession session;
+    ValidClientResultArtifacts artifacts;
+    const auto recovery = SeedLegacyClientRecovery(m_wallet, session, artifacts);
+    auto& attempt = artifacts.attempt;
+    attempt.state = AttemptState::BROADCAST;
+    attempt.final_transaction = SerializePaymasterTestObject(artifacts.final_transaction);
+    attempt.final_txid = CTransaction{artifacts.final_transaction}.GetHash();
+    session.final_txid = attempt.final_txid;
+    {
+        LOCK(m_wallet.cs_wallet);
+        WalletBatch batch{m_wallet.GetDatabase()};
+        BOOST_REQUIRE(batch.WritePaymasterAttempt(attempt));
+        BOOST_REQUIRE(batch.WritePaymasterSession(session));
+    }
+    SetFinalWalletObservation(m_wallet, artifacts.final_transaction, -1);
+    SetFinalWalletObservation(m_wallet, recovery, 1);
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(CTransaction{recovery}, 1, false, 105, error), error);
+    BOOST_REQUIRE(store.GetSessionByRequestId(session.request_id, session));
+    BOOST_REQUIRE(session.state == SessionState::CANCELED_SAFE);
+    BOOST_REQUIRE(store.GetAttempt(attempt.attempt_id, attempt));
+    BOOST_REQUIRE(attempt.state == AttemptState::CONFLICTED);
+
+    const auto receipt = wallet::paymaster_rpc::internal::SessionToJSON(session, &store);
+    BOOST_CHECK_EQUAL(receipt.find_value("confirmation_state").get_str(), "recovery_confirmed");
+    BOOST_CHECK(!receipt.find_value("payment_confirmed").get_bool());
+    BOOST_CHECK(receipt.find_value("observation_available").get_bool());
+    BOOST_CHECK(IsPaymasterInputReserved(m_wallet, artifacts.user_input));
+    CMutableTransaction decoded;
+    const auto witness = CTransaction{artifacts.final_transaction}.GetWitnessHash();
+    BOOST_CHECK(!ValidateClientFinalForExecution(attempt, witness, decoded, error));
+    BOOST_CHECK(decoded.vin.empty());
+    BOOST_CHECK(!ValidateClientFinalForObservation(attempt, uint256::ONE, decoded, error));
+    BOOST_REQUIRE_MESSAGE(ValidateClientFinalForObservation(attempt, witness, decoded, error), error);
+}
+
 BOOST_FIXTURE_TEST_CASE(current_recovery_observation_keeps_fee_and_authority_atomic, PruneRegtestWalletTestingSetup)
 {
     EnsurePruneChain(m_node);

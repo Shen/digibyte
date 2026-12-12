@@ -390,7 +390,7 @@ bool PaymasterStore::GetSessionObservation(
         CMutableTransaction validated;
         if (attempt->session_id != session.session_id ||
             attempt->client_manifest.canonical_request_hash != session.canonical_request_hash ||
-            !ValidateClientFinalForExecution(*attempt, payment.wtxid, validated, error)) {
+            !ValidateClientFinalForObservation(*attempt, payment.wtxid, validated, error)) {
             if (error.empty()) error = "PAYMASTER_FINAL_SESSION_BINDING_MISMATCH";
             return false;
         }

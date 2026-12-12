@@ -1023,6 +1023,20 @@ bool ValidateClientFinalForExecution(
     CMutableTransaction& final_transaction,
     std::string& error)
 {
+    if (attempt.state == AttemptState::CONFLICTED) {
+        final_transaction = CMutableTransaction{};
+        error = "PAYMASTER_CLIENT_FINAL_AUTHORIZATION_REQUIRED";
+        return false;
+    }
+    return ValidateClientFinalForObservation(attempt, expected_wtxid, final_transaction, error);
+}
+
+bool ValidateClientFinalForObservation(
+    const ProviderAttempt& attempt,
+    const uint256& expected_wtxid,
+    CMutableTransaction& final_transaction,
+    std::string& error)
+{
     error.clear();
     final_transaction = CMutableTransaction{};
     if (!ProviderAttempt::SupportsVersion(attempt.version) ||
@@ -1037,7 +1051,8 @@ bool ValidateClientFinalForExecution(
          attempt.state != AttemptState::FINAL_COMMITTED &&
          attempt.state != AttemptState::BROADCAST &&
          attempt.state != AttemptState::STEMPOOL &&
-         attempt.state != AttemptState::MEMPOOL)) {
+         attempt.state != AttemptState::MEMPOOL &&
+         attempt.state != AttemptState::CONFLICTED)) {
         error = "PAYMASTER_CLIENT_FINAL_AUTHORIZATION_REQUIRED";
         return false;
     }

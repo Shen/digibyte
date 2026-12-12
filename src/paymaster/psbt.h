@@ -248,6 +248,14 @@ bool ValidateProviderCommitForExecution(
     CMutableTransaction& final_transaction,
     std::string& error);
 
+/** Authenticate a historical client final for observation only. A conflicted
+ * final remains evidence alongside a recovery or replacement that won. */
+bool ValidateClientFinalForObservation(
+    const ProviderAttempt& attempt,
+    const uint256& expected_wtxid,
+    CMutableTransaction& final_transaction,
+    std::string& error);
+
 /** Reconstruct the exact client authorization and final transaction from one
  * durable attempt. Startup/retry broadcast requires the current client manifest,
  * its explicit local acceptance, and the exact persisted user-signed PSBT.

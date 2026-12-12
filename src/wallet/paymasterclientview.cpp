@@ -459,9 +459,10 @@ bool LoadClientSessionView(PaymasterStore& store,
                     view.attempt->final_transaction;
             if (view.attempt->SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST) {
                 CMutableTransaction validated;
-                view.has_retriable_final = ValidateClientFinalForExecution(
-                    *view.attempt, CTransaction{decoded}.GetWitnessHash(), validated, error);
-                if (!view.has_retriable_final) return false;
+                const bool conflicted = view.attempt->state == AttemptState::CONFLICTED;
+                const auto validate = conflicted ? ValidateClientFinalForObservation : ValidateClientFinalForExecution;
+                if (!validate(*view.attempt, CTransaction{decoded}.GetWitnessHash(), validated, error)) return false;
+                view.has_retriable_final = !conflicted;
             }
         } catch (const std::ios_base::failure&) {
             error = "PAYMASTER_PERSISTED_FINAL_ARTIFACT_CORRUPT";
