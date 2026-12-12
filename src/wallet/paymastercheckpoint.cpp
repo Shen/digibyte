@@ -14,6 +14,7 @@
 #include <version.h>
 #include <util/fs_helpers.h>
 #include <util/system.h>
+#include <util/time.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 #include <wallet/paymastersessionindex.h>
@@ -25,6 +26,7 @@
 #include <array>
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <fcntl.h>
 #include <limits>
@@ -475,8 +477,21 @@ bool WriteFile(const fs::path& path, const PaymasterCheckpoint& record)
     bool replaced{false};
     if (written && closed) {
 #ifdef WIN32
-        replaced = MoveFileExW(ExtendedPath(temporary).c_str(), ExtendedPath(path).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-        if (!replaced) LogPrintf("Paymaster checkpoint replace failed: Windows error %u\n", GetLastError());
+        // A transient Windows handle can deny replacement after the flush.
+        // Keep both locks and retry only the same closed file. Never repeat
+        // the financial operation or remove the previous checkpoint.
+        const auto source = ExtendedPath(temporary);
+        const auto destination = ExtendedPath(path);
+        for (int retry{0}; ; ++retry) {
+            replaced = MoveFileExW(source.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+            if (replaced) break;
+            const DWORD code = GetLastError();
+            if (retry >= 4 || (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION)) {
+                LogPrintf("Paymaster checkpoint replace failed: Windows error %u\n", code);
+                break;
+            }
+            UninterruptibleSleep(std::chrono::milliseconds{2 << retry});
+        }
 #else
         replaced = RenameOver(temporary, path);
 #endif
