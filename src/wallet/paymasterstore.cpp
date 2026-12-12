@@ -116,6 +116,22 @@ DatabaseReadStatus PaymasterInputReservations::GetReservationStatus(const COutPo
     return m_pool_inputs.count(outpoint) != 0 ? DatabaseReadStatus::FOUND : DatabaseReadStatus::NOT_FOUND;
 }
 
+bool RequiresPaymasterResubmission(WalletBatch& batch, const CTransaction& tx)
+{
+    if (!IsDigiDollarTransaction(tx)) return false;
+    // The original template is indexed before result collection. A return
+    // or a fee replacement may have a different txid but spends a held DD
+    // input. A missing marker on a peer-supplied wallet row is not consent.
+    uint256 attempt_id;
+    if (batch.ReadPaymasterUnsignedTxWithStatus(tx.GetHash(), attempt_id) != DatabaseReadStatus::NOT_FOUND) return true;
+    return std::any_of(tx.vin.begin(), tx.vin.end(), [&](const auto& input) {
+        InputReservation reservation;
+        const auto status = batch.ReadPaymasterReservationWithStatus(input.prevout, reservation);
+        return status != DatabaseReadStatus::NOT_FOUND &&
+            (status != DatabaseReadStatus::FOUND || reservation.role == ReservationRole::USER_DD);
+    });
+}
+
 bool IsPaymasterInputReserved(const CWallet& wallet, const COutPoint& outpoint)
 {
     LOCK(wallet.cs_wallet);

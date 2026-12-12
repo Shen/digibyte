@@ -307,6 +307,21 @@ class PaymasterPrivacyTest(DigiByteTestFramework):
         assert_equal(result["queued"], True)
         if not self.options.uncollected_result:
             self.wait_until(lambda: send().get("txid") == result["txid"])
+        isolated = self.options.uncollected_result and not self.options.sponsored
+        if isolated:
+            # The wallet sees its change via the mempool before collecting
+            # any provider result. Generic startup must not relay that copy.
+            self.sync_mempools()
+            assert_equal(client.gettransaction(result["txid"])["confirmations"], 0)
+            client_node.unloadwallet("merchant", False)
+            self.restart_node(1, self.extra_args[1] + ["-persistmempool=0", "-walletbroadcast=1"])
+            client = client_node.get_wallet_rpc("client")
+            assert "merchant" not in client_node.listwallets()
+            assert_equal(client_node.getconnectioncount(), 0)
+            assert_equal(client_node.getrawmempool(), [])
+            client_node.loadwallet("merchant")
+            merchant = client_node.get_wallet_rpc("merchant")
+            self.connect_nodes(1, 0)
         paid_tx, paid_cents = self.mine_and_observe(provider, result["txid"])
         if not self.options.uncollected_result:
             self.wait_until(lambda: send()["payment_confirmed"])

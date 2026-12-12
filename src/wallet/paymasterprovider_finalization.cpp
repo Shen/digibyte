@@ -619,7 +619,7 @@ bool InsertAndBroadcastExactPaymasterTransaction(
 bool InsertAndBroadcastExactPaymasterTransaction(
     CWallet& wallet, const CTransactionRef& transaction, bool& already_confirmed,
     std::string& error, ExactFinalBroadcastMode broadcast_mode,
-    PaymasterFinalizationFailure* failure, bool& relay_submitted)
+    PaymasterFinalizationFailure* failure, bool& relay_submitted, const PaymentSession* client_payment)
 {
     if (failure) *failure = PaymasterFinalizationFailure::LOCAL_UNAVAILABLE;
     already_confirmed = false;
@@ -657,8 +657,29 @@ bool InsertAndBroadcastExactPaymasterTransaction(
         error = "PAYMASTER_NODE_CONTEXT_UNAVAILABLE";
         return false;
     }
-    const TransactionError broadcast = BroadcastExactDurableTransaction(
-        wallet, *node, transaction, error, broadcast_mode);
+    const auto submit = [&] {
+        return BroadcastExactDurableTransaction(wallet, *node, transaction, error, broadcast_mode);
+    };
+    TransactionError broadcast;
+    if (client_payment) {
+        // A return can be signed while the original is being preflighted.
+        // Serialize its last veto with local submission. The node does not
+        // wait for callbacks here. Keep chain/index waits outside this lock.
+        LOCK(wallet.cs_wallet);
+        if (!paymaster_store::internal::ClientPaymentRelayAllowed(PaymasterStore{wallet}, *client_payment, error)) {
+            if (!error.empty()) return false;
+            if (preflight.presence == ExactFinalTransactionPresence::MEMPOOL ||
+                preflight.presence == ExactFinalTransactionPresence::STEMPOOL) {
+                if (failure) *failure = PaymasterFinalizationFailure::NONE;
+                return true;
+            }
+            error = "PAYMASTER_FINAL_BROADCAST_DEFERRED";
+            return false;
+        }
+        broadcast = submit();
+    } else {
+        broadcast = submit();
+    }
     relay_submitted = broadcast_mode == ExactFinalBroadcastMode::RELAY && broadcast == TransactionError::OK;
     if (broadcast != TransactionError::OK &&
         broadcast != TransactionError::ALREADY_IN_CHAIN) {

@@ -2609,6 +2609,36 @@ BOOST_AUTO_TEST_CASE(reservations_share_standard_wallet_locks)
     BOOST_CHECK_EQUAL(error, "PAYMASTER_INPUT_ALREADY_RESERVED");
 }
 
+BOOST_AUTO_TEST_CASE(generic_resubmission_excludes_unmarked_payments_and_signed_alternatives)
+{
+    WalletBatch batch{m_wallet.GetDatabase()};
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint{uint256::ONE, 1});
+    tx.vout.emplace_back(0, CScript{} << OP_TRUE);
+    const CTransaction dgb{tx};
+    tx.SetDigiDollarType(::DD_TX_TRANSFER);
+    const CTransaction original{tx};
+    BOOST_CHECK(!RequiresPaymasterResubmission(batch, original));
+    BOOST_REQUIRE(batch.WritePaymasterUnsignedTx(original.GetHash(), uint256S("02"), false));
+    BOOST_CHECK(RequiresPaymasterResubmission(batch, original));
+
+    tx.vout.front().scriptPubKey << OP_TRUE;
+    const CTransaction other{tx};
+    BOOST_CHECK(!RequiresPaymasterResubmission(batch, other));
+    PaymasterStore store{m_wallet};
+    PaymentSession session;
+    std::string error;
+    constexpr auto request = "550e8400-e29b-41d4-a716-446655440001";
+    BOOST_REQUIRE(store.CreateOrJoinSession(request, uint256::ONE, FeeMode::PAYMASTER, 100,
+                                            session, error) == CreatePaymasterSessionResult::CREATED);
+    BOOST_REQUIRE(wallet::test::PaymasterLegacyFixtureAccess::ReserveInputs(store, request,
+        {{tx.vin.front().prevout, ReservationRole::USER_DD}}, FeeMode::PAYMASTER, 101, error));
+    BOOST_CHECK(RequiresPaymasterResubmission(batch, other));
+    BOOST_CHECK(!RequiresPaymasterResubmission(batch, dgb));
+    tx.vin.front().prevout.n = 2;
+    BOOST_CHECK(!RequiresPaymasterResubmission(batch, CTransaction{tx}));
+}
+
 BOOST_AUTO_TEST_CASE(capacity_gated_quote_request_and_user_reservations_are_committed_atomically)
 {
     PaymasterStore store{m_wallet};

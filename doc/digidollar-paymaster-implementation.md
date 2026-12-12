@@ -567,7 +567,9 @@ both signatures without needing a separate result envelope. A USER-first
 payment learned only from chain observation remains observation-only.
 Once the client signs an alternative return, the payment executor stops
 submitting the original even before the recovery final arrives. Either
-transaction can still win on chain.
+transaction can still win on chain. The ordinary wallet resend path
+also excludes unmarked payments received from peers via their template
+locator or a held client DD input. These checks only veto resubmission.
 Every submission respects `walletbroadcast`; relay additionally requires the
 ordinary wallet's broadcast readiness. A locally reaccepted final is offered for
 relay on its later scheduled round. Deferral retains its exact signed authority.

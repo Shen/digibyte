@@ -218,7 +218,8 @@ bool InsertAndBroadcastExactPaymasterTransaction(
 bool InsertAndBroadcastExactPaymasterTransaction(
     CWallet& wallet, const CTransactionRef& transaction, bool& already_confirmed,
     std::string& error, ExactFinalBroadcastMode broadcast_mode,
-    PaymasterFinalizationFailure* failure, bool& relay_submitted);
+    PaymasterFinalizationFailure* failure, bool& relay_submitted,
+    const DigiDollar::Paymaster::PaymentSession* client_payment = nullptr);
 
 /** Revalidate and insert/broadcast the exact transaction in a durable provider
  * commit. Quote/retry expiry is not an authorization revocation mechanism and

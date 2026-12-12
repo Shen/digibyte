@@ -2553,7 +2553,8 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
             // Only rebroadcast unconfirmed txs
             if (!wtx.isUnconfirmed()) continue;
 
-            if (wtx.mapValue.count("paymaster_durable_commit") != 0) continue;
+            if (wtx.mapValue.count("paymaster_durable_commit") != 0 ||
+                RequiresPaymasterResubmission(paymaster_records, *wtx.tx)) continue;
             std::vector<DigiDollar::Paymaster::ProviderCommitRecord> commits;
             if (!ListPaymasterProviderCommitsForTransaction(paymaster_records, GetDatabase(), txid, commits)) {
                 WalletLogPrintf("%s: skipping generic rebroadcast because Paymaster commit state could not be read\n", __func__);
