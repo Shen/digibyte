@@ -3,6 +3,45 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Paymaster review PR-001 through PR-011 and V-001 (2026-12-12)
+
+The isolated Windows x64 Release build used MSVC v143 14.43.34808,
+C++20, SQLite, BDB and Qt 5.15.10. After rebuilding Qt consumers and
+relinking all five targets, the 46 changed source files under `src/`
+matched `3fca286cb1` against `01af6eb4c1` after line-ending normalization.
+SHA-256 prefixes identify the daemon `f8210698e1e5886f`, CLI
+`3e0923542cb3e25e`, Qt application `372d806ec1e5531d`, Boost executable
+`7fdde0c2be3be26d` and Qt test executable `8ac87de8e0480f95`.
+
+* The final Boost build passed 801 distinct cases and 134,002 assertions
+  across four groups covering all Paymaster suites, Paymaster networking,
+  spend, int128, DD transfer and spendability. An overlapping 89-case run
+  included the full network suite, controlled queue expiry, background
+  recovery and wallet fee refusal.
+* The complete Paymaster widget suite passed 874 cases on the intermediate
+  Qt test binary `b6deeef5a8290ae4`. After the wallet masking fix the final
+  build passed 18 Paymaster cases, six wallet cases and three DD cases.
+  Counts exclude Qt setup and cleanup.
+* Across iterations, 86 distinct Regtest variants passed, including all
+  67 registered Paymaster variants. The final build passed all 12 historical
+  compatibility variants, both wallet encryption modes, automatic payment,
+  pool setup and the latest-winner replacement reorg. The bridge now obtains
+  a signed quote before checking the provider binding. A separate unsupported
+  legacy mint attempt returned -4 as expected by the descriptor policy test.
+* The original in-place comparison also failed on a fresh `01af6eb4c1`
+  daemon. After verifying the legacy veto and removing only the manual
+  reason on the exact token, the unchanged full comparison passed on that
+  daemon with v9.26.5 and on the final daemon in all three upgrade variants.
+* Working-tree checks and seven boundary fixtures passed. Trusted-base
+  checks passed from `01af6eb4c1` through the separately approved single
+  test path in `a55b00dc1e`, then from there through `3fca286cb1`.
+
+See the [coverage map](digidollar-paymaster-testing.md#coverage-map).
+The final build did not repeat the entire widget or Regtest suite. The
+fee snapshot lock was reviewed statically and exercised with fee changes.
+Sanitizers, other platforms, full fuzz campaigns and public networks remain
+outside this evidence.
+
 ## Paymaster review fixes PM-001 through PM-008 and SV-001 (2026-12-12)
 
 The integration baseline was `ecdb1371a0`. The final isolated incremental
