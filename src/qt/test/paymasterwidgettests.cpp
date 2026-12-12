@@ -1959,6 +1959,8 @@ void PaymasterWidgetTests::paymasterInjectedRpcCoversConfigurationWorkflows()
     save_policy->setEnabled(true);
     save_policy->click();
     QCOMPARE(commands.value(0), QStringLiteral("setpaymasterpolicy"));
+    QCOMPARE(parameters.at(0).size(), size_t{2});
+    QCOMPARE(parameters.at(0)[1].get_str(), std::string(64, '0'));
     QVERIFY(parameters.at(0)[0].find_value("funding_models").isArray());
     QCOMPARE(parameters.at(0)[0].find_value(
                  "maximum_user_paid_service_fee_cents").getInt<int64_t>(),
@@ -2307,6 +2309,14 @@ void PaymasterWidgetTests::paymasterManualActivityUsesExpectedRpcAndReadableStat
         result.message_type = "recovery_submit";
         add_native("recovery_submit_queued", result, true, QString::fromLatin1("Processed one recovery submission."),
             {queued}, {reservation_hint});
+        result.message_type = "provider_first_signature";
+        add_native("provider_first_signature_queued", result, true, QString::fromLatin1("Processed one provider-first signature request."),
+            {queued}, {not_queued, reservation_hint});
+        result.message_type = "provider_first_cancel";
+        result.queued = false;
+        add_native("provider_first_cancel", result, true, QString::fromLatin1("Processed one provider-first cancellation."),
+            {QString::fromLatin1("This cancellation requires no reply to the client.")}, no_response_claim);
+        result.queued = true;
         result.message_type = "recovery_request";
         add_native("recovery_request_queued", result, false, QString::fromLatin1("Processed one recovery-provider request."),
             {queued}, {reservation_hint});
@@ -2329,6 +2339,10 @@ void PaymasterWidgetTests::paymasterManualActivityUsesExpectedRpcAndReadableStat
         result.rejection_reason = "PAYMASTER_RECOVERY_UNKNOWN";
         add_native("recovery_submit_rejected_locally", result, true, QString::fromLatin1("The recovery submission was discarded locally."),
             {QString::fromLatin1("Rejection reason: PAYMASTER_RECOVERY_UNKNOWN")}, no_response_claim);
+        result.message_type = "provider_first_cancel";
+        result.rejection_reason = "PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST";
+        add_native("provider_first_cancel_rejected", result, true, QString::fromLatin1("The provider-first cancellation was discarded locally."),
+            {QString::fromLatin1("Rejection reason: PAYMASTER_PROVIDER_SIGNATURE_MAY_EXIST")}, no_response_claim);
         result.message_type = "capacity";
         result.rejection_reason = "<b>PAYMASTER_INVALID_CAPACITY_REQUEST</b>";
         add_native("literal_rejection_reason", result, false, QString::fromLatin1("The capacity check was discarded locally."),
@@ -2456,7 +2470,8 @@ void PaymasterWidgetTests::paymasterManualActivityUsesExpectedRpcAndReadableStat
         if (test_case.submitted_payment) {
             QTimer::singleShot(0, &tab, [&] {
                 if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-                    confirmation_seen = dialog->windowTitle() == QLatin1String("Process one submitted Paymaster payment?");
+                    confirmation_seen = dialog->windowTitle() == QLatin1String("Process one submitted Paymaster payment?") &&
+                        dialog->text().contains("sign before the client") && dialog->text().contains("cancellation");
                     action_disabled_during_confirmation = !action->isEnabled();
                     dialog->done(QMessageBox::Yes);
                 }
@@ -4416,6 +4431,13 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix_data()
                        QStringLiteral("abandon_unsigned")}
         << QStringLiteral("Review exact offer")
         << false << true << false << true << true;
+    QTest::newRow("authorized-no-persisted-signature")
+        << QStringLiteral("AUTHORIZED") << QStringLiteral("none")
+        << QStringLiteral("QUOTED") << QStringLiteral("NONE")
+        << QStringList{QStringLiteral("refresh"), QStringLiteral("resume"),
+                       QStringLiteral("abandon_unsigned")}
+        << QStringLiteral("Check current status")
+        << false << false << false << true << false;
     QTest::newRow("authorized-signed")
         << QStringLiteral("AUTHORIZED") << QStringLiteral("user_psbt")
         << QStringLiteral("QUOTED") << QStringLiteral("NONE")
@@ -5570,6 +5592,73 @@ void PaymasterWidgetTests::paymasterClientRecipientlessCancellation()
     QCOMPARE(actions.size(), requests_before_typing);
 }
 
+void PaymasterWidgetTests::paymasterClientReplacementRestartsObservation_data()
+{
+    QTest::addColumn<QString>("outcome");
+    for (const char* value : {"published", "lost_reply", "canceled"})
+        QTest::newRow(value) << QString::fromLatin1(value);
+}
+
+void PaymasterWidgetTests::paymasterClientReplacementRestartsObservation()
+{
+    QFETCH(QString, outcome);
+    TestChain100Setup test;
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    const auto wallet = SetupDescriptorsWallet(m_node, test, "qt-paymaster-replacement-observation");
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    DigiDollarSendWidget form(gui.platformStyle.get());
+    auto* client = form.findChild<PaymasterSendWidget*>();
+    QVERIFY(client);
+    QStringList actions;
+    int questions{0};
+    int warnings{0};
+    form.setDialogHandlerForTesting([&](QMessageBox::Icon icon, const QString&, const QString&,
+        QMessageBox::StandardButtons, QMessageBox::StandardButton) {
+        if (icon == QMessageBox::Question) {
+            ++questions;
+            return outcome == "canceled" ? QMessageBox::Cancel : QMessageBox::Yes;
+        }
+        ++warnings;
+        return QMessageBox::Ok;
+    });
+    client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
+        if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
+        if (command == "listdigidollarsendsessions") return EmptyPaymasterSessionList();
+        if (command != "resolvepaymastersession") throw std::runtime_error("unexpected replacement RPC");
+        const auto action = params[1].get_str();
+        actions.push_back(QString::fromStdString(action));
+        if (action == "refresh") return PaymasterSessionView("MEMPOOL", "final_transaction", "MEMPOOL");
+        UniValue reply{UniValue::VOBJ};
+        if (action == "replacement_status") {
+            reply.pushKV("txid", std::string(64, 'e'));
+        } else if (action == "replacement_publish") {
+            if (outcome == "lost_reply") throw std::runtime_error("publication response lost");
+        } else {
+            throw std::runtime_error("unexpected replacement action");
+        }
+        return reply;
+    });
+    form.setWalletModel(gui.walletModel.get());
+    client->setPaymasterSessionForTesting("MEMPOOL", "final_transaction", true,
+        "RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx", 3.25, "MEMPOOL", "NONE",
+        {"refresh", "replacement_status"}, true);
+    client->schedulePaymasterPoll(/*state_changed=*/true);
+    QVERIFY(client->m_paymasterPollTimer->isActive());
+    client->reviewPaymasterFeeReplacement();
+    QTRY_VERIFY(actions.contains("refresh"));
+    QStringList expected{"replacement_status"};
+    if (outcome != "canceled") expected.push_back("replacement_publish");
+    expected.push_back("refresh");
+    QCOMPARE(actions, expected);
+    QCOMPARE(questions, 1);
+    QCOMPARE(warnings, outcome == "lost_reply" ? 1 : 0);
+    QVERIFY(client->m_send.view().observationAvailable);
+    QVERIFY(client->m_paymasterPollTimer->isActive());
+}
+
 void PaymasterWidgetTests::paymasterClientMultipleRestartSessionsRequireSelection()
 {
     TestChain100Setup test;
@@ -5585,6 +5674,9 @@ void PaymasterWidgetTests::paymasterClientMultipleRestartSessionsRequireSelectio
     DigiDollarSendWidget send_widget(mini_gui.platformStyle.get());
     QStringList commands;
     QStringList resolve_actions;
+    bool first_closed{false};
+    send_widget.setDialogHandlerForTesting([](QMessageBox::Icon, const QString&, const QString&,
+        QMessageBox::StandardButtons, QMessageBox::StandardButton) { return QMessageBox::Cancel; });
     send_widget.findChild<PaymasterSendWidget*>()->setPaymasterRpcExecutorForTesting(
         [&](const std::string& command, const UniValue& params) {
             if (command == "getpaymasterclientsafetystatus") {
@@ -5602,10 +5694,10 @@ void PaymasterWidgetTests::paymasterClientMultipleRestartSessionsRequireSelectio
                 }
                 if (params[0].find_value("cursor").get_str() != "00000000-0000-4000-8000-000000000000")
                     throw std::runtime_error("unexpected session page cursor");
-                listed.pushKV("count", 2);
+                listed.pushKV("count", first_closed ? 1 : 2);
                 listed.pushKV("next_cursor", UniValue{UniValue::VNULL});
                 UniValue sessions{UniValue::VARR};
-                for (int index = 1; index <= 2; ++index) {
+                for (int index = first_closed ? 2 : 1; index <= 2; ++index) {
                     UniValue session{UniValue::VOBJ};
                     session.pushKV(
                         "request_id",
@@ -5625,6 +5717,30 @@ void PaymasterWidgetTests::paymasterClientMultipleRestartSessionsRequireSelectio
             if (command == "resolvepaymastersession") {
                 resolve_actions.push_back(
                     QString::fromStdString(params[1].get_str()));
+                const auto& id = params[0].find_value("request_id").get_str();
+                if (id == "00000000-0000-4000-8000-000000000002" && params[1].get_str() == "refresh") {
+                    auto result = PaymasterSessionView("INPUTS_RESERVED", "none", "CANDIDATE");
+                    auto session = result.find_value("session");
+                    auto order = session.find_value("resume_order");
+                    session.pushKV("request_id", id);
+                    session.pushKV("session_id", std::string(64, '2'));
+                    order.pushKV("request_id", id);
+                    order.pushKV("session_id", std::string(64, '2'));
+                    session.pushKV("resume_order", order);
+                    result.pushKV("session", session);
+                    return result;
+                }
+                if (params[1].get_str() == "abandon_unsigned" && !first_closed) {
+                    first_closed = true;
+                    auto result = PaymasterSessionView("FAILED", "none", "", false);
+                    result.pushKV("requires_attention", false);
+                    result.pushKV("unsigned_closed", true);
+                    auto session = result.find_value("session");
+                    session.pushKV("provider_attempts", 0);
+                    session.pushKV("reserved_user_inputs", UniValue{UniValue::VARR});
+                    result.pushKV("session", session);
+                    return result;
+                }
                 return PaymasterSessionView(
                     "CREATED", "none", "", /*include_recipient=*/false);
             }
@@ -5655,6 +5771,20 @@ void PaymasterWidgetTests::paymasterClientMultipleRestartSessionsRequireSelectio
              QStringList({QStringLiteral("listdigidollarsendsessions"),
                           QStringLiteral("listdigidollarsendsessions"),
                           QStringLiteral("resolvepaymastersession")}));
+    auto* client = send_widget.findChild<PaymasterSendWidget*>();
+    client->cancelUnsignedPaymasterSession(/*confirm=*/false);
+    QVERIFY(first_closed);
+    QCOMPARE(commands.count("listdigidollarsendsessions"), 4);
+    QCOMPARE(resolve_actions, QStringList({"refresh", "refresh", "abandon_unsigned"}));
+    QVERIFY(!chooser->isHidden());
+    QCOMPARE(sessions->count(), 1);
+    QCOMPARE(sessions->currentData().toString(), QStringLiteral("00000000-0000-4000-8000-000000000002"));
+    QVERIFY(client->m_send.view().requestId.isEmpty());
+    review->click();
+    QCOMPARE(resolve_actions, QStringList({"refresh", "refresh", "abandon_unsigned", "refresh"}));
+    QCOMPARE(client->m_send.view().requestId, sessions->currentData().toString());
+    QVERIFY(client->m_send.view().observationAvailable);
+    QVERIFY(chooser->isHidden());
 }
 
 void PaymasterWidgetTests::paymasterClientRecoveryExpiryIsFailClosed()
@@ -6622,11 +6752,13 @@ void PaymasterWidgetTests::paymasterGuidedSetupBoundsSafetyAndRetriesFailedStep(
             if (command == "setpaymasterpolicy") {
                 ++operating_policy_attempts;
                 setup_write_order.push_back(QString::fromStdString(command));
-                advertised_policy = params[0];
+                const auto expected = advertised_policy.isObject() ? advertised_policy.find_value("policy_hash").get_str() : std::string(64, '0');
+                if (params.size() != 2 || params[1].get_str() != expected) throw std::runtime_error("Expected the reviewed offer hash");
                 UniValue result = params[0];
                 result.pushKV(
                     "policy_hash",
                     "3333333333333333333333333333333333333333333333333333333333333333");
+                advertised_policy = result;
                 return result;
             }
             if (command == "setpaymastersafetypolicy") {
@@ -8386,7 +8518,7 @@ void PaymasterWidgetTests::paymasterOperatingUnlock()
 void PaymasterWidgetTests::paymasterClientFallbackContinues_data()
 {
     QTest::addColumn<QString>("outcome");
-    for (const char* value : {"continue", "restored_gross", "no_resume", "signed", "rpc_error"})
+    for (const char* value : {"continue", "restored_gross", "no_resume", "signed", "rpc_error", "pinned", "exhausted"})
         QTest::newRow(value) << QString::fromLatin1(value);
 }
 
@@ -8417,6 +8549,21 @@ void PaymasterWidgetTests::paymasterClientFallbackContinues()
         actions.push_back(QString::fromStdString(action));
         if (action == "fallback" && outcome == QLatin1String("rpc_error")) throw std::runtime_error("PAYMASTER_FALLBACK_FAILED");
         auto result = PaymasterSessionView("INPUTS_RESERVED", "none", action == "fallback" ? "REJECTED" : "CANDIDATE");
+        if (outcome == QLatin1String("pinned") || outcome == QLatin1String("exhausted")) {
+            auto session = result.find_value("session");
+            auto order = session.find_value("resume_order");
+            if (outcome == QLatin1String("pinned")) {
+                order.pushKV("preferred_provider_id", std::string(64, 'b'));
+                order.pushKV("preferred_offer_id", std::string(64, 'd'));
+            } else {
+                order.pushKV("maximum_provider_attempts", 1);
+            }
+            session.pushKV("resume_order", order);
+            result.pushKV("session", session);
+            UniValue allowed{UniValue::VARR};
+            for (const char* name : {"refresh", "resume", "abandon_unsigned"}) allowed.push_back(name);
+            result.pushKV("allowed_actions", allowed);
+        }
         if (action == "fallback" && outcome == QLatin1String("no_resume")) {
             UniValue allowed{UniValue::VARR};
             allowed.push_back("refresh");
@@ -8448,6 +8595,14 @@ void PaymasterWidgetTests::paymasterClientFallbackContinues()
     client->setPaymasterSessionForTesting("INPUTS_RESERVED", "none", true,
                                           "RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx", 3.25, "CANDIDATE");
     QVERIFY(QMetaObject::invokeMethod(client, "fallbackPaymasterSession", Qt::DirectConnection));
+    if (outcome == QLatin1String("pinned") || outcome == QLatin1String("exhausted")) {
+        QCOMPARE(actions, QStringList{"refresh"});
+        QVERIFY(sends.empty());
+        QVERIFY(client->m_fallbackSessionButton->isHidden());
+        QVERIFY(client->m_send.allows(QStringLiteral("abandon_unsigned")));
+        QVERIFY(client->m_send.allows(QStringLiteral("resume")));
+        return;
+    }
     if (outcome == QLatin1String("signed"))
         QCOMPARE(actions, QStringList{"refresh"});
     else
@@ -9393,7 +9548,7 @@ void PaymasterWidgetTests::paymasterClientRecoveryErrorKeepsObserving()
     form.setDialogHandlerForTesting([&](QMessageBox::Icon, const QString& title, const QString&,
                                       QMessageBox::StandardButtons, QMessageBox::StandardButton) {
         if (title == QStringLiteral("Confirm exact Paymaster recovery authorization")) ++reviews;
-        if (title == QStringLiteral("Transfer Broadcast") || title == QStringLiteral("Payment Confirmed")) ++recipient_notices;
+        if (title == QStringLiteral("Transfer Submitted for Relay") || title == QStringLiteral("Payment Confirmed")) ++recipient_notices;
         if (title == QStringLiteral("Paymaster recovery confirmed")) ++recovery_notices;
         return QMessageBox::Yes;
     });
@@ -9711,6 +9866,17 @@ void PaymasterWidgetTests::paymasterClientAutomaticDgbRequiresExplicitSelection(
     mode->setCurrentIndex(mode->findData(QStringLiteral("dgb")));
     QVERIFY(!client->paymasterModeSelected());
     QCOMPARE(preparations, 1); // Selecting a fee method is not approval to send.
+    QString review;
+    QTimer::singleShot(0, &form, [&] {
+        if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            review = dialog->text();
+            dialog->done(QMessageBox::Cancel);
+        }
+    });
+    QVERIFY(!client->showConfirmationDialog(recipient, 3.25));
+    QVERIFY(review.contains(QStringLiteral("submits it for relay")));
+    QVERIFY(review.contains(QStringLiteral("saves the signed transfer locally")));
+    QCOMPARE(preparations, 1);
 }
 
 void PaymasterWidgetTests::paymasterFinanceRetainsUnresolvedMaintenance()
@@ -12341,9 +12507,20 @@ void PaymasterWidgetTests::paymasterConfigurationSaveRefresh()
     auto provider = snapshot.find_value("provider");
     auto offer = provider.find_value("policy");
     offer.pushKV("maximum_user_paid_service_fee_cents", 0);
-    offer.pushKV("maximum_network_fee_dgb_satoshis", 50000000);
+    // A lower per-payment limit is valid when it covers the executable fee.
+    // Exercise a conflict that the selected save can actually resolve.
+    offer.pushKV("maximum_network_fee_dgb_satoshis", scenario == "offer" ? 10000000 : 50000000);
     provider.pushKV("policy", offer);
     snapshot.pushKV("provider", provider);
+    if (scenario != "offer") {
+        auto safety = snapshot.find_value("safety");
+        auto limits = safety.find_value("policy");
+        auto paid = limits.find_value("user_paid");
+        paid.pushKV("maximum_network_fee_per_transaction_satoshis", 5000000);
+        limits.pushKV("user_paid", paid);
+        safety.pushKV("policy", limits);
+        snapshot.pushKV("safety", safety);
+    }
     panel->setRpcExecutorForTesting([&](const std::string& method, const UniValue&) {
         return method == "getpaymasteroperatorinfo" ? snapshot : UniValue{UniValue::VOBJ};
     });
@@ -12355,6 +12532,7 @@ void PaymasterWidgetTests::paymasterConfigurationSaveRefresh()
     auto* save = panel->findChild<QPushButton*>(scenario == "offer" ? "savePaymasterPolicy" : "savePaymasterProviderSafetyPolicy");
     QVERIFY(warning && headline && safety_status && amount && save);
     QVERIFY(!warning->parentWidget()->isHidden());
+    QVERIFY(warning->text().contains(scenario == "offer" ? "exceeds the offer ceiling" : "below the executable transaction fee"));
     if (scenario == "offer") panel->findChild<QSpinBox*>("paymasterPolicyMaximumNetworkFee")->setValue(20000000);
     else amount->setText(QStringLiteral("0.50000000"));
     QVERIFY(!warning->parentWidget()->isHidden()); // A draft is not a successful save.
@@ -12396,7 +12574,9 @@ void PaymasterWidgetTests::paymasterConfigurationSaveRefresh()
             if (scenario == "bad_ack") { done(UniValue{UniValue::VOBJ}, {}); return; }
             auto persisted = params[0];
             if (scenario == "offer") {
-                persisted.pushKV("policy_hash", std::string(64, 'b'));
+                QCOMPARE(params.size(), size_t{2});
+                QCOMPARE(params[1].get_str(), std::string(64, 'b'));
+                persisted.pushKV("policy_hash", std::string(64, 'c'));
                 provider.pushKV("policy", persisted);
                 snapshot.pushKV("provider", provider);
             } else {
@@ -12861,7 +13041,7 @@ void PaymasterWidgetTests::paymasterSettingsSaveRefreshesStaleStatus_data()
 {
     QTest::addColumn<QString>("scenario");
     for (const char* scenario : {"offer", "runtime", "stopped", "became_running", "became_stopped", "decline",
-                                 "read_error", "malformed", "wallet_change", "identity_change", "privacy"})
+                                 "read_error", "malformed", "wallet_change", "identity_change", "offer_change", "privacy"})
         QTest::newRow(scenario) << QString::fromLatin1(scenario);
 }
 
@@ -12911,6 +13091,8 @@ void PaymasterWidgetTests::paymasterSettingsSaveRefreshesStaleStatus()
             provider.pushKV("enabled", params[0].get_bool());
             if (params[0].isFalse()) provider.pushKV("running", false);
         } else if (method == "setpaymasterpolicy") {
+            QCOMPARE(params.size(), size_t{2});
+            QCOMPARE(params[1].get_str(), std::string(64, 'b'));
             QCOMPARE(params[0].find_value("funding_models").size(), size_t{1});
             QCOMPARE(params[0].find_value("funding_models")[0].get_str(), std::string{"sponsored"});
             QCOMPARE(params[0].find_value("fee_rate_bps").getInt<int>(), 0);
@@ -12942,12 +13124,18 @@ void PaymasterWidgetTests::paymasterSettingsSaveRefreshesStaleStatus()
     if (scenario == "became_running") provider.pushKV("running", true);
     if (scenario == "became_stopped") provider.pushKV("running", false);
     if (scenario == "identity_change") provider.pushKV("provider_id", std::string(64, 'c'));
+    if (scenario == "offer_change") {
+        auto policy = provider.find_value("policy");
+        policy.pushKV("fee_rate_bps", 75);
+        policy.pushKV("policy_hash", std::string(64, 'd'));
+        provider.pushKV("policy", policy);
+    }
     snapshot.pushKV("provider", provider);
     if (scenario == "malformed") snapshot.pushKV("safety", UniValue{UniValue::VOBJ});
     if (scenario == "wallet_change") panel->setWalletModel(nullptr);
     if (scenario == "privacy") panel->setPrivacy(true);
     const bool abort = scenario == "read_error" || scenario == "malformed" || scenario == "wallet_change" ||
-        scenario == "identity_change" || scenario == "privacy";
+        scenario == "identity_change" || scenario == "offer_change" || scenario == "privacy";
     int reviews{0};
     QTimer review;
     review.setInterval(0);
@@ -12966,6 +13154,8 @@ void PaymasterWidgetTests::paymasterSettingsSaveRefreshesStaleStatus()
             QTRY_VERIFY(status->text().contains("could not be verified"));
         else if (scenario == "identity_change")
             QTRY_VERIFY(status->text().contains("identity changed"));
+        else if (scenario == "offer_change")
+            QTRY_VERIFY(status->text().contains("saved offer changed"));
         else QCoreApplication::processEvents();
         QCOMPARE(reviews, 0);
         QVERIFY(mutations.empty());
@@ -16660,7 +16850,7 @@ void PaymasterWidgetTests::paymasterOfferPolicyTypedValues_data()
     QTest::addColumn<bool>("german");
     QTest::addColumn<QString>("outcome");
     for (bool german : {false, true}) {
-        for (const char* outcome : {"saved", "stale_readback", "rpc_error", "invalid", "partial_draft", "sponsored_draft"}) {
+        for (const char* outcome : {"saved", "stale_readback", "rpc_error", "offer_changed", "invalid", "partial_draft", "sponsored_draft"}) {
             QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(german ? "de" : "en", outcome)))
                 << german << QString::fromLatin1(outcome);
         }
@@ -16685,7 +16875,9 @@ void PaymasterWidgetTests::paymasterOfferPolicyTypedValues()
         if (method == "getpaymasteroperatorinfo") return snapshot;
         if (method == "setpaymasterpolicy") {
             ++writes;
+            if (params.size() != 2 || params[1].get_str() != std::string(64, 'a')) throw std::runtime_error("Missing original policy hash");
             written = params[0];
+            if (outcome == "offer_changed") throw ProviderApplicationError("PAYMASTER_PROVIDER_POLICY_CHANGED");
             if (outcome == "rpc_error" || outcome == "sponsored_draft") throw std::runtime_error("injected policy write failure");
             auto persisted = written;
             persisted.pushKV("policy_hash", std::string(64, 'b'));
@@ -16784,6 +16976,9 @@ void PaymasterWidgetTests::paymasterOfferPolicyTypedValues()
     if (outcome == "rpc_error" || outcome == "sponsored_draft") {
         QVERIFY(summary->text().contains("Unsaved changes"));
         QVERIFY(panel->findChild<QLabel*>("paymasterPolicySaveStatus")->text().contains("could not be confirmed"));
+    } else if (outcome == "offer_changed") {
+        QVERIFY(summary->text().contains("Unsaved changes"));
+        QVERIFY(panel->findChild<QLabel*>("paymasterPolicySaveStatus")->text().contains("saved offer changed"));
     } else if (outcome == "stale_readback") {
         QVERIFY(summary->text().contains("waiting for the updated policy"));
         auto provider = snapshot.find_value("provider");
@@ -17722,13 +17917,16 @@ void PaymasterWidgetTests::paymasterWaitsForFullHistory()
     mode->setCurrentIndex(mode->findData(QStringLiteral("dgb")));
     const bool native_unaffected = !client->historyBlocksPreparation();
     mode->setCurrentIndex(mode->findData(QStringLiteral("paymaster")));
-    if (unload_scan_model) scan_gui.walletModel.reset();
-    const bool still_waiting = gui.walletModel->digiDollarHistoryRefreshInProgress() && client->historyBlocksPreparation();
     {
         std::lock_guard<std::mutex> lock(mutex);
         release = true;
     }
     condition.notify_all();
+    // WalletModel destruction joins running workers. Let the scan acquire
+    // cs_wallet first, but unload before Qt can deliver the queued result.
+    // The node-wide history wait must survive the loss of the originating model.
+    if (unload_scan_model) scan_gui.walletModel.reset();
+    const bool still_waiting = gui.walletModel->digiDollarHistoryRefreshInProgress() && client->historyBlocksPreparation();
     holder.join();
 
     QVERIFY(blocked);

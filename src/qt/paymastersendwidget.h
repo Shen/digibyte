@@ -187,7 +187,7 @@ private:
     void stopPaymasterPolling();
     void observePaymasterOutcome();
     void schedulePaymasterPoll(bool state_changed);
-    void queuePaymasterSessionObservation();
+    void queuePaymasterSessionObservation(bool include_active = false);
     void schedulePaymasterSessionObservation();
     void observePaymasterSession(const QString& required_action,
                                 std::function<void(bool)> continuation);
@@ -314,6 +314,7 @@ private:
     QProgressBar* m_sessionDiscoveryProgress{nullptr};
     bool m_sessionDiscoveryReady{false};
     bool m_sessionDiscoveryPending{false};
+    bool m_sessionChooserActive{false};
     QComboBox* m_persistedPaymasterSessions{nullptr};
     QPushButton* m_loadPersistedPaymasterSessionButton{nullptr};
     QFrame* m_clientSafetyFrame{nullptr};

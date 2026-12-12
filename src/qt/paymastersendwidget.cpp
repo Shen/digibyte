@@ -1211,7 +1211,7 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
     }
     if (m_send.view().sessionState == QStringLiteral("CREATED") &&
         m_send.view().sessionPersisted && m_send.view().address.isEmpty()) {
-        return DigiDollarSendWidget::tr("Preparation stopped before payment details were saved. Cancel this unsigned request under More options, then prepare the payment again.");
+        return DigiDollarSendWidget::tr("Preparation stopped before payment details were saved. Cancel this unsigned request, then prepare the payment again.");
     }
     if (m_send.view().sessionState == QStringLiteral("AWAITING_WALLET_UNLOCK")) {
         return DigiDollarSendWidget::tr("Wallet unlock is required to continue. Use Unlock and continue; a new offer search is not needed.");
@@ -1219,6 +1219,10 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
     if (m_send.view().sessionState == QStringLiteral("CREATED") ||
         m_send.view().sessionState == QStringLiteral("INPUTS_RESERVED")) {
         if (!canContinueActivePaymasterSend()) {
+            if (m_send.allows(QStringLiteral("abandon_unsigned")) && !m_send.allows(QStringLiteral("fallback")) &&
+                !m_send.allows(QStringLiteral("resume"))) {
+                return DigiDollarSendWidget::tr("Preparation cannot continue with this order. Cancel the unsigned payment before selecting a new offer.");
+            }
             return DigiDollarSendWidget::tr("Preparation is paused. Check the current status to see which continuation is safe; refreshing the offer list will not advance this request.");
         }
         if (m_paymasterTransportState == QStringLiteral("waiting_capacity")) {
@@ -1255,6 +1259,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     };
 
     m_feeHeading->setVisible(!focus);
+    if (focus) m_persistedPaymasterSessionsFrame->hide();
     m_feeIntroduction->setVisible(!focus);
     m_feeChoicesFrame->setVisible(!focus && !hasInvoiceLink());
     m_feeSummary->setVisible(!focus);
@@ -1384,13 +1389,9 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     }
 
     const bool have_persisted = m_send.view().sessionPersisted;
-    const bool abandon_state =
+    const bool unsigned_state_consistent = fallback_state ||
         m_send.view().sessionState == QStringLiteral("CREATED") ||
-        m_send.view().sessionState == QStringLiteral("INPUTS_RESERVED") ||
-        m_send.view().sessionState == QStringLiteral("AWAITING_WALLET_UNLOCK") ||
-        m_send.view().sessionState == QStringLiteral("AWAITING_USER_SIGNATURE") ||
         m_send.view().sessionState == QStringLiteral("FAILED");
-    const bool unsigned_state_consistent = abandon_state || fallback_state;
     const bool consistent_artifact_state =
         (artifact_none && unsigned_state_consistent) ||
         (signed_artifact && signed_state_consistent);
@@ -1401,7 +1402,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     const bool no_pending_provider_action =
         m_send.view().pendingPhase.isEmpty() || m_send.view().pendingPhase == QStringLiteral("NONE");
     const bool can_fallback = safe_fallback;
-    const bool can_abandon = have_persisted && artifact_none && (abandon_state || ready_to_publish || provider_pending) &&
+    const bool can_abandon = have_persisted && artifact_none && (unsigned_state_consistent || ready_to_publish || provider_pending) &&
                              no_pending_provider_action && !completed &&
                              core_allows(QStringLiteral("abandon_unsigned"));
     const bool can_recover = safe_recovery;
@@ -1619,6 +1620,7 @@ void PaymasterSendWidget::clearCompletedPaymasterSession()
     updateFeeDisplay();
     updatePaymasterFocusMode();
     m_form.updateSendButton();
+    if (m_sessionChooserActive) discoverPersistedPaymasterSessions();
 }
 
 void PaymasterSendWidget::showPaymasterExplanation()
@@ -1963,12 +1965,12 @@ void PaymasterSendWidget::reportPaymasterOperationNotStarted(
 
 void PaymasterSendWidget::discoverPersistedPaymasterSessions(bool user_requested)
 {
-    if (m_walletModel && m_walletModel->digiDollarHistoryRefreshInProgress()) {
+    if (!m_walletModel || !m_send.view().requestId.isEmpty() || m_sessionDiscoveryPending) return;
+    m_sessionDiscoveryReady = false;
+    if (m_walletModel->digiDollarHistoryRefreshInProgress()) {
         m_historyDeferredRefresh = true;
         return;
     }
-    if (!m_walletModel || !m_send.view().requestId.isEmpty() || m_sessionDiscoveryPending) return;
-    m_sessionDiscoveryReady = false;
     m_sessionDiscoveryPending = true;
     m_persistedPaymasterSessions->clear();
     m_persistedPaymasterSessions->hide();
@@ -2125,13 +2127,19 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
             DigiDollarStatus::SetBanner(guard->m_persistedPaymasterSessionsFrame, DigiDollarStatus::Kind::INFO);
             guard->m_persistedPaymasterSessionsFrame->hide();
             guard->m_form.updateSendButton();
-            if (decoded.empty() && !have_batches) return;
-            if (decoded.size() == 1 && !have_batches) {
+            if (decoded.empty() && !have_batches) {
+                guard->m_sessionChooserActive = false;
+                return;
+            }
+            // After leaving a selected transfer, keep the remaining entries
+            // accessible without replacing the user's retained draft.
+            if (decoded.size() == 1 && !have_batches && !guard->m_sessionChooserActive) {
                 guard->activatePersistedPaymasterSession(
                     decoded.front().request_id);
                 return;
             }
 
+            guard->m_sessionChooserActive = true;
             guard->m_persistedSessionsStatus->setText(have_batches
                 ? DigiDollarSendWidget::tr("Saved batch payments remain protected. Manage them by RPC using listdigidollarsendsessions. Only single payments can be reviewed here.")
                 : DigiDollarSendWidget::tr("Interrupted Paymaster transfers:"));
@@ -2142,9 +2150,8 @@ void PaymasterSendWidget::requestPersistedPaymasterSessionPage(bool user_request
             for (const ListedSession& entry : decoded) {
                 const QString amount = entry.amount_cents > 0 ? guard->formatCents(entry.amount_cents) : DigiDollarSendWidget::tr("amount unavailable");
                 guard->m_persistedPaymasterSessions->addItem(
-                    DigiDollarSendWidget::tr("%1 · %2 · request %3…")
-                        .arg(entry.state, amount,
-                             entry.request_id.left(12)),
+                    DigiDollarSendWidget::tr("%1 · %2 · request %3…%4")
+                        .arg(entry.state, amount, entry.request_id.left(8), entry.request_id.right(8)),
                     entry.request_id);
             }
             guard->m_persistedPaymasterSessionsFrame->show();
@@ -4127,10 +4134,10 @@ void PaymasterSendWidget::schedulePaymasterPoll(bool state_changed)
     updatePaymasterFocusMode();
 }
 
-void PaymasterSendWidget::queuePaymasterSessionObservation()
+void PaymasterSendWidget::queuePaymasterSessionObservation(bool include_active)
 {
     if (!m_walletModel || m_send.view().requestId.isEmpty() || !m_send.view().sessionPersisted ||
-        (!IsTerminalPaymasterState(m_send.view().sessionState) && !m_closeSessionAfterObservation)) return;
+        (!include_active && !IsTerminalPaymasterState(m_send.view().sessionState) && !m_closeSessionAfterObservation)) return;
     // The table's confirmation signal also covers same-height reorgs and is
     // emitted even when this wallet's ownership balance does not change.
     // Revoke cached closure immediately; the following read owns no signing,
@@ -4302,12 +4309,18 @@ void PaymasterSendWidget::requestPaymasterFeeReplacement(const std::string& acti
             UniValue result, QString error) {
             if (!guard || !guard->m_send.accepts(token)) return;
             guard->setPaymasterBusy(false);
-            if (!guard) return;
+            if (!guard || !guard->m_send.accepts(token)) return;
             if (!error.isEmpty()) {
                 guard->showPaymasterWarning(DigiDollarSendWidget::tr("Miner fee replacement"), error);
-                return;
+            } else if (!guard->m_privacy && completed) {
+                completed(std::move(result));
             }
-            if (!guard->m_privacy) completed(std::move(result));
+            // Each replacement RPC pauses polling. At the end of the sequence
+            // (including cancellation or a lost reply), observe Core again.
+            // A pending successor owns the next observation until it returns.
+            if (guard && guard->m_send.accepts(token) && !guard->m_send.view().busy) {
+                guard->queuePaymasterSessionObservation(/*include_active=*/true);
+            }
         }, action == "replacement_approve" || action == "replacement_finalize");
 }
 
@@ -4417,9 +4430,7 @@ void PaymasterSendWidget::publishPaymasterFeeReplacement(const std::string& txid
     if (!guard || !m_send.accepts(token) || answer != QMessageBox::Yes) return;
     UniValue options{UniValue::VOBJ};
     options.pushKV("replacement_txid", txid);
-    requestPaymasterFeeReplacement("replacement_publish", std::move(options), [guard](UniValue) {
-        if (guard) guard->schedulePaymasterSessionObservation();
-    });
+    requestPaymasterFeeReplacement("replacement_publish", std::move(options), {});
 }
 
 void PaymasterSendWidget::retryPaymasterSession()
@@ -4836,7 +4847,7 @@ void PaymasterSendWidget::clearUnsignedPaymasterSession(const QString& previous_
     const QString cancellation = DigiDollarSendWidget::tr(
         "No payment was sent and your wallet funds are available again. The provider may keep its offer reservation until expiry. "
         "If the provider already shared a transaction signature, its inputs can remain reserved after expiry. "
-        "The recipient and amount were kept. Check offers to choose another Paymaster.");
+        "Check the recipient and amount before choosing another offer.");
     setPaymasterNotice(previous_attempt_reason.isEmpty() ? cancellation :
         DigiDollarSendWidget::tr("Previous payment attempt: %1\n%2").arg(previous_attempt_reason, cancellation),
         DigiDollarStatus::Kind::INFO);
@@ -4861,6 +4872,7 @@ void PaymasterSendWidget::clearClosedPaymasterSession()
     m_form.updateSendButton();
     applyPaymasterPrivacy();
     setPaymasterBusy(false);
+    if (m_sessionChooserActive) discoverPersistedPaymasterSessions();
 }
 
 void PaymasterSendWidget::executeAlternativePaymasterRecovery(bool allow_unlock, bool retry_transport)
@@ -5765,6 +5777,7 @@ void PaymasterSendWidget::setWalletModel(WalletModel* model)
         setPaymasterNotice(QString{});
         m_sessionDiscoveryReady = false;
         m_sessionDiscoveryPending = false;
+        m_sessionChooserActive = false;
         m_sessionDiscoveryProgress->hide();
         m_sessionDiscoveryError->clear();
         m_sessionDiscoveryError->hide();

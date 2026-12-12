@@ -190,6 +190,8 @@ private Q_SLOTS:
     void paymasterClientRecipientlessCancellation_data();
     void paymasterClientRecipientlessCancellation();
     void paymasterClientMultipleRestartSessionsRequireSelection();
+    void paymasterClientReplacementRestartsObservation_data();
+    void paymasterClientReplacementRestartsObservation();
     void paymasterClientRecoveryExpiryIsFailClosed();
     void paymasterClientLiveRecoveryProgresses_data();
     void paymasterClientLiveRecoveryProgresses();
