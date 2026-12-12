@@ -1671,7 +1671,7 @@ bool ReconcileProviderMaintenance(CWallet& wallet,
     LOCK(cs_main);
     for (const auto& [transaction, proof] : settled_conflicts) {
         const auto record = std::find_if(ledger.records.begin(), ledger.records.end(),
-            [&](const auto& entry) { return entry.transaction_id == transaction->GetHash(); });
+            [&tx = transaction](const auto& entry) { return entry.transaction_id == tx->GetHash(); });
         if (record == ledger.records.end() || !proof.Recheck(wallet, *transaction, proof.Record().provider_id,
                 GetPaymasterMaintenanceConflictAuthority(*record), error)) return false;
     }
@@ -3135,13 +3135,13 @@ bool PreparePaymasterConflictPool(CWallet& wallet, WalletBatch& batch,
     size_t missing{0};
     for (const auto& [outpoint, entry] : settled) {
         if (std::find(sources.begin(), sources.end(), outpoint) != sources.end()) retained.insert(outpoint);
-        const auto found = std::find_if(pool.begin(), pool.end(), [&](const auto& candidate) { return candidate.outpoint == outpoint; });
+        const auto found = std::find_if(pool.begin(), pool.end(), [&target = outpoint](const auto& candidate) { return candidate.outpoint == target; });
         if (found == pool.end()) ++missing;
         else *found = entry;
     }
     if (!MakeProviderPoolRoom(pool, missing, error, retained)) return false;
     for (const auto& [outpoint, entry] : settled)
-        if (retained.count(outpoint) && std::none_of(pool.begin(), pool.end(), [&](const auto& candidate) { return candidate.outpoint == outpoint; })) pool.push_back(entry);
+        if (retained.count(outpoint) && std::none_of(pool.begin(), pool.end(), [&target = outpoint](const auto& candidate) { return candidate.outpoint == target; })) pool.push_back(entry);
     return ValidateProviderPoolEntries(pool, error);
 }
 
@@ -3225,7 +3225,7 @@ bool ValidatedPaymasterConflictCompletion::PersistConfirmed(CWallet& wallet, std
         if (!InsertAndBroadcastExactPaymasterTransaction(wallet, transaction, confirmed, error,
                 ExactFinalBroadcastMode::OBSERVE_ONLY) || !confirmed) return false;
         const auto leg = std::find_if(execution.legs.begin(), execution.legs.end(),
-            [&](const auto& candidate) { return candidate.transaction == paymaster_store::internal::CanonicalBytes(*transaction); });
+            [&tx = transaction](const auto& candidate) { return candidate.transaction == paymaster_store::internal::CanonicalBytes(*tx); });
         if (leg == execution.legs.end()) return false;
         if (!paymaster_app::PersistMaintenanceLegWalletTransaction(wallet, transaction, *leg, error)) return false;
         if (leg->digidollar) {
@@ -3293,7 +3293,7 @@ std::optional<ValidatedPaymasterConflictCompletion> PreparePaymasterNativeConfli
                 true, result.m_pool, error)) return std::nullopt;
         if (execution.has_ledger) {
             auto record = std::find_if(result.m_ledger->records.begin(), result.m_ledger->records.end(),
-                [&](const auto& entry) { return entry.transaction_id == transaction->GetHash(); });
+                [&tx = transaction](const auto& entry) { return entry.transaction_id == tx->GetHash(); });
             record->version = ProviderMaintenanceRecord::CURRENT_VERSION;
             record->state = ProviderMaintenanceState::CONFLICT_SETTLED;
             if (record->IsPreparation()) record->preparation_error = "PAYMASTER_MAINTENANCE_CONFLICT_SETTLED";
