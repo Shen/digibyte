@@ -3,6 +3,46 @@
 **Complete release certification is pending.**
 Each entry identifies the source state and test executables it covers.
 
+## Paymaster continuity review PM-001 through PM-004 (2026-12-12)
+
+Starting at `731681a9ff`, the isolated Windows x64 Release build used MSVC
+v143 14.43.34808, C++20, SQLite, BDB and Qt 5.15.10. All 2,503 archived
+`src/` files matched `b04911fbd0` after line-ending normalization. The only
+later source change was the Qt test in `0d2922905d`, verified separately.
+SHA-256 prefixes identify the daemon `12d0689977ef631d`, CLI
+`8b0d4cb2b9f71c07`, Qt application `0f270debdfcfa83e`, Boost executable
+`21103d03b5d2fb8d` and rebuilt Qt test executable `bb3fd778083afa33`.
+
+* Boost passed all 720 distinct cases in 23 Paymaster suites with 132,358
+  assertions. Network, spend, DD transfer, DD spendability and int128
+  suites passed another 99 cases with 139,529 assertions.
+* All 67 registered Paymaster Regtest variants passed across runs on daemon
+  `91202c5a8e6efc20`. The final daemon passed 17 of these again and seven
+  ordinary wallet and DD variants. These included all seven batch RPC
+  variants, checkpoint rollback, automatic payment, reorg, both wallet
+  encryption modes and bridges to v9.26.5 and v9.26.6rc2. Tests affected
+  by setup timeouts or Windows port conflicts passed on retry. A separate
+  unsupported legacy DD mint returned -4 as expected.
+* PM-001 covered policy edits after reservation, identical signature replay
+  and one debit. PM-002 covered exhausted capacity at renewal, continued
+  dispatch and a subsequent readiness failure. Payment and alternative
+  recovery exercised a maintenance tick. Proof arrival before that tick
+  depends on transport timing. Native tests checked current chain and
+  request binding independently.
+* PM-003 and PM-004 covered restored lookups, wallet changes, late replies
+  and explicit resumption after reconnect. The full widget run on
+  `f59847ca308ac5a6` passed 881 cases and exposed one test that checked the
+  clock before the queued history notification. The corrected test passed
+  five repeats. The rebuilt suite passed all 882 cases across 148 methods
+  run separately with matching data rows. Six wallet tests, three DD tests
+  and the nested RPC test passed. Qt counts exclude setup and cleanup.
+* The working-tree and trusted-base checks from `731681a9ff` and all seven
+  boundary fixtures passed. See the [coverage map](digidollar-paymaster-testing.md#coverage-map).
+
+The final daemon did not repeat the full Regtest matrix. Other platforms,
+manual desktop interaction, sanitizers, fuzz campaigns and public networks
+remain outside this evidence.
+
 ## Paymaster review PR-001 through PR-011 and V-001 (2026-12-12)
 
 The isolated Windows x64 Release build used MSVC v143 14.43.34808,
