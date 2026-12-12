@@ -5359,11 +5359,14 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
         QStringLiteral("RDtestRecipient"), 5.0, QString{}, QString{}, {}, true);
     QCOMPARE(sessionPrimary->text(), QStringLiteral("Start a new transfer"));
     QVERIFY(sessionMore->isHidden());
+    // A disconnected form cannot obtain current closure evidence. The
+    // wallet-backed new-transfer test checks the return to edit mode.
+    QVERIFY(!sessionPrimary->isEnabled());
     sessionPrimary->click();
-    QVERIFY(!focusAddress->isReadOnly());
-    QVERIFY(!focusAmount->isReadOnly());
-    QVERIFY(!compactChoices->isHidden());
-    QVERIFY(sessionFocus->isHidden());
+    QVERIFY(focusAddress->isReadOnly());
+    QVERIFY(focusAmount->isReadOnly());
+    QVERIFY(compactChoices->isHidden());
+    QVERIFY(!sessionFocus->isHidden());
 
     DigiDollarMintWidget mintWidget;
     QLabel* mintAmountSuffix = mintWidget.findChild<QLabel*>("amountSuffix");

@@ -1452,8 +1452,6 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
         primary_allowed = completed;
         break;
     }
-    const bool action_needs_wallet =
-        m_paymasterPrimaryAction != PaymasterPrimaryAction::NEW_TRANSFER;
     const bool live_recovery = m_send.view().recoveryActive && m_send.view().activeRecoveryParams.isArray();
     m_recoverSessionButton->setEnabled(m_walletModel && !m_send.view().busy && !live_recovery);
     const bool live_preparation = canContinueActivePaymasterSend() && m_send.view().authorizationCommitment.isEmpty();
@@ -1464,9 +1462,10 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
     if (m_send.view().preparationCancelRequested) {
         m_paymasterPrimaryButton->setText(DigiDollarSendWidget::tr("Canceling preparation…"));
     }
+    // Even starting a new transfer requires a fresh closure observation.
     m_paymasterPrimaryButton->setEnabled(
-        !m_send.view().busy && !m_send.view().preparationCancelRequested && !live_preparation && !live_recovery && primary_allowed &&
-        (!action_needs_wallet || m_walletModel));
+        m_walletModel && !m_send.view().busy && !m_send.view().preparationCancelRequested &&
+        !live_preparation && !live_recovery && primary_allowed);
     applyPaymasterPrivacy();
 }
 

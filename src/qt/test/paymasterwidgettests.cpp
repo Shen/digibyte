@@ -4586,6 +4586,7 @@ void PaymasterWidgetTests::paymasterClientSessionActionMatrix()
     QVERIFY(address && amount);
 
     QCOMPARE(primary->text(), primary_text);
+    QVERIFY(!primary->isEnabled()); // No wallet is bound to this form.
     QCOMPARE(!retry->isHidden(), retry_visible);
     QCOMPARE(!increase_fee->isHidden(), allowed_actions.contains(QStringLiteral("replacement_status")));
     QCOMPARE(!fallback->isHidden(), fallback_visible);
@@ -10838,6 +10839,13 @@ void PaymasterWidgetTests::paymasterClientNewTransferClearsOffers()
     primary->click();
     QTRY_COMPARE(closure_reads, 1);
     QVERIFY(client->m_send.view().requestId.isEmpty());
+    auto* choices = form.findChild<QFrame*>("feeFundingChoices");
+    auto* focus = form.findChild<QFrame*>("paymasterSessionFrame");
+    QVERIFY(choices && focus);
+    QVERIFY(!address->isReadOnly());
+    QVERIFY(!amount->isReadOnly());
+    QVERIFY(!choices->isHidden());
+    QVERIFY(focus->isHidden());
     QVERIFY(address->text().isEmpty());
     QVERIFY(amount->text().isEmpty());
     QCOMPARE(table->rowCount(), 0);
