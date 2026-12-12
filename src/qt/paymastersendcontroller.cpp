@@ -1117,7 +1117,18 @@ bool SendController::decodeSnapshot(const UniValue& result,
                                            snapshot.state == QStringLiteral("CREATED") &&
                                            snapshot.artifact == QStringLiteral("none") &&
                                            !attempt.isObject();
-        if (snapshot.recipient.isEmpty() && !recipientless_created && !recipientless_closed && !pruned) {
+        // A restored wallet can retain input reservations from before the
+        // first attempt or an address was saved. Accept observation only.
+        const bool reserved_observation = snapshot.state == QStringLiteral("INPUTS_RESERVED") &&
+            snapshot.artifact == QStringLiteral("none") && !snapshot.reported_final &&
+            snapshot.allowed_actions.size() == 1 && snapshot.allowed_actions.front() == QStringLiteral("refresh") &&
+            attempt.isNull() && recovery.isNull() && !snapshot.resume_params.isArray() &&
+            ReadInt64(session, "provider_attempts", provider_attempts) && provider_attempts == 0 &&
+            inputs.isArray() && !inputs.empty() && payment_confirmed.isFalse() && core_unsigned_closed.isFalse() &&
+            (snapshot.pending_phase.isEmpty() || snapshot.pending_phase == QStringLiteral("NONE")) &&
+            snapshot.transaction_id.isEmpty() && snapshot.recovery_transaction_id.isEmpty() &&
+            result.find_value("result_status").isNull() && result.find_value("result_sequence").isNull();
+        if (snapshot.recipient.isEmpty() && !recipientless_created && !recipientless_closed && !reserved_observation && !pruned) {
             error = QStringLiteral(
                 "session recipient is unavailable for an actionable artifact");
             return false;

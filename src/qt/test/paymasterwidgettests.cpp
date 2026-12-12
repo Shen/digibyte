@@ -9021,15 +9021,16 @@ void PaymasterWidgetTests::paymasterClientRestoredObservationKeepsReservation()
     if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
     m_node.setContext(&test.m_node);
     auto wallet = SetupDescriptorsWallet(m_node, test, "qt-restored-observation");
-    DigiDollarMiniGUI gui(m_node);
-    gui.initModelForWallet(m_node, wallet);
     auto& context = *loader->context();
-    AddWallet(context, wallet);
     struct Cleanup {
         wallet::WalletContext& context;
         const std::shared_ptr<wallet::CWallet>& wallet;
         ~Cleanup() { RemoveWallet(context, wallet, std::nullopt); }
     } cleanup{context, wallet};
+    // Let WalletModel stop its read workers before removing the wallet.
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    AddWallet(context, wallet);
     wallet::PaymasterStore store{*wallet};
     const std::string id{"00000000-0000-4000-8000-000000000001"};
     const COutPoint input{uint256::ONE, 0};
@@ -9042,31 +9043,43 @@ void PaymasterWidgetTests::paymasterClientRestoredObservationKeepsReservation()
     QVERIFY2(wallet::MarkPaymasterClientRestored(wallet->GetDatabase(), now + 1, marked, error), error.c_str());
     QVERIFY(marked);
 
+    QStringList actions;
+    QString dialog;
+    UniValue observed;
     DigiDollarSendWidget form(gui.platformStyle.get());
     auto* client = form.findChild<PaymasterSendWidget*>();
     auto* recipient = form.findChild<QLineEdit*>("addressEdit");
     auto* amount = form.findChild<QLineEdit*>("amountEdit");
     QVERIFY(client && recipient && amount);
-    QStringList actions;
+    form.setDialogHandlerForTesting([&](QMessageBox::Icon, const QString& title, const QString& message,
+                                        QMessageBox::StandardButtons, QMessageBox::StandardButton) {
+        dialog = title + QLatin1Char(' ') + message;
+        return QMessageBox::Cancel;
+    });
     client->setPaymasterRpcExecutorForTesting([&](const std::string& command, const UniValue& params) {
         if (command == "getpaymasterclientsafetystatus") return PaymasterClientSafetyStatus();
         if (command == "resolvepaymastersession") actions.push_back(QString::fromStdString(params[1].get_str()));
         else if (command != "listdigidollarsendsessions") throw std::runtime_error("unexpected mutation");
-        return gui.walletModel->executeRpc(command, params);
+        auto result = gui.walletModel->executeRpc(command, params);
+        if (command == "resolvepaymastersession") observed = result;
+        return result;
     });
     form.setWalletModel(gui.walletModel.get());
+    QVERIFY2(dialog.isEmpty(), qPrintable(dialog));
     QCOMPARE(client->m_send.view().allowedActions, QStringList{"refresh"});
     QVERIFY(recipient->isReadOnly() && amount->isReadOnly());
     QVERIFY(!client->m_send.clearAfterClosure());
     QVERIFY(!client->m_leaveObservationButton->isHidden());
     const auto previous = client->m_send.replyToken();
     client->m_leaveObservationButton->click();
+    QVERIFY2(dialog.isEmpty(), qPrintable(dialog));
     QVERIFY(!client->m_send.accepts(previous));
     QVERIFY(client->m_send.view().requestId.isEmpty());
     QVERIFY(!recipient->isReadOnly() && !amount->isReadOnly());
     QVERIFY(!client->m_feeChoicesFrame->isHidden());
     QCOMPARE(client->m_persistedPaymasterSessions->count(), 1);
     client->m_loadPersistedPaymasterSessionButton->click();
+    QVERIFY2(dialog.isEmpty(), qPrintable(dialog));
     QCOMPARE(client->m_send.view().requestId.toStdString(), id);
     QCOMPARE(client->m_send.view().allowedActions, QStringList{"refresh"});
     QCOMPARE(actions, QStringList({"refresh", "refresh"}));
@@ -9075,8 +9088,19 @@ void PaymasterWidgetTests::paymasterClientRestoredObservationKeepsReservation()
     bool live{false};
     QVERIFY2(store.ClientSessionHasLiveReservations(session, live, error), error.c_str());
     QVERIFY(live);
-    LOCK(wallet->cs_wallet);
-    QVERIFY(wallet->IsLockedCoin(input));
+    QVERIFY(WITH_LOCK(wallet->cs_wallet, return wallet->IsLockedCoin(input)));
+
+    // Missing recipient information cannot be used to approve any mutation.
+    QVERIFY(observed.find_value("session").find_value("to_address").isNull());
+    for (const char* action : {"resume", "abandon_unsigned"}) {
+        auto invalid = observed;
+        auto capabilities = invalid.find_value("allowed_actions");
+        capabilities.push_back(action);
+        invalid.pushKV("allowed_actions", capabilities);
+        PaymasterQt::PaymasterSessionSnapshot snapshot;
+        QString reason;
+        QVERIFY(!PaymasterQt::SendController::decodeSnapshot(invalid, snapshot, reason));
+    }
 }
 
 void PaymasterWidgetTests::paymasterClientReleasedInputsCanBeReservedAgain()

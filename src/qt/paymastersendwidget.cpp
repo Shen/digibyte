@@ -1207,6 +1207,11 @@ QString PaymasterSendWidget::friendlyPaymasterSessionStatus() const
         (m_send.allows(QStringLiteral("publish")) || m_send.allows(QStringLiteral("unlock_to_publish")))) {
         return DigiDollarSendWidget::tr("The Paymaster has signed. You can publish this payment or cancel it.");
     }
+    if (m_send.canLeaveObservation() && m_send.view().artifact == QStringLiteral("none")) {
+        return DigiDollarSendWidget::tr(
+            "Only status checks are available. An earlier payment may still confirm. "
+            "Back to transfers keeps this transfer open and any reserved funds protected.");
+    }
     if (m_send.view().sessionState == QStringLiteral("AWAITING_USER_SIGNATURE")) {
         if (m_send.view().offerReadyForReview) {
             return DigiDollarSendWidget::tr("The exact offer is ready. Review the provider, recipient amount and fee before authorizing payment.");
@@ -1330,7 +1335,7 @@ void PaymasterSendWidget::updatePaymasterFocusMode()
 
     m_paymasterTransferValue->setText(
         m_send.view().address.isEmpty()
-            ? DigiDollarSendWidget::tr("Recipient and amount are not yet available; Core only persisted the initial request")
+            ? DigiDollarSendWidget::tr("Recipient and amount are not yet available for this transfer.")
             : DigiDollarSendWidget::tr("%1 to %2").arg(m_form.formatDDAmount(m_send.view().amount),
                                   m_send.view().address));
     m_paymasterNextStepValue->setText(friendlyPaymasterSessionStatus());
