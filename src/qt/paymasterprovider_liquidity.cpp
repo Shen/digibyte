@@ -1076,7 +1076,7 @@ QString ProviderLiquidity::refillFundingExplanation(const QString& error) const
                   .arg(PaymasterFormatDD(required)).arg(PaymasterFormatDD(available)).arg(PaymasterFormatDD(shortfall));
         return amounts + QStringLiteral("\n") + tr("Automatic refill creates fewer complete reserve slots when funds cannot cover all missing slots and their fees. It waits for confirmation before continuing toward the unchanged target. Individual slots are never funded with partial amounts. The saved fee limits still apply. No transaction has been created for the remaining refill.");
     }
-    return tr("Current refill funding amounts are unavailable. Refresh the wallet and inspect the technical details before changing its funding or reserve targets. No new spending is authorized by this status.");
+    return tr("Current refill funding amounts are unavailable. The wallet needs funds outside the protected reserves, and no refill transaction has been created for the remaining shortfall. Refresh the wallet and review the details before changing the funding or reserve targets. This status grants no new spending approval.");
 }
 
 void ProviderLiquidity::addQuickRefill(QVBoxLayout* layout, QWidget* parent, bool overview)

@@ -1081,6 +1081,7 @@ void PaymasterWidgetTests::paymasterLiquidityMaintenanceStatesAreReadable()
         tab.setPaymasterLiquidityStatusForTesting(PaymasterLiquidityStatus(
             "replenishing_liquidity", true, true, 1));
         QVERIFY(state->text().contains("waiting for wallet funds"));
+        QVERIFY(next_step->text().contains("Current refill funding amounts are unavailable"));
         QVERIFY(next_step->text().contains("outside the protected reserves"));
         QVERIFY(next_step->text().contains("no refill transaction has been created"));
         QCOMPARE(maintenance_card->property("statusKind").toString(), QStringLiteral("action"));
@@ -1108,6 +1109,13 @@ void PaymasterWidgetTests::paymasterLiquidityMaintenanceStatesAreReadable()
             QVERIFY(next_step->text().contains("3.00 DD"));
             QVERIFY(next_step->text().contains("Missing capital: 2.00 DD"));
         }
+        // An inconsistent snapshot must not keep the previous amounts visible.
+        funding.pushKV("shortfall_dgb_satoshis", 0);
+        funding.pushKV("shortfall_dd_cents", 0);
+        liquidity.pushKV("refill_funding", funding);
+        tab.setPaymasterLiquidityStatusForTesting(liquidity);
+        QVERIFY(next_step->text().contains("Current refill funding amounts are unavailable"));
+        QVERIFY(!next_step->text().contains("Missing capital"));
         QCOMPARE(refill_changes, 0);
     }
 
