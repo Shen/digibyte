@@ -261,8 +261,7 @@ void ReleaseClosedClientConnections(CWallet& wallet, const uint256& closed_sessi
 
 void ReleaseClosedClientConnections(CWallet& wallet, const PaymentSession& session)
 {
-    if (!session.provider_side && (session.state == SessionState::CONFIRMED ||
-        session.state == SessionState::CANCELED_SAFE)) ReleaseClosedClientConnections(wallet, session.session_id);
+    if (paymaster_store::internal::IsClientTransportClosed(session)) ReleaseClosedClientConnections(wallet, session.session_id);
 }
 
 bool CompleteClientConfirmedFinal(CWallet& wallet, PaymasterStore& store,

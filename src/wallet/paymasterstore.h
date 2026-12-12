@@ -980,7 +980,8 @@ private:
     friend class test::PaymasterLegacyFixtureAccess;
     bool ReconcileCurrentFinalTransaction(const CTransaction& transaction,
                                           bool allow_final_prune,
-                                          int64_t now, std::string& error);
+                                          int64_t now, std::string& error,
+                                          std::vector<uint256>* closed_clients = nullptr);
     /** With unsigned_expiry_time > 0, erase only expired unsigned provider
      * history after its complete replay window; retain no permanent tombstone. */
     bool PruneSession(const std::string& request_id, std::string& error,

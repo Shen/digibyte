@@ -2083,7 +2083,7 @@ BOOST_FIXTURE_TEST_CASE(closed_client_transport_retires_payment_and_recovery_wit
     BOOST_REQUIRE(connman.RequestPaymasterConnection(other_wallet, endpoint, false).state == DirectState::QUEUED);
     BOOST_CHECK(!connman.ClaimPaymasterTestConnection(DirectNow() + DIRECT_WAIT_MS + 1));
     const auto before = GetMockableDatabase(m_wallet).m_records;
-    for (unsigned index = 1; index <= 300; ++index) {
+    for (unsigned index = 1; index <= 301; ++index) {
         PaymentSession session;
         session.session_id = uint256S(strprintf("%064x", index));
         session.state = SessionState::PENDING_PROVIDER;
@@ -2099,7 +2099,19 @@ BOOST_FIXTURE_TEST_CASE(closed_client_transport_retires_payment_and_recovery_wit
         ReleaseClosedClientConnections(m_wallet, session);
         BOOST_CHECK(connman.RequestPaymasterConnection(payment, endpoint, false).state == DirectState::EXPIRED);
         BOOST_CHECK(connman.RequestPaymasterConnection(recovery_key, endpoint, false).state == DirectState::EXPIRED);
-        session.state = index % 2 ? SessionState::CONFIRMED : SessionState::CANCELED_SAFE;
+        if (index == 301) {
+            session.state = SessionState::CONFLICTED;
+            session.final_txid = uint256::ONE;
+            session.created_at = 1;
+            session.attempt_ids = {uint256::ONE};
+            ReleaseClosedClientConnections(m_wallet, session);
+            BOOST_CHECK(connman.RequestPaymasterConnection(payment, endpoint, false).state == DirectState::EXPIRED);
+            BOOST_CHECK(connman.RequestPaymasterConnection(recovery_key, endpoint, false).state == DirectState::EXPIRED);
+            session.created_at = 0;
+            session.attempt_ids.clear();
+        } else {
+            session.state = index % 2 ? SessionState::CONFIRMED : SessionState::CANCELED_SAFE;
+        }
         ReleaseClosedClientConnections(m_wallet, session);
         ReleaseClosedClientConnections(m_wallet, session); // Idempotent terminal delivery.
         BOOST_REQUIRE(connman.RequestPaymasterConnection(payment, endpoint, false).state == DirectState::QUEUED);

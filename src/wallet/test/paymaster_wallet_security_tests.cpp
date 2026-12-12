@@ -9930,6 +9930,7 @@ static void ExerciseFirstProviderRecoveryCommit(node::NodeContext& node,
 }
 
 static void ExerciseProviderConflictClosures(ClientRecoveryReadSetup& setup, wallet::CWallet& signer,
+    wallet::CWallet& pending_client,
     ProviderQuoteFixture original, const ProviderSecurityEnvironment& environment, const CKey& user_key,
     const CBlock& funding, int funding_height, const AlternativeRecoveryRecord& recovery,
     const CKey& recovery_key, const PaymasterResult& recovery_result, int64_t now)
@@ -10180,6 +10181,7 @@ static void ExerciseProviderConflictClosures(ClientRecoveryReadSetup& setup, wal
     }
     const auto won = setup.CreateAndProcessBlock({winner}, CScript() << OP_TRUE);
     BOOST_REQUIRE(won.GetHash() == WITH_LOCK(cs_main, return node.chainman->ActiveChain().Tip()->GetBlockHash()));
+    const int client_conflict_height = *node.chain->getHeight();
     for (int i{0}; i < DEFAULT_REORG_SAFETY_DEPTH - 2; ++i) setup.CreateAndProcessBlock({}, CScript() << OP_TRUE);
     const auto update = [&](CWallet& wallet) {
         IndexWaitSynced(*g_txindex);
@@ -10191,6 +10193,78 @@ static void ExerciseProviderConflictClosures(ClientRecoveryReadSetup& setup, wal
     };
     update(provider);
     update(native);
+    update(signer);
+    update(pending_client);
+    // The client has a signed original and an independent USER-signed
+    // recovery. The external transaction spends their common DD outpoint.
+    PaymasterStore client_store{signer};
+    const auto losing = MakeTransactionRef(artifacts.final_transaction);
+    const auto& client_input = original.request.intent.user_dd_inputs.front();
+    {
+        LOCK(signer.cs_wallet);
+        BOOST_REQUIRE(signer.AddToWallet(won.vtx.at(1), TxStateConfirmed{won.GetHash(), client_conflict_height, 1}));
+        BOOST_REQUIRE(signer.AddToWallet(losing, TxStateConflicted{won.GetHash(), client_conflict_height}));
+        BOOST_REQUIRE_EQUAL(signer.GetTxDepthInMainChain(*signer.GetWalletTx(losing->GetHash())),
+                            1 - DEFAULT_REORG_SAFETY_DEPTH);
+    }
+    BOOST_REQUIRE_MESSAGE(client_store.ReconcileFinalTransaction(*losing, 1 - DEFAULT_REORG_SAFETY_DEPTH,
+        false, now + 2, error), error);
+    const auto check_client = [&](bool retired) {
+        PaymentSession session;
+        BOOST_REQUIRE(client_store.GetSessionByRequestId(recovery.request_id, session));
+        BOOST_CHECK(session.state == SessionState::CONFLICTED);
+        BOOST_CHECK_EQUAL(session.final_txid, losing->GetHash());
+        BOOST_CHECK_EQUAL(session.attempt_ids.empty(), retired);
+        BOOST_CHECK_EQUAL(IsPaymasterInputReserved(signer, client_input), !retired);
+        AlternativeRecoveryRecord saved;
+        BOOST_CHECK_EQUAL(client_store.GetAlternativeRecovery(recovery.request_id, saved), !retired);
+        ClientFeeLedger ledger;
+        BOOST_REQUIRE(WalletBatch{signer.GetDatabase()}.ReadPaymasterClientFeeLedger(ledger));
+        BOOST_REQUIRE_EQUAL(ledger.reservations.size(), 1U);
+        BOOST_CHECK_EQUAL(ledger.reservations.front().commit_key, recovery.recovery_response.recovery_commit_key);
+        BOOST_CHECK(ledger.reservations.front().state ==
+            (retired ? BudgetReservationState::RELEASED : BudgetReservationState::RESERVED));
+    };
+    check_client(false);
+    // Neither the missing provider final nor the external spender need
+    // appear in the client's transaction map. A spent chain coin should
+    // start a search, while the 239-deep proof must still leave it locked.
+    CWallet hidden_client{node.chain.get(), "external-conflict", DuplicateSecurityFixtureDatabase(pending_client.GetDatabase())};
+    BOOST_REQUIRE(hidden_client.LoadWallet() == DBErrors::LOAD_OK);
+    update(hidden_client);
+    {
+        LOCK(hidden_client.cs_wallet);
+        BOOST_REQUIRE(!hidden_client.GetWalletTx(losing->GetHash()));
+        BOOST_REQUIRE(!hidden_client.GetWalletTx(won.vtx.at(1)->GetHash()));
+        BOOST_REQUIRE(!hidden_client.IsSpent(client_input));
+    }
+    const auto scan_key = PaymasterConflictScanKey(attempt.commit_key, attempt.unsigned_txid, {}, true);
+    std::vector<uint256> closed_clients;
+    BOOST_REQUIRE_MESSAGE(PaymasterStore{hidden_client}.ReconcileFinalSessionsAtTip(now + 2, closed_clients, error), error);
+    BOOST_CHECK(closed_clients.empty());
+    BOOST_CHECK(IsPaymasterInputReserved(hidden_client, client_input));
+    BOOST_CHECK_EQUAL(GetPaymasterConflictScanPosition(hidden_client.GetDatabase(), scan_key).next_height, client_conflict_height);
+    // The other copy never received the payment result. It knows only the
+    // USER signatures and the confirmed external spend, without a wallet
+    // transaction for the original. Its bounded search must resume at 240.
+    {
+        LOCK(pending_client.cs_wallet);
+        BOOST_REQUIRE(!pending_client.GetWalletTx(losing->GetHash()));
+        BOOST_REQUIRE(pending_client.AddToWallet(won.vtx.at(1), TxStateConfirmed{won.GetHash(), client_conflict_height, 1}));
+    }
+    PaymasterStore pending_store{pending_client};
+    BOOST_REQUIRE_MESSAGE(pending_store.ReconcileFinalSessionsAtTip(now + 2, closed_clients, error), error);
+    BOOST_CHECK(closed_clients.empty());
+    BOOST_CHECK(IsPaymasterInputReserved(pending_client, client_input));
+    BOOST_CHECK_EQUAL(GetPaymasterConflictScanPosition(pending_client.GetDatabase(), scan_key).next_height, client_conflict_height);
+    // A wallet may also have seen the provider's final in its mempool
+    // without receiving a result. Its exact witnesses must be verified.
+    CWallet observed_client{node.chain.get(), "observed-conflict", DuplicateSecurityFixtureDatabase(pending_client.GetDatabase())};
+    BOOST_REQUIRE(observed_client.LoadWallet() == DBErrors::LOAD_OK);
+    {
+        LOCK(observed_client.cs_wallet);
+        BOOST_REQUIRE(observed_client.AddToWallet(losing, TxStateConflicted{won.GetHash(), client_conflict_height}));
+    }
     BOOST_CHECK(!provider.GetWalletTx(commit.final_txid));
     BOOST_CHECK(!native.GetWalletTx(native_tx.GetHash()));
     auto proof = ObservePaymasterInputConflict(provider, CTransaction{artifacts.final_transaction}, commit.provider_id,
@@ -10203,6 +10277,54 @@ static void ExerciseProviderConflictClosures(ClientRecoveryReadSetup& setup, wal
     setup.CreateAndProcessBlock({}, CScript() << OP_TRUE);
     update(provider);
     update(native);
+    update(signer);
+    update(pending_client);
+    update(observed_client);
+    update(hidden_client);
+    // Reproduce a failed wallet-row write. The in-memory spend alone
+    // must not suffice to retire a hold that protects a future reload.
+    const auto winner_id = won.vtx.at(1)->GetHash();
+    {
+        LOCK(pending_client.cs_wallet);
+        BOOST_REQUIRE(pending_client.GetSpendingTx(client_input, /*confirmed_only=*/true));
+        BOOST_REQUIRE(WalletBatch{pending_client.GetDatabase()}.EraseTx(winner_id));
+        BOOST_REQUIRE(!pending_client.GetDatabase().MakeBatch()->Exists(std::make_pair(DBKeys::TX, winner_id)));
+    }
+    for (auto* copy : {&pending_client, &observed_client, &hidden_client}) {
+        PaymasterStore copy_store{*copy};
+        BOOST_REQUIRE_MESSAGE(copy_store.ReconcileFinalSessionsAtTip(now + 3, closed_clients, error), error);
+        BOOST_REQUIRE_EQUAL(closed_clients.size(), 1U);
+        BOOST_CHECK_EQUAL(closed_clients.front(), recovery.session_id);
+        PaymentSession pending_closed;
+        BOOST_REQUIRE(copy_store.GetSessionByRequestId(recovery.request_id, pending_closed));
+        BOOST_CHECK(pending_closed.state == SessionState::CONFLICTED);
+        BOOST_CHECK(pending_closed.final_txid.IsNull());
+        BOOST_CHECK(pending_closed.attempt_ids.empty());
+        BOOST_CHECK(!IsPaymasterInputReserved(*copy, client_input));
+        LOCK(copy->cs_wallet);
+        BOOST_CHECK(copy->IsSpent(client_input));
+        BOOST_REQUIRE(copy->GetWalletTx(winner_id));
+        BOOST_CHECK(copy->GetSpendingTx(client_input, /*confirmed_only=*/true) == copy->GetWalletTx(winner_id));
+        BOOST_CHECK(copy->GetDatabase().MakeBatch()->Exists(std::make_pair(DBKeys::TX, winner_id)));
+        BOOST_CHECK_EQUAL(GetPaymasterConflictScanPosition(copy->GetDatabase(), scan_key).next_height, 0);
+        BOOST_CHECK(!copy->GetDatabase().MakeBatch()->Exists(std::make_pair(std::string{"pmconflictscan"}, scan_key)));
+    }
+    auto& client_db = GetMockableDatabase(signer);
+    const auto client_before = client_db.m_records;
+    for (const bool fail_commit : {false, true}) {
+        if (fail_commit) client_db.FailCommit();
+        else client_db.FailWriteAt(1);
+        BOOST_CHECK(!client_store.ReconcileFinalTransaction(*losing, -DEFAULT_REORG_SAFETY_DEPTH, false, now + 3, error));
+        client_db.ClearFailureInjection();
+        BOOST_CHECK_EQUAL(error, fail_commit ? "PAYMASTER_DATABASE_COMMIT" : "PAYMASTER_DATABASE_WRITE");
+        BOOST_CHECK(client_db.m_records == client_before);
+        check_client(false);
+    }
+    BOOST_REQUIRE_MESSAGE(client_store.ReconcileFinalTransaction(*losing, -DEFAULT_REORG_SAFETY_DEPTH, false, now + 3, error), error);
+    check_client(true);
+    const auto client_after = client_db.m_records;
+    BOOST_REQUIRE_MESSAGE(client_store.ReconcileFinalTransaction(*losing, -DEFAULT_REORG_SAFETY_DEPTH, false, now + 4, error), error);
+    BOOST_CHECK(client_db.m_records == client_after);
     proof = ObservePaymasterInputConflict(provider, CTransaction{artifacts.final_transaction}, commit.provider_id,
         (HashWriter{} << commit).GetHash(), now + 3, error);
     BOOST_REQUIRE_MESSAGE(proof, error);
@@ -11240,6 +11362,7 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
     session.user_inputs = {COutPoint{minted.vtx.at(1)->GetHash(), 1}};
     ProviderAttempt original_attempt{fixture.attempt};
     std::optional<ProviderQuoteFixture> conflict_original;
+    PaymasterResult conflict_result;
     std::optional<CMutableTransaction> original_final;
     if (confirmed_before_result) {
         // Native observations deliberately require a retained original attempt:
@@ -11321,7 +11444,10 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
         BOOST_REQUIRE_MESSAGE(BuildDurableClientFinalFixture(client, environment, original,
             now, session, unused_result, unused_final, error), error);
         original_final = unused_final;
-        if (exercise_provider_conflicts) conflict_original = original;
+        if (exercise_provider_conflicts) {
+            conflict_original = original;
+            conflict_result = unused_result;
+        }
         if (exercise_payment_executor) {
             {
                 LOCK(client.cs_wallet);
@@ -11653,7 +11779,17 @@ static void ExerciseClientRecoveryResult(ClientRecoveryReadSetup& setup, bool co
         parameters.genesis_hash, 1, now, error), error);
     if (exercise_provider_conflicts) {
         BOOST_REQUIRE(conflict_original);
-        ExerciseProviderConflictClosures(setup, client, *conflict_original, environment, user_key,
+        wallet::CWallet pending_client{m_node.chain.get(), "pending-conflict",
+            DuplicateSecurityFixtureDatabase(client.GetDatabase())};
+        BOOST_REQUIRE(pending_client.LoadWallet() == DBErrors::LOAD_OK);
+        BOOST_REQUIRE_MESSAGE(AddTaprootSigningKey(pending_client, user_key, error), error);
+        BOOST_REQUIRE_MESSAGE(AddTaprootSigningKey(pending_client, return_key, error), error);
+        BOOST_REQUIRE_MESSAGE(store.StoreClientResult(conflict_result, parameters.genesis_hash,
+            original_attempt.attempt_id, now + 1, error), error);
+        std::vector<CTransactionRef> relay_candidates;
+        BOOST_REQUIRE_MESSAGE(store.ListClientDurableFinalTransactions(relay_candidates, error), error);
+        BOOST_CHECK(relay_candidates.empty());
+        ExerciseProviderConflictClosures(setup, client, pending_client, *conflict_original, environment, user_key,
             funding, mint_height - 1, recovery, provider_key, result.result, now);
         return;
     }

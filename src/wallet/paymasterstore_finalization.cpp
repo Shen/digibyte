@@ -2357,7 +2357,7 @@ bool PaymasterStore::RecordClientFinalConflict(const std::string& request_id,
     return true;
 }
 
-bool paymaster_store::internal::ReleaseRecoveryFeeForConfirmedPayment(
+bool paymaster_store::internal::ReleaseDefeatedRecoveryFee(
     const PaymentSession& session, const ProviderAttempt& payment,
     const AlternativeRecoveryRecord& recovery, ClientFeeLedger& ledger,
     int64_t now, bool& changed, std::string& error)
@@ -2501,7 +2501,7 @@ bool PaymasterStore::CompleteClientConfirmedPayment(
                 error = "PAYMASTER_RECOVERY_DATABASE_READ";
                 return false;
             }
-            if (!ReleaseRecoveryFeeForConfirmedPayment(session, attempt, recovery, ledger,
+            if (!ReleaseDefeatedRecoveryFee(session, attempt, recovery, ledger,
                     now, write_ledger, error)) return false;
         } else if (index_status != DatabaseReadStatus::NOT_FOUND) {
             error = "PAYMASTER_ALTERNATIVE_RECOVERY_INDEX_DATABASE_READ";

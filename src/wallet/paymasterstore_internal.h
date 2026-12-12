@@ -41,6 +41,16 @@ inline constexpr size_t MAX_PROVIDER_SESSION_PRUNES_PER_PASS{64};
 inline constexpr size_t MAX_PROVIDER_CAPACITY_CLEANUP_RESPONSES{64};
 inline constexpr size_t MAX_PROVIDER_CAPACITY_CLEANUP_BYTES{4 * (MAX_DIRECT_MESSAGE_BYTES + 128)};
 
+/** Transport only. A reversible conflict keeps its payment and recovery
+ * channels until the store returns the conflict tombstone. */
+inline bool IsClientTransportClosed(const PaymentSession& session)
+{
+    return !session.provider_side &&
+        (session.state == SessionState::CONFIRMED || session.state == SessionState::CANCELED_SAFE ||
+         (session.state == SessionState::CONFLICTED && session.created_at == 0 && session.updated_at == 0 &&
+          session.attempt_ids.empty() && session.user_inputs.empty()));
+}
+
 /** Normal sessions and active alternative provider recoveries share one
  * history budget. Confirmed recovery evidence is archived by maintenance at
  * the reorg safety depth and remains available through exact point reads. */
@@ -530,13 +540,11 @@ bool RestoreClientRecoveryFeeReservations(WalletBatch& batch,
                                           bool& changed,
                                           std::string& error,
                                           const PaymentSession* recovery_session = nullptr);
-/** Stage release of the competing recovery fee only while the caller holds
- * the exact original payment's active-chain proof at reorg safety depth. */
-bool ReleaseRecoveryFeeForConfirmedPayment(const PaymentSession& session,
-                                           const ProviderAttempt& payment,
-                                           const AlternativeRecoveryRecord& recovery,
-                                           ClientFeeLedger& ledger, int64_t now,
-                                           bool& changed, std::string& error);
+/** Stage release only while the caller holds active-chain proof at safety
+ * depth that the original payment or an external spend defeated recovery. */
+bool ReleaseDefeatedRecoveryFee(const PaymentSession& session, const ProviderAttempt& payment,
+                               const AlternativeRecoveryRecord& recovery, ClientFeeLedger& ledger,
+                               int64_t now, bool& changed, std::string& error);
 bool DecodeUnsignedIntent(const std::vector<unsigned char>& bytes,
                           PaymentIntent& intent,
                           int64_t now,

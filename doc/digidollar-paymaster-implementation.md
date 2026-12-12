@@ -525,7 +525,10 @@ Payment and alternative-recovery finals share a validated output-role plan and
 one pool-registration rule. Carrier principal and a separate fee output remain
 distinct even when they use the same script. Initial commit, exact replay and
 historical repair register usable returns atomically; existing terminal history
-prevents resurrection. Repair retains its original source snapshot while
+prevents resurrection. The same checkpoint records ordinary DGB change
+below the original threshold as `RELEASED` outside active inventory. See
+[capital release](paymaster-capital-release.md) for older wallets.
+Repair retains its original source snapshot while
 compacting the working pool. Periodic repair pages normal sessions and recovery
 commit locators independently, including archived recovery evidence.
 Generic wallet rebroadcast excludes Paymaster finals through a
@@ -736,6 +739,25 @@ commit/maintenance authority, original txid/wtxid, a real shared prevout and the
 winning block's Merkle root and transaction count. Positive evidence requires
 the current wallet tip and active-chain safety depth. A cheap opaque proof must
 be rechecked while holding the chain lock through financial commit.
+On the client a wallet conflict or missing coin only triggers a search.
+The verifier excludes the original, every authenticated fee replacement
+and a possible signed return. With a recovery or only a USER signature,
+the winner must spend a DD input shared by every signed alternative. A
+separate durable scan cursor tracks this search. Pre-restore uncertainty
+keeps the hold. After 240 active confirmations, pruning atomically clears
+the defeated reservations and open fees. Spent fees stay charged. Only a
+pruned conflict closes the transport channels.
+
+A DD transfer can spend an owned zero-DGB output without returning change.
+The wallet tracks that spend across reloads. Before releasing an older
+session the client can recover a missing spend from the verified block
+position. When separate spends are missing, each bounded pass prioritizes
+the remaining inputs. The wallet verifies a durable, confirmed spender
+for each spent DD input before releasing the hold. A pending spend or an
+in-memory entry alone cannot satisfy that check. After commit, surviving DD inputs omitted during a pending
+spend are restored from their exact unspent wallet outputs. Manual locks
+are independent.
+
 Normal provider payments and alternative recoveries atomically close their
 authority, retain spent budget, release only their own reservations and classify
 each source from the actual UTXO set. Lost successors become terminal `released`

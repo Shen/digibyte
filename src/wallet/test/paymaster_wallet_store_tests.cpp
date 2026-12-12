@@ -3150,7 +3150,9 @@ BOOST_FIXTURE_TEST_CASE(current_wallet_observation_vetoes_stale_payment_pruning,
     const int captured_depth = WITH_LOCK(m_wallet.cs_wallet,
         return m_wallet.GetTxDepthInMainChain(*m_wallet.GetWalletTx(*result.txid)));
     BOOST_REQUIRE_EQUAL(captured_depth, DEFAULT_REORG_SAFETY_DEPTH);
-    for (const int current_depth : {DEFAULT_REORG_SAFETY_DEPTH - 1, 0, -1}) {
+    // Even a mature conflict locator cannot free a signed input. The
+    // indicated active block contains no transaction spending this prevout.
+    for (const int current_depth : {DEFAULT_REORG_SAFETY_DEPTH - 1, 0, -1, -DEFAULT_REORG_SAFETY_DEPTH}) {
         BOOST_TEST_CONTEXT("current depth " << current_depth << ", stale depth " << captured_depth) {
             SetFinalWalletObservation(m_wallet, validated, current_depth);
             BOOST_REQUIRE_MESSAGE(store.ReconcileFinalTransaction(CTransaction{validated}, captured_depth,

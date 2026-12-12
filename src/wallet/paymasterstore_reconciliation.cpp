@@ -1003,15 +1003,63 @@ bool PaymasterStore::ReconcileFinalTransaction(const CTransaction& transaction,
     }
 
     return ReconcileCurrentFinalTransaction(transaction,
-        confirmation_depth >= DEFAULT_REORG_SAFETY_DEPTH, now, error);
+        confirmation_depth >= DEFAULT_REORG_SAFETY_DEPTH || confirmation_depth <= -DEFAULT_REORG_SAFETY_DEPTH, now, error);
 }
 
+namespace {
+struct ClientConflictCandidate {
+    std::string request_id;
+    CTransactionRef original;
+    uint256 provider_id, commit_key;
+    std::vector<COutPoint> direct_inputs;
+    uint256 session_id;
+};
+
+// A DD transfer without wallet outputs may be absent from mapTxSpends.
+// Either source can prompt a proof search, neither can settle a conflict.
+// Prioritize untracked spends. Each proved winner is added to the wallet
+// before the next bounded pass looks for another one.
+bool FindClientConflictInputs(const CWallet& wallet, const PaymentSession& session,
+                              bool require_user, std::vector<COutPoint>& direct_inputs)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const auto* node = wallet.HaveChain() ? wallet.chain().context() : nullptr;
+    LOCK(cs_main);
+    bool spent{false};
+    direct_inputs.clear();
+    for (const auto& input : session.user_inputs) {
+        if (wallet.GetSpendingTx(input, /*confirmed_only=*/true)) {
+            spent = true;
+        } else if (node && node->chainman) {
+            auto& chainstate = node->chainman->ActiveChainstate();
+            if (chainstate.CanFlushToDisk() && chainstate.CoinsTip().AccessCoin(input).IsSpent()) {
+                direct_inputs.push_back(input);
+                spent = true;
+            }
+        }
+    }
+    if (require_user && direct_inputs.empty()) direct_inputs = session.user_inputs;
+    return spent;
+}
+
+std::optional<PaymasterInputConflictProof> ObserveClientConflict(CWallet& wallet,
+    const ClientConflictCandidate& candidate, int64_t now, std::string& error)
+{
+    auto proof = ObservePaymasterInputConflict(wallet, *candidate.original, candidate.provider_id,
+                                             candidate.commit_key, now, error, candidate.direct_inputs);
+    if (!proof && (error == "PAYMASTER_CONFLICT_PROOF_NOT_SETTLED" || error == "PAYMASTER_CONFLICT_CHAIN_CHANGED" ||
+                   error == "PAYMASTER_CONFLICT_BLOCK_UNAVAILABLE")) error.clear();
+    return proof;
+}
+} // namespace
+
 bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transaction,
-    bool allow_final_prune, int64_t now, std::string& error)
+    bool allow_final_prune, int64_t now, std::string& error, std::vector<uint256>* closed_clients)
 {
     error.clear();
     const uint256 txid{transaction.GetHash()};
 
+    std::vector<ClientConflictCandidate> conflicts;
     std::vector<std::string> prune;
     {
         LOCK(m_wallet.cs_wallet);
@@ -1135,7 +1183,30 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
                                        session.pending_phase != phase;
             const bool write_attempt = observed_attempt &&
                                        observed_attempt->state != attempt_state;
+            // A wallet conflict is only a locator. A final committed before
+            // wallet insertion may lack even that locator, so schedule a
+            // bounded proof search if an input appears spent.
+            if (allow_final_prune && !session.provider_side && observed_attempt &&
+                ((state == SessionState::CONFLICTED &&
+                  std::min(payment_observation.confirmation_depth, recovery_observation.confirmation_depth) <= -DEFAULT_REORG_SAFETY_DEPTH) ||
+                 (state == SessionState::PENDING_PROVIDER && phase == PendingPhase::PENDING_NETWORK &&
+                  !m_wallet.GetWalletTx(session.final_txid)))) {
+                uint256 recovery_id;
+                const auto status = batch.ReadPaymasterAlternativeRecoveryRequestWithStatus(session.request_id, recovery_id);
+                if (status != DatabaseReadStatus::FOUND && status != DatabaseReadStatus::NOT_FOUND) {
+                    error = "PAYMASTER_ALTERNATIVE_RECOVERY_INDEX_DATABASE_READ";
+                    return false;
+                }
+                ClientConflictCandidate candidate{session.request_id, MakeTransactionRef(payment_artifact.transaction),
+                                                  observed_attempt->provider_id, observed_attempt->commit_key, {}, session.session_id};
+                const bool require_user = !session.recovery_txid.IsNull() || status == DatabaseReadStatus::FOUND;
+                if (FindClientConflictInputs(m_wallet, session, require_user, candidate.direct_inputs) ||
+                    state == SessionState::CONFLICTED) conflicts.push_back(std::move(candidate));
+            }
             const auto record_and_check_pruning = [&] {
+                // A later failure in this page must not strand an already
+                // closed channel whose session can be pruned below.
+                if (closed_clients && IsClientTransportClosed(session)) closed_clients->push_back(session.session_id);
                 const bool can_prune = allow_final_prune && final_depth >= DEFAULT_REORG_SAFETY_DEPTH;
                 if (session.provider_side || !observed_attempt) return can_prune;
                 // Replacement publication and tip changes can switch the
@@ -1206,6 +1277,17 @@ bool PaymasterStore::ReconcileCurrentFinalTransaction(const CTransaction& transa
     for (const std::string& request_id : prune) {
         bool pruned{false};
         if (!PruneSession(request_id, error, 0, pruned, nullptr, nullptr, {}, now)) return false;
+    }
+    // Block reads and ancestor discovery must not inherit the chain lock.
+    for (const auto& candidate : conflicts) {
+        const auto proof = ObserveClientConflict(m_wallet, candidate, now, error);
+        if (!proof) {
+            if (!error.empty()) return false;
+            continue;
+        }
+        bool pruned{false};
+        if (!PruneSession(candidate.request_id, error, 0, pruned, nullptr, nullptr, {}, now, &*proof)) return false;
+        if (pruned && closed_clients) closed_clients->push_back(candidate.session_id);
     }
     return true;
 }
@@ -1332,7 +1414,7 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
 
     std::map<std::string, uint256> client_requests;
     std::vector<CTransactionRef> candidates;
-    std::vector<std::string> pending_observations;
+    std::vector<ClientConflictCandidate> pending_observations;
     std::set<uint256> scheduled_wtxids;
     size_t pruned_unsigned{0};
     PaymasterScanPage page{m_wallet.GetDatabase(), PaymasterScan::RECONCILIATION};
@@ -1347,8 +1429,7 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
             return false;
         }
         for (const PaymentSession& session : sessions) {
-            if (!session.provider_side && (session.state == SessionState::CONFIRMED ||
-                                          session.state == SessionState::CANCELED_SAFE)) {
+            if (IsClientTransportClosed(session)) {
                 client_requests.emplace(session.request_id, session.session_id);
                 closed_clients.push_back(session.session_id);
             }
@@ -1365,11 +1446,31 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
                 (session.state == SessionState::AUTHORIZED ||
                  session.state == SessionState::PENDING_PROVIDER ||
                  session.state == SessionState::CONFLICTED ||
-                 (!session.recovery_txid.IsNull() &&
-                  (session.state == SessionState::CANCELED_SAFE ||
-                   session.state == SessionState::CONFLICTED)))) {
-                pending_observations.push_back(session.request_id);
+                 (!session.recovery_txid.IsNull() && session.state == SessionState::CANCELED_SAFE))) {
+                ClientConflictCandidate pending{session.request_id, {}, {}, {}, {}, session.session_id};
                 client_requests.emplace(session.request_id, session.session_id);
+                // A USER-first signature can outlive a provider that never
+                // returned its final. The signed template still commits to
+                // every input, so a proved external DD spend defeats it.
+                if (session.final_txid.IsNull() && session.state != SessionState::CANCELED_SAFE) {
+                    ProviderAttempt attempt;
+                    if (!batch.ReadPaymasterAttempt(session.attempt_ids.back(), attempt) || attempt.session_id != session.session_id) {
+                        error = "PAYMASTER_SESSION_ATTEMPT_DATABASE_READ";
+                        return false;
+                    }
+                    const auto* known = m_wallet.GetWalletTx(attempt.unsigned_txid);
+                    if (!attempt.user_signed_psbt.empty() && attempt.final_txid.IsNull() &&
+                        attempt.SigningOrder() == CollaborativeSigningOrder::USER_FIRST &&
+                        (!known || m_wallet.GetTxDepthInMainChain(*known) <= -DEFAULT_REORG_SAFETY_DEPTH) &&
+                        (FindClientConflictInputs(m_wallet, session, /*require_user=*/true, pending.direct_inputs) || known)) {
+                        CMutableTransaction original;
+                        if (!LoadClientSignedTemplate(attempt, original, error, known ? known->tx : nullptr)) return false;
+                        pending.original = MakeTransactionRef(std::move(original));
+                        pending.provider_id = attempt.provider_id;
+                        pending.commit_key = attempt.commit_key;
+                    }
+                }
+                pending_observations.push_back(std::move(pending));
             }
             if (session.state == SessionState::FAILED ||
                 (session.final_txid.IsNull() && session.recovery_txid.IsNull())) {
@@ -1398,13 +1499,25 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
     }
 
     // Chainstate preflight must not inherit the enumeration's wallet lock.
-    for (const auto& request : pending_observations) {
+    for (const auto& candidate : pending_observations) {
         bool completed{false};
-        if (!CompleteClientConfirmedFinal(request, now, completed, error)) return false;
-        if (completed) closed_clients.push_back(client_requests.at(request));
+        if (!CompleteClientConfirmedFinal(candidate.request_id, now, completed, error)) return false;
+        if (completed) {
+            closed_clients.push_back(client_requests.at(candidate.request_id));
+            continue;
+        }
+        if (!candidate.original) continue;
+        const auto proof = ObserveClientConflict(m_wallet, candidate, now, error);
+        if (!proof) {
+            if (!error.empty()) return false;
+            continue;
+        }
+        bool pruned{false};
+        if (!PruneSession(candidate.request_id, error, 0, pruned, nullptr, nullptr, {}, now, &*proof)) return false;
+        if (pruned) closed_clients.push_back(client_requests.at(candidate.request_id));
     }
     for (const CTransactionRef& candidate : candidates) {
-        if (!ReconcileCurrentFinalTransaction(*candidate, true, now, error)) {
+        if (!ReconcileCurrentFinalTransaction(*candidate, true, now, error, &closed_clients)) {
             return false;
         }
     }
@@ -1418,8 +1531,7 @@ bool PaymasterStore::ReconcileFinalSessionsAtTip(int64_t now,
                 error = "PAYMASTER_SESSION_DATABASE_READ";
                 return false;
             }
-            if (!session.provider_side && (session.state == SessionState::CONFIRMED ||
-                session.state == SessionState::CANCELED_SAFE)) closed_clients.push_back(session_id);
+            if (IsClientTransportClosed(session)) closed_clients.push_back(session_id);
         }
     }
     std::sort(closed_clients.begin(), closed_clients.end());
@@ -1617,6 +1729,73 @@ bool PaymasterStore::SettleProviderFirstConflict(const uint256& attempt_id,
     return CommitWithPaymasterAuthorizationProtection(m_wallet, batch, true, error);
 }
 
+/** Authenticate the losing client family before the final chain recheck.
+ * False with no error means the proof does not defeat every alternative. */
+static bool ValidateClientConflict(CWallet& wallet, WalletBatch& batch, const PaymentSession& session,
+    const ProviderAttempt& attempt, const std::optional<SelfRecoveryRecord>& recovery,
+    const std::optional<AlternativeRecoveryRecord>& alternative, const PaymasterInputConflictProof& proof,
+    int64_t now, CMutableTransaction& original, std::string& error)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const auto& manifest = attempt.client_manifest;
+    if (recovery.has_value() != !session.recovery_txid.IsNull() ||
+        attempt.final_txid != session.final_txid || manifest.request_id != session.request_id ||
+        manifest.session_id != session.session_id || manifest.canonical_request_hash != session.canonical_request_hash ||
+        manifest.user_dd_inputs != session.user_inputs || attempt.client_manifest_accepted_at > session.updated_at ||
+        !HasAcceptedClientManifest(attempt, std::max(now, attempt.updated_at)) ||
+        !ValidateClientAuthorizationOwnership(wallet, manifest, error) ||
+        proof.Record().transaction_id != attempt.unsigned_txid) {
+        if (error.empty()) error = "PAYMASTER_CONFLICT_SESSION_BINDING";
+        return false;
+    }
+    if (session.final_txid.IsNull()) {
+        const auto* known = wallet.GetWalletTx(attempt.unsigned_txid);
+        if (attempt.SigningOrder() != CollaborativeSigningOrder::USER_FIRST || !attempt.final_transaction.empty() ||
+            (attempt.state != AttemptState::USER_SIGNED && attempt.state != AttemptState::USER_PSBT_ACCEPTED &&
+             attempt.state != AttemptState::AMBIGUOUS) ||
+            !LoadClientSignedTemplate(attempt, original, error, known ? known->tx : nullptr)) return false;
+    } else if (!ValidateClientFinalForObservation(attempt, proof.Record().witness_hash, original, error) ||
+               (attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST &&
+                !ValidateStoredProviderFirstFinal(batch, session, attempt, original, now, error))) return false;
+
+    // Each authenticated fee replacement changes only provider DGB change.
+    // A competing input thus defeats them all, unless one is the winner.
+    PaymasterFeeReplacementHistory history;
+    std::vector<uint256> family;
+    if (!LoadFeeReplacementHistory(batch, attempt, now, history, family, error)) return false;
+    family.push_back(attempt.unsigned_txid);
+    if (recovery || alternative || session.final_txid.IsNull()) {
+        // A conflict on a provider input alone cannot retire a recovery.
+        // Require the very same user outpoint in every signed alternative.
+        const auto& record = proof.Record();
+        const COutPoint shared{record.shared_input_hash, record.shared_input_index};
+        if (!record.blocked_ancestors.empty() ||
+            std::find(session.user_inputs.begin(), session.user_inputs.end(), shared) == session.user_inputs.end()) return false;
+        const auto shares_input = [&](const auto& tx) {
+            return std::any_of(tx.vin.begin(), tx.vin.end(), [&](const auto& input) { return input.prevout == shared; });
+        };
+        if (recovery) {
+            ExactFinalArtifact artifact;
+            if (recovery->user_inputs != session.user_inputs ||
+                !LoadRecoveryFinalArtifact(batch, session, artifact, error) || !shares_input(artifact.transaction)) return false;
+            family.push_back(artifact.txid);
+        }
+        if (alternative && alternative->phase >= AlternativeRecoveryPhase::USER_SIGNED) {
+            const auto& approved = alternative->recovery_response.manifest;
+            PartiallySignedTransaction psbt;
+            if (approved.user_dd_inputs != session.user_inputs ||
+                !DecodeRawPSBT(psbt, MakeByteSpan(alternative->user_signed_psbt), error) || !psbt.tx ||
+                CanonicalBytes(psbt) != alternative->user_signed_psbt || psbt.tx->GetHash() != approved.unsigned_txid ||
+                !shares_input(*psbt.tx) ||
+                (alternative->phase == AlternativeRecoveryPhase::FINAL_COMMITTED &&
+                 (!recovery || session.recovery_txid != approved.unsigned_txid))) return false;
+            family.push_back(approved.unsigned_txid);
+        }
+    }
+    if (!IsExternalPaymasterConflict(proof, family, error)) return false;
+    return proof.RecordClientSpends(wallet, session.user_inputs, error);
+}
+
 bool PaymasterStore::PruneSession(const std::string& request_id, std::string& error,
                                  int64_t unsigned_expiry_time, bool& pruned,
                                  const AlternativeRecoveryRecord* observed_recovery,
@@ -1653,11 +1832,23 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         }
         session.recovery_txid = observed_transaction->GetHash();
     }
+    const bool client_conflict = conflict_proof && !session.provider_side;
     if (conflict_proof) {
-        if (!session.provider_side || session.attempt_ids.size() != 1 || !session.recovery_txid.IsNull() ||
-            session.final_txid != conflict_proof->Record().transaction_id) {
+        if (session.attempt_ids.empty() ||
+            (session.provider_side && (session.attempt_ids.size() != 1 || !session.recovery_txid.IsNull())) ||
+            ((!client_conflict || !session.final_txid.IsNull()) &&
+             session.final_txid != conflict_proof->Record().transaction_id)) {
             error = "PAYMASTER_CONFLICT_SESSION_BINDING";
             return false;
+        }
+        if (client_conflict) {
+            // Until pruning even a terminal conflict is reversible. An old
+            // backup may lack later signatures from the original wallet.
+            int64_t restored_at{0};
+            if (!GetClientRestoredAt(restored_at, error)) return false;
+            if (restored_at > 0 && session.created_at <= restored_at) return true;
+            if (session.state != SessionState::CONFLICTED && session.state != SessionState::PENDING_PROVIDER &&
+                !(session.final_txid.IsNull() && session.state == SessionState::AUTHORIZED)) return true;
         }
         if (!ApplyState(session, SessionState::CONFLICTED, StateRule::CHAIN_OBSERVATION)) {
             error = "PAYMASTER_INVALID_SESSION_TRANSITION";
@@ -1719,7 +1910,7 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             const DatabaseReadStatus reservation_status =
                 batch.ReadPaymasterReservationWithStatus(outpoint,
                                                          reservation);
-            if (reservation_status == DatabaseReadStatus::NOT_FOUND) {
+            if (!client_conflict && reservation_status == DatabaseReadStatus::NOT_FOUND) {
                 // Failed unsigned sessions may have released their locks in
                 // an earlier atomic transition.
                 continue;
@@ -1732,7 +1923,9 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
                 return false;
             }
             if (reservation.request_id != request_id ||
-                reservation.session_id != session.session_id) {
+                reservation.session_id != session.session_id ||
+                (client_conflict && (reservation.outpoint != outpoint || reservation.role != ReservationRole::USER_DD ||
+                                     !reservation.authorization_may_exist))) {
                 error = "PAYMASTER_RESERVATION_SESSION_CONFLICT";
                 return false;
             }
@@ -1770,6 +1963,8 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
             error = "PAYMASTER_ATTEMPT_SESSION_CONFLICT";
             return false;
         }
+        if (client_conflict && attempt_id != session.attempt_ids.back() &&
+            !RequireUnsignedClientAttempt(batch, records.attempt, /*local_signature=*/false, error)) return false;
         if (!records.attempt.commit_key.IsNull()) {
             PaymasterFeeReplacementHistory history;
             const auto status = batch.ReadPaymasterFeeReplacementHistory(records.attempt.commit_key, history);
@@ -1878,6 +2073,26 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
                     "PAYMASTER_RESULT_NOT_FOUND",
                     "PAYMASTER_PERSISTED_RESULT_CORRUPT");
                 return false;
+            }
+            if (client_conflict && attempt_id == session.attempt_ids.back()) {
+                // A USER-first final learned from the chain can lack a
+                // provider result and its associated authorization row.
+                const auto& attempt = records.attempt;
+                const bool require_authorization = (!session.final_txid.IsNull() && records.has_result) ||
+                    attempt.SigningOrder() == CollaborativeSigningOrder::PROVIDER_FIRST;
+                if (records.has_commit || (require_authorization && !records.has_authorization) ||
+                    (records.has_authorization && !MatchesClientSignature(attempt, authorization))) {
+                    error = "PAYMASTER_CONFLICT_SESSION_BINDING";
+                    return false;
+                }
+                if (records.has_result && session.final_txid.IsNull()) {
+                    if (!ValidatePaymasterResult(result, Params().GenesisBlock().GetHash(), attempt.provider_id,
+                            attempt.commit_key, attempt.provider_identity_key, 1, error) || !IsNegativeTerminalResultStatus(result.status)) {
+                        if (error.empty()) error = "PAYMASTER_CONFLICT_SESSION_BINDING";
+                        return false;
+                    }
+                } else if (records.has_result && !ValidateStoredClientResult(result, attempt, session.final_txid,
+                        conflict_proof->Record().witness_hash, attempt.final_transaction, error)) return false;
             }
         }
 
@@ -1988,6 +2203,32 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
     ClientFeeLedger settled_fees;
     bool write_settled_fees{false};
     const int64_t settlement_time = observation_time > 0 ? observation_time : GetTime();
+    const auto settle_client_fees = [&](const ProviderAttempt& payment) {
+        AssertLockHeld(cs_main);
+        const auto status = batch.ReadPaymasterClientFeeLedgerWithStatus(settled_fees);
+        if (status != DatabaseReadStatus::FOUND &&
+            (status != DatabaseReadStatus::NOT_FOUND ||
+             (alternative_recovery && !alternative_recovery->accepted_recovery_authorization_commitment.IsNull()))) {
+            error = "PAYMASTER_INVALID_CLIENT_SAFETY_STATE";
+            return false;
+        }
+        if (alternative_recovery && !ReleaseDefeatedRecoveryFee(session, payment, *alternative_recovery,
+                settled_fees, settlement_time, write_settled_fees, error)) return false;
+        // Finalized payments already consumed the daily allowance. A
+        // USER-only authorization still has its original open reservation.
+        if (!session.final_txid.IsNull()) return true;
+        const auto fee = std::find_if(settled_fees.reservations.begin(), settled_fees.reservations.end(),
+            [&](const auto& entry) { return entry.commit_key == payment.commit_key; });
+        if (fee == settled_fees.reservations.end() && payment.client_manifest.service_fee.value == 0) return true;
+        if (fee == settled_fees.reservations.end() || fee->service_fee != payment.client_manifest.service_fee ||
+            fee->state != BudgetReservationState::RESERVED) {
+            error = "PAYMASTER_CLIENT_FEE_RESERVATION_CONFLICT";
+            return false;
+        }
+        if (!ReleaseClientFee(settled_fees, payment.commit_key, settlement_time, error)) return false;
+        write_settled_fees = true;
+        return true;
+    };
     const auto commit_prune = [&]() -> bool {
         if (!session.provider_side && session.state == SessionState::CANCELED_SAFE) {
             const DatabaseReadStatus fee_status = batch.ReadPaymasterClientFeeLedgerWithStatus(settled_fees);
@@ -2020,8 +2261,8 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
                                        session.subtract_paymaster_fee_from_amount,
                                        session.send_all_spendable_dd};
         if (!batch.TxnBegin()) return Abort(batch, error, "PAYMASTER_DATABASE_BEGIN");
-        if ((conflict_proof && !batch.WritePaymasterConflictClosure(conflict_proof->Record())) ||
-            ((conflict_proof || settled_budget) && !batch.WritePaymasterProviderPool(settled_pool)) ||
+        if ((session.provider_side && conflict_proof && !batch.WritePaymasterConflictClosure(conflict_proof->Record())) ||
+            (session.provider_side && (conflict_proof || settled_budget) && !batch.WritePaymasterProviderPool(settled_pool)) ||
             (settled_budget && !batch.WritePaymasterProviderBudgetLedger(*settled_budget))) {
             return Abort(batch, error, "PAYMASTER_DATABASE_WRITE");
         }
@@ -2099,6 +2340,54 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
     // Wallet callbacks can lag the active chain. Keep both authorities stable
     // through the fee/tombstone commit; no index, disk or callback wait belongs
     // in this interval.
+    if (client_conflict) {
+        const auto& attempt = attempts.back().attempt;
+        CMutableTransaction original;
+        if (!ValidateClientConflict(m_wallet, batch, session, attempt, recovery, alternative_recovery,
+                *conflict_proof, settlement_time, original, error)) return error.empty();
+        // A reload while the losing payment was pending can omit inputs
+        // from the DD cache. Keep cs_wallet throughout but acquire the DD
+        // lock only outside the chain recheck and checkpoint interval.
+        auto* dd_wallet = m_wallet.GetDDWallet();
+        std::set<COutPoint> missing;
+        if (dd_wallet) {
+            for (const auto& input : session.user_inputs) {
+                if (!dd_wallet->HasDDUTXO(input)) missing.insert(input);
+            }
+        }
+        std::vector<std::pair<COutPoint, CAmount>> restore;
+        {
+            LOCK(cs_main);
+            if (!conflict_proof->Recheck(m_wallet, CTransaction{original}, attempt.provider_id, attempt.commit_key, error)) return false;
+            if ((alternative_recovery || session.final_txid.IsNull()) && !settle_client_fees(attempt)) return false;
+            auto& chainstate = m_wallet.chain().context()->chainman->ActiveChainstate();
+            if (!chainstate.CanFlushToDisk()) {
+                error = "PAYMASTER_NODE_RUNTIME_UNAVAILABLE";
+                return false;
+            }
+            for (const auto& input : session.user_inputs) {
+                const Coin& coin = chainstate.CoinsTip().AccessCoin(input);
+                if (coin.IsSpent()) {
+                    // A second old spend may still need its own block
+                    // transaction. Keep all holds until reload is safe.
+                    if (!m_wallet.GetSpendingTx(input, /*confirmed_only=*/true)) return true;
+                    continue;
+                }
+                if (!missing.count(input)) continue;
+                const auto* source = m_wallet.GetWalletTx(input.hash);
+                CAmount amount{0};
+                if (!source || input.n >= source->tx->vout.size() || coin.out != source->tx->vout[input.n] ||
+                    !DigiDollar::ExtractDDAmountFromTransaction(*source->tx, input, amount) || amount <= 0) {
+                    error = "PAYMASTER_USER_PREVOUT_INVALID";
+                    return false;
+                }
+                restore.emplace_back(input, amount);
+            }
+            if (!commit_prune()) return false;
+        }
+        for (const auto& [input, amount] : restore) dd_wallet->AddDDUTXO(input, amount);
+        return true;
+    }
     if (conflict_proof) {
         LOCK(cs_main);
         ProviderCommitRecord commit;
@@ -2194,18 +2483,10 @@ bool PaymasterStore::PruneSession(const std::string& request_id, std::string& er
         // A provider reply may have finalized the payment before it reached
         // safety depth. Settle the recovery fee with the tombstone in that case.
         if (!session.provider_side && session.state == SessionState::CONFIRMED && alternative_recovery) {
-            const auto status = batch.ReadPaymasterClientFeeLedgerWithStatus(settled_fees);
-            if (status != DatabaseReadStatus::FOUND &&
-                (status != DatabaseReadStatus::NOT_FOUND ||
-                 !alternative_recovery->accepted_recovery_authorization_commitment.IsNull())) {
-                error = "PAYMASTER_INVALID_CLIENT_SAFETY_STATE";
-                return false;
-            }
             CMutableTransaction validated;
             if (!observed_attempt ||
                 !ValidateClientFinalForExecution(*observed_attempt, payment_artifact.wtxid, validated, error) ||
-                !ReleaseRecoveryFeeForConfirmedPayment(session, *observed_attempt, *alternative_recovery,
-                    settled_fees, settlement_time, write_settled_fees, error)) {
+                !settle_client_fees(*observed_attempt)) {
                 if (error.empty()) error = "PAYMASTER_RECOVERY_OBSERVATION_BINDING_MISMATCH";
                 return false;
             }
