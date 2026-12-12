@@ -1259,7 +1259,7 @@ public:
 
     void setSensitivePagePrivacy(bool privacy);
 
-    void redactVisiblePrivacyText();
+    void refreshPrivacyText();
 
     QString visibleProviderId(const QString& provider_id) const;
 

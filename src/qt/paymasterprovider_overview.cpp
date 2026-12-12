@@ -147,8 +147,7 @@ void PaymasterWidgetImpl::setWalletModel(WalletModel* model)
     m_finance.resetWalletPresentation();
     m_recovery.resetWalletPresentation();
 
-    m_wallet->setText(model ? tr("Selected wallet: %1").arg(model->getDisplayName())
-                            : tr("No wallet selected"));
+    refreshPrivacyText();
     setEnabled(model != nullptr);
     m_setup.updateSetupAccess();
     m_overview.updateProviderButtons();
@@ -171,13 +170,10 @@ void PaymasterWidgetImpl::setPrivacy(bool privacy)
     }
     m_setup.setPrivacy(privacy);
     setSensitivePagePrivacy(privacy);
-    m_wallet->setText(privacy ? tr("Selected wallet hidden by privacy mode")
-        : m_model ? tr("Selected wallet: %1").arg(m_model->getDisplayName())
-                  : tr("No wallet selected"));
     m_last_checked->setText(privacy ? tr("Hidden by privacy mode") : tr("Checking current status…"));
     m_setup.updateSetupAccess();
     m_overview.updateAutomaticRefreshTimer();
-    redactVisiblePrivacyText();
+    refreshPrivacyText();
     // Redacted counts are replaced by a new authoritative snapshot.
     if (!privacy && hasRpcTransport() && !m_busy) refreshStatus();
 }
@@ -622,12 +618,14 @@ void PaymasterWidgetImpl::setSensitivePagePrivacy(bool privacy)
     }
 }
 
-void PaymasterWidgetImpl::redactVisiblePrivacyText()
+void PaymasterWidgetImpl::refreshPrivacyText()
 {
+    m_wallet->setText(m_privacy ? tr("Selected wallet hidden by privacy mode")
+        : m_model ? tr("Selected wallet: %1").arg(m_model->getDisplayName())
+                  : tr("No wallet selected"));
     if (!m_privacy) return;
     m_overview.redactPrivacyText();
     m_configuration.updateIdentityText(tr("Hidden by privacy mode"));
-    m_wallet->setText(tr("Selected wallet hidden by privacy mode"));
     m_liquidity.redactPrivacyText();
 }
 
@@ -3309,7 +3307,7 @@ void PaymasterWidgetImpl::finishRpcCall(uint64_t wallet_generation,
         m_recovery.invalidateCarrierWithdrawalPreviews();
         m_status->setText(tr("The Paymaster response could not be processed. Refresh the status before continuing."));
     }
-    redactVisiblePrivacyText();
+    refreshPrivacyText();
 
     if (m_rpc_handler_depth == 0 && !m_pending_handler_calls.empty()) {
         PendingRpcCall next =

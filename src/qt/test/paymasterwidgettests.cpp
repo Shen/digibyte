@@ -6047,6 +6047,19 @@ void PaymasterWidgetTests::paymasterClientDelayedOfferIgnoresWalletSwitch()
     QCOMPARE(preparations, 1);
     QVERIFY(client->m_send.view().authorizationCommitment.isEmpty());
     QVERIFY(!client->canContinueActivePaymasterSend());
+    auto* heading = provider->findChild<QLabel*>("paymasterSelectedWallet");
+    QVERIFY(heading);
+    const auto unmasked = heading->text();
+    QVERIFY(unmasked.contains(a.walletModel->getDisplayName()));
+    view->setPrivacy(true);
+    const auto masked = heading->text();
+    QVERIFY(!masked.contains(a.walletModel->getDisplayName()));
+    frame.setCurrentWallet(b.walletModel.get());
+    QCOMPARE(heading->text(), masked);
+    frame.setCurrentWallet(a.walletModel.get());
+    QCOMPARE(heading->text(), masked);
+    view->setPrivacy(false);
+    QCOMPARE(heading->text(), unmasked);
 }
 
 void PaymasterWidgetTests::paymasterClientDelayedCallbackIgnoresWalletClose()
