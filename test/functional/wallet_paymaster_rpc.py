@@ -219,8 +219,13 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         client.setpaymasterclientsafetypolicy({**policy, "maximum_service_fee_bps": 0})
         resumed = send()
         assert_equal(resumed["session_id"], authorized["session_id"])
+        # A local signature can still be discarded until transport handoff.
+        # Retry the same approved order under the tighter limit until queued.
+        if not resumed.get("queued", False):
+            self.wait_until(lambda: send().get("queued", False))
         state = client.resolvepaymastersession({"request_id": request_id}, "refresh")
         assert_equal(state["artifact"], "user_psbt")
+        assert "retry_same" in state["allowed_actions"]
         assert "abandon_unsigned" not in state["allowed_actions"]
         signed_reservations = client.listpaymasterreservations()
         assert_equal(client.getpaymasterclientsafetystatus()["reserved_service_fee_cents"], 19)
@@ -229,6 +234,9 @@ class PaymasterRPCContractsTest(DigiByteTestFramework):
         assert_equal(client.getpaymasterclientsafetystatus()["policy"]["maximum_service_fee_bps"], 0)
         assert_equal(client.getpaymasterclientsafetystatus()["reserved_service_fee_cents"], 19)
         assert_equal(client.listpaymasterreservations(), signed_reservations)
+        restored = client.resolvepaymastersession({"request_id": request_id}, "refresh")
+        assert_equal(restored["artifact"], "user_psbt")
+        assert "abandon_unsigned" not in restored["allowed_actions"]
 
     def check_restricted_disabled(self, provider, client):
         self.log.info("Restricted is disabled through RPC and CLI without new reservations")
