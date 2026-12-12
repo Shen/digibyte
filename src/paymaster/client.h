@@ -120,6 +120,10 @@ bool IsEndpointAllowedForPrivacyProfile(
     PrivacyProfile privacy_profile,
     bool allow_local_endpoint = false);
 
+/** Gate new payments and signatures separately from decoding saved orders.
+ * Existing sessions must remain observable and eligible for safe closure. */
+bool CheckPaymentRelayProfile(PrivacyProfile privacy, CollaborativeSigningOrder order, std::string& error);
+
 std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     const OfferCandidate& offer,
     const PaymentIntentParameters& parameters,

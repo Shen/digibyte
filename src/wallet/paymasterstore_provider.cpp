@@ -1276,6 +1276,7 @@ bool PaymasterStore::AcceptClientAuthorization(
         error = "PAYMASTER_CLIENT_AUTHORIZATION_NOT_AWAITING_ACCEPTANCE";
         return false;
     }
+    if (!CheckPaymentRelayProfile(attempt.privacy_profile, attempt.SigningOrder(), error)) return false;
     if (approval && (IsTerminal(session.state) ||
                      !attempt.user_signed_psbt.empty() || !attempt.final_transaction.empty() ||
                      !attempt.final_txid.IsNull())) {
@@ -1780,6 +1781,7 @@ bool PaymasterStore::CommitProviderFirstSignature(
     if (cancel) {
         return CloseProviderAttempt(attempt.attempt_id, ProviderClosure::CANCEL, effective_now, std::nullopt, attempt, error);
     }
+    if (!CheckPaymentRelayProfile(request.intent.privacy_profile, attempt.SigningOrder(), error)) return false;
 
     ProviderIdentityRecord identity;
     ProviderSettings settings;
@@ -1992,6 +1994,7 @@ bool PaymasterStore::SignProviderFeeReplacement(const PaymasterFeeReplacementApp
         error = "PAYMASTER_REPLACEMENT_PREDECESSOR";
         return false;
     }
+    if (!CheckPaymentRelayProfile(request.intent.privacy_profile, CollaborativeSigningOrder::PROVIDER_FIRST, error)) return false;
     ProviderPolicy policy;
     ProviderSettings settings;
     ProviderSafetyPolicy safety;

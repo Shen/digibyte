@@ -2197,7 +2197,7 @@ static RPCArg DigiDollarSendOptionsArg(bool single_recipient)
         {"request_id", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Required canonical lowercase UUID for paymaster or auto"},
         {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Required hard service-fee cap for paymaster or auto"},
         {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strictly sequential provider-attempt limit (default 3; high privacy requires 1)"},
-        {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard (default) or high"},
+        {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard (default) or high. High requires user_first and a Tor endpoint"},
         {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "lowest_total_cost (default) or privacy_weighted"},
         {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Paymaster signing order: user_first (default) or provider_first"},
         {"invoice_uri", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Bound DigiDollar invoice link. Requires fee_mode paymaster, signing_order provider_first, and its matching merchant_voucher"},
@@ -2209,7 +2209,7 @@ static RPCArg DigiDollarSendOptionsArg(bool single_recipient)
         {"restricted_service_descriptor", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Canonical provider-signed restricted descriptor"},
         {"sponsorship_capability", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Secret one-payment capability; use authenticated RPC, never shell history"},
         {"retry_transport", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Explicitly retry failed Paymaster transport without changing the payment or renewing authorization"},
-        {"prepare_only", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Compatibility hint to prepare and return the exact Paymaster authorization; every call without authorization_commitment is prepare-only. Preparing signs nothing but is not free of effects: it records the session under request_id, reserves the DD inputs, contacts providers and may reserve client fee budget until the quote expires or abandon_unsigned or fallback releases them. Not combinable with authorization_commitment"},
+        {"prepare_only", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Every call without authorization_commitment prepares the exact Paymaster authorization. Preparation may sign input control proofs but never signs the payment transaction. It records the session under request_id, reserves DD inputs, contacts providers and may reserve client fee budget until quote expiry, abandon_unsigned or fallback. Cannot be combined with authorization_commitment"},
         {"authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact commitment returned by a prior preparation call; mandatory before any new USER signature"},
     };
     if (single_recipient) {

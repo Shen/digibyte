@@ -2338,6 +2338,9 @@ ProviderProcessingResult ProcessProviderQuoteRequest(
     }
 
     const auto order{SigningOrderForDirectVersion(quote_request->version)};
+    if (!CheckPaymentRelayProfile(quote_request->intent.privacy_profile, order, error)) {
+        return RejectProviderMessage(*context.paymaster, direct, error, "quote");
+    }
     const bool merchant{IsMerchantVoucherDirectProtocolVersion(quote_request->version)};
     if (merchant != readiness.policy.UsesMerchantVouchers()) {
         return RejectProviderMessage(*context.paymaster, direct, "PAYMASTER_MERCHANT_VOUCHER_POLICY", "quote");

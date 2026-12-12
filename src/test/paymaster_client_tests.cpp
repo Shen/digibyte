@@ -652,6 +652,21 @@ BOOST_AUTO_TEST_CASE(privacy_weighted_never_exceeds_the_authorized_tolerance)
     BOOST_CHECK(exact->provider_id == candidates.front().provider_id);
 }
 
+BOOST_AUTO_TEST_CASE(payment_relay_requires_a_supported_publication_path)
+{
+    std::string error;
+    for (const auto order : {CollaborativeSigningOrder::USER_FIRST, CollaborativeSigningOrder::PROVIDER_FIRST}) {
+        BOOST_CHECK(CheckPaymentRelayProfile(PrivacyProfile::STANDARD, order, error));
+        BOOST_CHECK(error.empty());
+        BOOST_CHECK(!CheckPaymentRelayProfile(static_cast<PrivacyProfile>(255), order, error));
+    }
+    BOOST_CHECK(!CheckPaymentRelayProfile(PrivacyProfile::HIGH, CollaborativeSigningOrder::PROVIDER_FIRST, error));
+    BOOST_CHECK_EQUAL(error, "PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE");
+    BOOST_CHECK(CheckPaymentRelayProfile(PrivacyProfile::HIGH, CollaborativeSigningOrder::USER_FIRST, error));
+    BOOST_CHECK(error.empty());
+    BOOST_CHECK(!CheckPaymentRelayProfile(PrivacyProfile::STANDARD, static_cast<CollaborativeSigningOrder>(255), error));
+}
+
 BOOST_AUTO_TEST_CASE(quote_request_is_bound_to_persistent_session_and_user_inputs)
 {
     constexpr int64_t now = 500000;
@@ -704,6 +719,9 @@ BOOST_AUTO_TEST_CASE(quote_request_is_bound_to_persistent_session_and_user_input
                 SelectionMode::PRIVACY_WEIGHTED);
 
     const auto provider_first{CollaborativeSigningOrder::PROVIDER_FIRST};
+    // Historic high-privacy provider-first requests still have an exact wire
+    // representation. Reject new signatures without invalidating saved data.
+    BOOST_CHECK(!CheckPaymentRelayProfile(parameters.privacy_profile, provider_first, error));
     auto proposed = BuildUnsignedPaymentIntent(offer, parameters, now, provider_first, error);
     BOOST_REQUIRE_MESSAGE(proposed, error);
     BOOST_CHECK_EQUAL(proposed->version, PaymentIntent::PROVIDER_FIRST_VERSION);

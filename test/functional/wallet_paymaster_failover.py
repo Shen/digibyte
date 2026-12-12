@@ -392,6 +392,19 @@ class PaymasterFailoverTest(DigiByteTestFramework):
         assert_equal(client.getpaymasterclientsafetystatus(), settled_budget)
         assert_equal(recipient.getdigidollarbalance()["total"], recipient_total)
 
+    def assert_high_relay_rejected(self, provider, client, request_id, submit):
+        # A transport check alone would miss a valid onion route. The order
+        # must fail before contacting the provider or binding the request ID.
+        before = client.getpaymasterclientsafetystatus()
+        locks = client.listlockunspent()
+        pool = provider.listpaymasterreservations()
+        assert_raises_rpc_error(-8, "PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE", submit)
+        assert_raises_rpc_error(-4, "Paymaster session not found", client.getdigidollarsendsession,
+                                {"request_id": request_id})
+        assert_equal(client.listlockunspent(), locks)
+        assert_equal(client.getpaymasterclientsafetystatus(), before)
+        assert_equal(provider.listpaymasterreservations(), pool)
+
     def provider_first_failover(self, providers, client, recipient, preferred_ids, cheaper_replacement):
         original, standby = providers
         original_node, standby_node, observer, client_node = self.nodes
@@ -413,6 +426,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
             "request_id": "550e8400-e29b-41d4-a716-446655442401",
             "offer_id": offers[original_id]["offer_id"],
         }
+        assert_raises_rpc_error(-8, "PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE", client.getpaymasteroffers,
+                                500, {"privacy": "high", "signing_order": "provider_first"})
+        self.assert_high_relay_rejected(original, client, intent["request_id"],
+                                        lambda: client.requestpaymasterquote(original_id, dict(intent, privacy="high")))
 
         def exact_quote(provider, provider_id, draft, automatic=None):
             quote = {}
@@ -563,6 +580,11 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
         def send_invoice(options, amount=500):
             return client.senddigidollar(invoice["address"], amount, "", 0, None, "cents", options)
+
+        self.assert_high_relay_rejected(provider, client, intent["request_id"],
+                                        lambda: client.requestpaymasterquote(merchant_id, dict(intent, privacy="high")))
+        self.assert_high_relay_rejected(provider, client, intent["request_id"],
+                                        lambda: send_invoice(dict(send_options, privacy="high", prepare_only=True)))
 
         if self.options.merchant_invoice_form:
             assert_raises_rpc_error(-8, "PAYMASTER_INVOICE_URI_PARAMETERS", send_invoice,
@@ -726,6 +748,10 @@ class PaymasterFailoverTest(DigiByteTestFramework):
 
         def prepare(entries, **overrides):
             return client.sendmanydigidollar("", entries, options=dict(options, **overrides))
+
+        if not user_first:
+            self.assert_high_relay_rejected(provider, client, options["request_id"],
+                                            lambda: prepare(amounts, privacy="high"))
 
         assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, subtract_paymaster_fee_from_amount=True)
         assert_raises_rpc_error(-8, "exact amounts", prepare, amounts, send_all_spendable_dd=True)

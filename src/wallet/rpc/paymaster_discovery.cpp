@@ -181,7 +181,7 @@ RPCHelpMan getpaymasteroffers()
             {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Optional local offer-preview semantics", {
                 {"subtract_paymaster_fee_from_amount", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Treat amount_cents as exact total DD outflow and derive the recipient amount"},
                 {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Requested fee ceiling, further limited by wallet policy and remaining daily budget"},
-                {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard or high; high includes only Tor endpoints"},
+                {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard or high. High requires user_first and a Tor endpoint"},
                 {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "provider_first limits the preview to providers with a current signed capability"},
                 {"batch", RPCArg::Type::BOOL, RPCArg::Default{false}, "Preview the sum of all recipients with providers advertising canonical batch support"},
                 {"include_fee_rejected", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Include otherwise matching offers rejected by client fee limits, marked eligible=false; default false"},
@@ -277,6 +277,8 @@ RPCHelpMan getpaymasteroffers()
                     }
                 }
             }
+            const auto order = provider_first ? CollaborativeSigningOrder::PROVIDER_FIRST : CollaborativeSigningOrder::USER_FIRST;
+            if (!CheckPaymentRelayProfile(privacy, order, error)) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
             ClientFeeBudgetSnapshot safety;
             if (!CaptureClientFeeBudget(*wallet, now, safety, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
             if (!safety.have_policy || !safety.have_ledger)
@@ -376,7 +378,7 @@ RPCHelpMan requestpaymasterquote()
                                                                                                          {"fee_mode", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Calling mode: paymaster or auto"},
                                                                                                          {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "user_first or provider_first. The selected provider must support the requested order"},
                                                                                                          {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and an exact new offer"},
-                                                                                                         {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Privacy profile: standard or high"},
+                                                                                                         {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard or high. High requires user_first and a Tor endpoint"},
                                                                                                          {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Selection policy: lowest_total_cost or privacy_weighted"},
                                                                                                          {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strict sequential attempt limit"},
                                                                                                          {"offer_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact public offer"},

@@ -308,8 +308,10 @@ void ValidateClientPaymentOptions(const ClientPaymentOptions& input)
         throw ApplicationError(ErrorKind::INVALID_ADDRESS, "Invalid DigiDollar address for this network");
     if (!IsCanonicalRequestId(input.request_id))
         throw ApplicationError(ErrorKind::INVALID_INPUT, "request_id must be a canonical lowercase UUID");
+    std::string relay_error;
+    if (!CheckPaymentRelayProfile(input.privacy, input.signing_order, relay_error))
+        throw ApplicationError(ErrorKind::INVALID_INPUT, relay_error);
     if ((input.mode != FeeMode::AUTO && input.mode != FeeMode::PAYMASTER) ||
-        (input.privacy != PrivacyProfile::STANDARD && input.privacy != PrivacyProfile::HIGH) ||
         (input.selection != SelectionMode::LOWEST_TOTAL_COST && input.selection != SelectionMode::PRIVACY_WEIGHTED))
         throw ApplicationError(ErrorKind::INVALID_INPUT, "PAYMASTER_INVALID_CLIENT_OPTIONS");
     if (input.fee_cap < 0 || input.fee_cap > MAX_DD_OUTPUT_CENTS)
@@ -1736,6 +1738,9 @@ PaymentResult ExchangeProviderFirstAuthorization(
     ProviderFirstSignatureRequest approval;
     ProviderFirstSignatureResponse saved;
     std::string error;
+    if (!CheckPaymentRelayProfile(attempt.privacy_profile, CollaborativeSigningOrder::PROVIDER_FIRST, error)) {
+        throw ApplicationError(ErrorKind::INVALID_INPUT, error);
+    }
     if (!CheckPaymasterPrivacyReadiness(attempt.privacy_profile, context, error)) {
         throw ApplicationError(ErrorKind::GENERAL, error);
     }

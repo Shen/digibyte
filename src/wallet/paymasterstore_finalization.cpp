@@ -17,6 +17,7 @@
 #include <kernel/cs_main.h>
 #include <net.h>
 #include <node/context.h>
+#include <paymaster/client.h>
 #include <paymaster/protocol.h>
 #include <paymaster/psbt.h>
 #include <paymaster/validation.h>
@@ -108,7 +109,8 @@ bool LoadClientFeeReplacementContext(const PaymasterStore& store, WalletBatch& b
         context.attempt.final_txid != session.final_txid || context.attempt.final_transaction.empty() ||
         !ValidateClientFinalForExecution(context.attempt, Hash(context.attempt.final_transaction), context.original_final, error) ||
         !LoadAttemptAuthorizationArtifacts(context.attempt, context.request, context.quote, context.original, error) ||
-        !context.request.intent.AllowsFeeReplacement() || context.request.intent.privacy_profile == PrivacyProfile::HIGH) {
+        !context.request.intent.AllowsFeeReplacement() ||
+        !CheckPaymentRelayProfile(context.request.intent.privacy_profile, CollaborativeSigningOrder::PROVIDER_FIRST, error)) {
         if (error.empty()) error = "PAYMASTER_REPLACEMENT_ORIGINAL_AUTHORITY";
         return false;
     }
@@ -1917,12 +1919,7 @@ bool PrepareProviderFirstClientSigning(CWallet& wallet, WalletBatch& batch, cons
         error = "PAYMASTER_PROVIDER_FIRST_CLIENT_FINAL_STATE";
         return false;
     }
-    if (attempt.privacy_profile == PrivacyProfile::HIGH) {
-        // The current node relay can fall back to ordinary announcement when
-        // the Dandelion stem path is unavailable.
-        error = "PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE";
-        return false;
-    }
+    if (!CheckPaymentRelayProfile(attempt.privacy_profile, CollaborativeSigningOrder::PROVIDER_FIRST, error)) return false;
     if (!wallet.GetBroadcastTransactions()) {
         error = "PAYMASTER_WALLET_BROADCAST_DISABLED";
         return false;

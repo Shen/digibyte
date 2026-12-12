@@ -241,6 +241,23 @@ bool IsEndpointAllowedForPrivacyProfile(
     return false;
 }
 
+bool CheckPaymentRelayProfile(PrivacyProfile privacy, CollaborativeSigningOrder order, std::string& error)
+{
+    error.clear();
+    if ((privacy != PrivacyProfile::STANDARD && privacy != PrivacyProfile::HIGH) ||
+        (order != CollaborativeSigningOrder::USER_FIRST && order != CollaborativeSigningOrder::PROVIDER_FIRST)) {
+        error = "PAYMASTER_INVALID_CLIENT_OPTIONS";
+        return false;
+    }
+    // A provider-first client publishes the final itself. Its node can fall
+    // back to ordinary relay when the Dandelion stem path is unavailable.
+    if (privacy == PrivacyProfile::HIGH && order == CollaborativeSigningOrder::PROVIDER_FIRST) {
+        error = "PAYMASTER_HIGH_PRIVACY_RELAY_UNAVAILABLE";
+        return false;
+    }
+    return true;
+}
+
 std::optional<PaymentIntent> BuildUnsignedPaymentIntent(
     const OfferCandidate& offer,
     const PaymentIntentParameters& parameters,
