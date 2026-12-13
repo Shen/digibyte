@@ -134,6 +134,8 @@ win32-build
 test/config.ini
 test/cache/*
 test/.mypy_cache/
+build_msvc/paymaster-tests**
+/build_msvc/paymaster-optimization-check/
 
 !src/leveldb*/Makefile
 
@@ -187,3 +189,5 @@ RC43_FIX_WORK_PROMPT.md
 Z_RED_HORNET_FINAL_PROMPT.md
 Z_RED_HORNET_v2.md
 Z_DOC_VALIDATION_v9.26.2_PROMPT.md
+
+.ai

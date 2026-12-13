@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <util/int128.h>
 #include <index/digidollarstatsindex.h>
 
 #include <chain.h>
@@ -170,7 +171,7 @@ class SupplyVerification {
             return false;
         }
         const auto lookup = Lookup(index);
-        __int128 change{0};
+        util::int128_t change{0};
         for (size_t i = 1; i < block.vtx.size(); ++i) {
             CAmount delta{0};
             const auto result = DigiDollar::GetCirculatingSupplyChange(*block.vtx[i], block_undo.vtxundo[i - 1].vprevout,
@@ -180,7 +181,7 @@ class SupplyVerification {
             else change += delta;
         }
         if (!known) return true;
-        const __int128 next = static_cast<__int128>(supply) + (undo ? -change : change);
+        const util::int128_t next = static_cast<util::int128_t>(supply) + (undo ? -change : change);
         if (next < 0 || next > std::numeric_limits<CAmount>::max()) {
             error = "DigiDollar supply not ready: reconstructed token total is out of range";
             return false;
@@ -437,7 +438,7 @@ bool DigiDollarStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
             supply_known = false;
         }
         if (supply_known) {
-            const __int128 next_supply = static_cast<__int128>(supply) + delta;
+            const util::int128_t next_supply = static_cast<util::int128_t>(supply) + delta;
             if (next_supply < 0 || next_supply > std::numeric_limits<CAmount>::max()) return error("DigiDollar supply index total out of range");
             supply = static_cast<CAmount>(next_supply);
         }

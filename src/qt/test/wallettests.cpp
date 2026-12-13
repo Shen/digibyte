@@ -12,6 +12,7 @@
 #include <qt/digibyteamountfield.h>
 #include <qt/digibyteunits.h>
 #include <qt/clientmodel.h>
+#include <qt/coincontroldialog.h>
 #include <qt/optionsmodel.h>
 #include <qt/overviewpage.h>
 #include <qt/platformstyle.h>
@@ -24,14 +25,23 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
+#include <qt/walletasync.h>
+#include <rpc/protocol.h>
+#include <rpc/server.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
+#include <wallet/walletdb.h>
+#include <paymaster/provider.h>
 
 #include <chrono>
+#include <atomic>
+#include <future>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 #include <QAbstractButton>
 #include <QAction>
@@ -40,10 +50,12 @@
 #include <QClipboard>
 #include <QObject>
 #include <QPushButton>
+#include <QPointer>
 #include <QTimer>
 #include <QSignalSpy>
 #include <QVBoxLayout>
 #include <QTextEdit>
+#include <QThread>
 #include <QListView>
 #include <QDialogButtonBox>
 
@@ -152,7 +164,7 @@ void CompareBalance(WalletModel& walletModel, CAmount expected_balance, QLabel* 
 // 'useAvailableBalance' should fill the amount edit box with the total available balance
 // Case 2: With coin control selected coins.
 // 'useAvailableBalance' should fill the amount edit box with the sum of the selected coins values.
-void VerifyUseAvailableBalance(SendCoinsDialog& sendCoinsDialog, const WalletModel& walletModel)
+void VerifyUseAvailableBalance(SendCoinsDialog& sendCoinsDialog, WalletModel& walletModel)
 {
     // Verify first entry amount and "useAvailableBalance" button
     QVBoxLayout* entries = sendCoinsDialog.findChild<QVBoxLayout*>("entries");
@@ -162,6 +174,37 @@ void VerifyUseAvailableBalance(SendCoinsDialog& sendCoinsDialog, const WalletMod
     // Now click "useAvailableBalance", check updated balance (the entire wallet balance should be set)
     Q_EMIT send_entry->useAvailableBalance(send_entry);
     QVERIFY(send_entry->getValue().amount == walletModel.getCachedBalance().balance);
+
+    // Locking an input does not change ownership or the cached balance. Max
+    // and the send precheck must nevertheless use only currently eligible coins.
+    const CAmount owned_balance = walletModel.getCachedBalance().balance;
+    const auto available_coins = walletModel.wallet().listCoins();
+    QVERIFY(!available_coins.empty());
+    QVERIFY(!available_coins.begin()->second.empty());
+    const auto& [first_outpoint, first_output] = available_coins.begin()->second.front();
+    QVERIFY(walletModel.wallet().lockCoin(first_outpoint, /*write_to_db=*/false));
+    Q_EMIT send_entry->useAvailableBalance(send_entry);
+    QCOMPARE(send_entry->getValue().amount, owned_balance - first_output.txout.nValue);
+    QVERIFY(send_entry->getValue().fSubtractFeeFromAmount);
+    QCOMPARE(walletModel.getCachedBalance().balance, owned_balance);
+    QCOMPARE(walletModel.getAvailableBalance(nullptr), send_entry->getValue().amount);
+    QVERIFY(walletModel.wallet().unlockCoin(first_outpoint));
+    Q_EMIT send_entry->useAvailableBalance(send_entry);
+    QCOMPARE(send_entry->getValue().amount, owned_balance);
+
+    // When every input is unavailable, Max must clear an old amount.
+    for (const auto& [destination, outputs] : available_coins) {
+        for (const auto& [outpoint, output] : outputs) {
+            QVERIFY(walletModel.wallet().lockCoin(outpoint, /*write_to_db=*/false));
+        }
+    }
+    Q_EMIT send_entry->useAvailableBalance(send_entry);
+    QCOMPARE(send_entry->getValue().amount, CAmount{0});
+    for (const auto& [destination, outputs] : available_coins) {
+        for (const auto& [outpoint, output] : outputs) {
+            QVERIFY(walletModel.wallet().unlockCoin(outpoint));
+        }
+    }
 
     // Now manually select two coins and click on "useAvailableBalance". Then check updated balance
     // (only the sum of the selected coins should be set).
@@ -256,6 +299,7 @@ public:
         RemoveWallet(context, wallet, /* load_on_start= */ std::nullopt);
         sendCoinsDialog.setModel(walletModel.get());
         transactionView.setModel(walletModel.get());
+        walletModel->startPollBalance();
     }
 
 };
@@ -285,6 +329,7 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<wallet::CWallet>& wal
 
     // Update walletModel cached balance which will trigger an update for the 'labelBalance' QLabel.
     walletModel.pollBalanceChanged();
+    QTRY_VERIFY(walletModel.getCachedBalance().spendable.valid);
     // Check balance in send dialog
     CompareBalance(walletModel, walletModel.wallet().getBalance(), sendCoinsDialog.findChild<QLabel*>("labelBalance"));
 
@@ -323,6 +368,7 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<wallet::CWallet>& wal
     OverviewPage overviewPage(platformStyle.get());
     overviewPage.setWalletModel(&walletModel);
     walletModel.pollBalanceChanged(); // Manual balance polling update
+    QTRY_COMPARE(walletModel.getCachedBalance().balance, walletModel.wallet().getBalance());
     CompareBalance(walletModel, walletModel.wallet().getBalance(), overviewPage.findChild<QLabel*>("labelBalance"));
 
     // Check Request Payment button
@@ -421,9 +467,23 @@ void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)
 
     // Update walletModel cached balance which will trigger an update for the 'labelBalance' QLabel.
     walletModel.pollBalanceChanged();
+    QTRY_VERIFY(walletModel.getCachedBalance().watch_only.valid);
     // Check balance in send dialog
     CompareBalance(walletModel, walletModel.wallet().getBalances().watch_only_balance,
                    sendCoinsDialog.findChild<QLabel*>("labelBalance"));
+
+    const auto watch_coins = walletModel.wallet().listCoins();
+    QVERIFY(!watch_coins.empty() && !watch_coins.begin()->second.empty());
+    const auto& [watch_outpoint, watch_output] = watch_coins.begin()->second.front();
+    const CAmount watch_owned = walletModel.getCachedBalance().watch_only_balance;
+    QVERIFY(walletModel.wallet().lockCoin(watch_outpoint, false));
+    walletModel.updateTransaction();
+    QTRY_COMPARE(walletModel.getCachedBalance().watch_only.available, watch_owned - watch_output.txout.nValue);
+    QCOMPARE(walletModel.getCachedBalance().watch_only.other_unavailable, watch_output.txout.nValue);
+    CompareBalance(walletModel, watch_owned - watch_output.txout.nValue, sendCoinsDialog.findChild<QLabel*>("labelBalance"));
+    QVERIFY(walletModel.wallet().unlockCoin(watch_outpoint));
+    walletModel.updateTransaction();
+    QTRY_COMPARE(walletModel.getCachedBalance().watch_only.available, watch_owned);
 
     // Set change address
     sendCoinsDialog.getCoinControl()->destChange = GetDestinationForKey(test.coinbaseKey.GetPubKey(), OutputType::LEGACY);
@@ -496,6 +556,158 @@ void WalletTests::walletTests()
     TestGUI(m_node);
 }
 
+void WalletTests::dgbBalanceBreakdown()
+{
+    using namespace DigiDollar::Paymaster;
+    TestChain100Setup test;
+    for (int i = 0; i < 5; ++i) test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
+    m_node.setContext(&test.m_node);
+    const auto wallet = SetupDescriptorsWallet(m_node, test);
+    std::unique_ptr<const PlatformStyle> style(PlatformStyle::instantiate("other"));
+    MiniGUI gui(m_node, style.get());
+    gui.initModelForWallet(m_node, wallet, style.get());
+    auto& model = *gui.walletModel;
+    OverviewPage overview(style.get());
+    overview.setClientModel(gui.clientModel.get());
+    overview.setWalletModel(&model);
+    wallet::CCoinControl control;
+    CoinControlDialog coins(control, &model, style.get());
+
+    // Synthetic, owned taproot outputs in a wallet fixture. No transaction is
+    // funded, signed or broadcast by these display checks.
+    CMutableTransaction funding;
+    ProviderPoolEntry entry;
+    {
+        LOCK(wallet->cs_wallet);
+        const auto address = wallet->GetNewDestination(OutputType::BECH32M, "balance test");
+        QVERIFY(address);
+        funding.vin.emplace_back(COutPoint{uint256::ONE, 0});
+        funding.vout.emplace_back(COIN, GetScriptForDestination(*address));
+        funding.vout.emplace_back(2 * COIN, GetScriptForDestination(*address));
+        QVERIFY(wallet->AddToWallet(MakeTransactionRef(funding),
+            wallet::TxStateConfirmed{wallet->GetLastBlockHash(), wallet->GetLastBlockHeight(), 0}));
+        entry.outpoint = COutPoint{funding.GetHash(), 0};
+        entry.script_pub_key = funding.vout[0].scriptPubKey;
+        entry.dgb_value = DGBSatoshis{COIN};
+        entry.updated_at = 1;
+    }
+    const auto owned = model.wallet().getBalances();
+    QVERIFY(owned.spendable.valid);
+    QCOMPARE(owned.spendable.available, model.getAvailableBalance(nullptr));
+    QVERIFY(owned.immature_balance > 0);
+    model.updateTransaction();
+    QTRY_COMPARE(model.getCachedBalance().balance, owned.balance);
+    QSignalSpy ownership_changes(&model, &WalletModel::balanceChanged);
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({entry}));
+    QVERIFY(model.wallet().lockCoin(entry.outpoint, false)); // pool + ordinary lock must count only once
+    const COutPoint locked{funding.GetHash(), 1};
+    QVERIFY(model.wallet().lockCoin(locked, false));
+    model.updateTransaction();
+    model.pollBalanceChanged();
+    QTRY_COMPARE(model.getCachedBalance().spendable.paymaster_reserved, COIN);
+    QVERIFY(model.getSpendableDGBBalance().has_value());
+    QCOMPARE(*model.getSpendableDGBBalance(), owned.balance - 3 * COIN);
+    auto balances = model.getCachedBalance();
+    QCOMPARE(balances.balance, owned.balance);
+    QCOMPARE(balances.spendable.other_unavailable, 2 * COIN);
+    QCOMPARE(balances.spendable.available, owned.balance - 3 * COIN);
+    QCOMPARE(balances.immature_balance, owned.immature_balance);
+    CompareBalance(model, balances.spendable.available, overview.findChild<QLabel*>("labelBalance"));
+    CompareBalance(model, COIN, overview.findChild<QLabel*>("labelPaymasterReserved"));
+    CompareBalance(model, 2 * COIN, overview.findChild<QLabel*>("labelOtherUnavailable"));
+    CompareBalance(model, owned.balance + owned.immature_balance, overview.findChild<QLabel*>("labelTotal"));
+    CompareBalance(model, balances.spendable.available, gui.sendCoinsDialog.findChild<QLabel*>("labelBalance"));
+    QVERIFY(coins.findChild<QLabel*>("labelWalletBalances")->text().contains("Reserved for Paymaster:"));
+    QVERIFY(gui.sendCoinsDialog.findChild<QLabel*>("labelBalanceDetails")->text().contains("Other unavailable:"));
+    QVERIFY(ownership_changes.isEmpty()); // Reserve-only changes must not request DD history.
+    overview.setPrivacy(true);
+    QVERIFY(!overview.findChild<QLabel*>("labelPaymasterReserved")->text().contains("1.00000000"));
+    overview.setPrivacy(false);
+    CompareBalance(model, COIN, overview.findChild<QLabel*>("labelPaymasterReserved"));
+
+    // Every protected pool state remains reserved; terminal states do not.
+    // Manual overlap remains present, so the combined unavailable total stays fixed.
+    for (const auto state : {PoolEntryState::AVAILABLE, PoolEntryState::RESERVED,
+                            PoolEntryState::COMMITTED, PoolEntryState::INVALIDATED,
+                            PoolEntryState::SPENT, PoolEntryState::RELEASED}) {
+        auto variant = entry;
+        variant.state = state;
+        if (state == PoolEntryState::RESERVED || state == PoolEntryState::COMMITTED) variant.reservation_id = uint256::ONE;
+        QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({variant}));
+        const auto snapshot = model.wallet().getBalances();
+        const bool active = state == PoolEntryState::AVAILABLE || state == PoolEntryState::RESERVED || state == PoolEntryState::COMMITTED;
+        QCOMPARE(snapshot.spendable.paymaster_reserved, active ? COIN : CAmount{0});
+        QCOMPARE(snapshot.spendable.other_unavailable, active ? 2 * COIN : 3 * COIN);
+        QCOMPARE(snapshot.balance, owned.balance);
+    }
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({entry}));
+
+    // A release without a block/transaction notification is picked up by the
+    // bounded periodic refresh. The still-manual lock moves it to Other unavailable.
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({}));
+    QTimer refresh;
+    connect(&refresh, &QTimer::timeout, &model, &WalletModel::pollBalanceChanged);
+    refresh.start(50);
+    QTRY_COMPARE_WITH_TIMEOUT(model.getCachedBalance().spendable.paymaster_reserved, CAmount{0}, 7000);
+    QCOMPARE(model.getCachedBalance().spendable.other_unavailable, 3 * COIN);
+
+    // A busy wallet does not block Qt or temporarily report zero funds.
+    {
+        LOCK(wallet->cs_wallet);
+        model.updateTransaction();
+        model.pollBalanceChanged();
+        bool event_processed{false};
+        QTimer::singleShot(0, [&] { event_processed = true; });
+        QTest::qWait(100);
+        QVERIFY(event_processed);
+        QCOMPARE(model.getCachedBalance().balance, owned.balance);
+    }
+    QVERIFY(model.wallet().unlockCoin(entry.outpoint));
+    QVERIFY(model.wallet().unlockCoin(locked));
+    model.updateTransaction();
+    QTRY_COMPARE(model.getCachedBalance().spendable.available, owned.balance);
+    QVERIFY(ownership_changes.isEmpty());
+
+    // A pool output that is pending is counted in Pending, never also Reserved.
+    CMutableTransaction pending{funding};
+    pending.vin[0].prevout.n = 1;
+    pending.vout.resize(1);
+    {
+        LOCK(wallet->cs_wallet);
+        QVERIFY(wallet->AddToWallet(MakeTransactionRef(pending), wallet::TxStateInMempool{}));
+    }
+    auto pending_entry = entry;
+    pending_entry.outpoint = COutPoint{pending.GetHash(), 0};
+    pending_entry.state = PoolEntryState::PENDING_SUCCESSOR;
+    pending_entry.reservation_id = pending_entry.origin_commit_key = uint256::ONE;
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({pending_entry}));
+    balances = model.wallet().getBalances();
+    QCOMPARE(balances.unconfirmed_balance, COIN);
+    QCOMPARE(balances.spendable.paymaster_reserved, CAmount{0});
+    QCOMPARE(balances.balance, owned.balance);
+
+    // Corrupt safety data keeps ownership readable, but availability is unknown
+    // on all three surfaces. It must not be displayed as an empty/free pool.
+    std::vector<ProviderPoolEntry> intact_pool;
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.ReadPaymasterProviderPool(intact_pool));
+    QVERIFY(wallet->GetDatabase().MakeBatch()->Write(std::string{wallet::DBKeys::PAYMASTER_PROVIDER_POOL}, std::string{"corrupt"}));
+    model.updateTransaction();
+    QTRY_VERIFY(!model.getCachedBalance().spendable.valid);
+    QVERIFY(!model.getSpendableDGBBalance().has_value());
+    QCOMPARE(model.getCachedBalance().balance, owned.balance);
+    QCOMPARE(overview.findChild<QLabel*>("labelBalance")->text(), QStringLiteral("Unavailable"));
+    QCOMPARE(gui.sendCoinsDialog.findChild<QLabel*>("labelBalance")->text(), QStringLiteral("Unavailable"));
+    QVERIFY(coins.findChild<QLabel*>("labelWalletBalances")->text().contains("Availability is unknown"));
+    QVERIFY(!wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({}));
+    QVERIFY(wallet->GetDatabase().MakeBatch()->Write(std::string{wallet::DBKeys::PAYMASTER_PROVIDER_POOL}, intact_pool));
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({}));
+    model.updateTransaction();
+    QTRY_VERIFY(model.getCachedBalance().spendable.valid);
+    refresh.stop();
+}
+
 void WalletTests::sendValidationExplainsInvalidFields()
 {
     TestChain100Setup test;
@@ -547,4 +759,163 @@ void WalletTests::sendValidationExplainsInvalidFields()
     QVERIFY(messages.at(0).at(1).toString().contains("Pay To"));
     QCOMPARE(wallet->mapWallet.size(), before);
     QCOMPARE(unlocks.count(), 0);
+}
+
+void WalletTests::asyncExplicitEffectsAndStartFailure()
+{
+    using namespace WalletAsync;
+    WorkQueue queue;
+    std::vector<WorkQueue::Completion> reads, writes;
+    int delivered{0};
+    const auto read = [&] {
+        queue.submit({TaskKind::READ, false}, "same-key",
+            [&](WorkQueue::Completion complete) { reads.push_back(std::move(complete)); },
+            [&](RpcReply) { ++delivered; });
+    };
+    read();
+    read(); // Equal keys alone never opt into coalescing.
+    queue.submit({}, "get-operation", [&](WorkQueue::Completion complete) {
+        writes.push_back(std::move(complete));
+    }, [&](RpcReply) { ++delivered; });
+    read();
+    QCOMPARE(reads.size(), size_t{2});
+    QVERIFY(writes.empty());
+    auto complete = reads[0]; complete({});
+    QVERIFY(writes.empty());
+    complete = reads[1]; complete({});
+    QCOMPARE(writes.size(), size_t{1});
+    QCOMPARE(reads.size(), size_t{2});
+    complete = writes[0]; complete({});
+    QCOMPARE(reads.size(), size_t{3});
+    complete = reads[2]; complete({});
+    QCOMPARE(delivered, 4);
+
+    RpcError failure;
+    queue.submit({}, {}, [](WorkQueue::Completion) {
+        throw std::runtime_error("worker start failed");
+    }, [&](RpcReply reply) { failure = std::move(reply.error); });
+    QVERIFY(failure.failed);
+    QCOMPARE(failure.message, QStringLiteral("worker start failed"));
+    bool resumed{false};
+    queue.submit({}, {}, [](WorkQueue::Completion done) { done({}); },
+                 [&](RpcReply) { resumed = true; });
+    QVERIFY(resumed);
+
+    WorkQueue::Completion read_done;
+    queue.submit({TaskKind::READ, true}, "shared", [&](WorkQueue::Completion done) {
+        read_done = std::move(done);
+    }, [](RpcReply) { throw std::runtime_error("display failed"); });
+    bool other_reader{false}, next_mutation{false};
+    queue.submit({TaskKind::READ, true}, "shared", [](WorkQueue::Completion) {
+        QFAIL("Coalesced read started twice");
+    }, [&](RpcReply) { other_reader = true; });
+    queue.submit({}, {}, [](WorkQueue::Completion done) { done({}); },
+                 [&](RpcReply) { next_mutation = true; });
+    QTest::ignoreMessage(QtWarningMsg, "Wallet asynchronous result callback failed");
+    read_done({});
+    QVERIFY(other_reader);
+    QVERIFY(next_mutation);
+}
+
+void WalletTests::asyncTypedWorkerShutdown()
+{
+    using namespace WalletAsync;
+    WorkQueue queue;
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<bool> finished{false};
+    bool queued_started{false};
+    queue.schedule(QThread::create([&] {
+        entered.set_value();
+        released.wait();
+        finished = true;
+    }), {TaskKind::READ, false});
+    QPointer<QThread> queued{QThread::create([&] { queued_started = true; })};
+    queue.schedule(queued, {});
+    entered.get_future().wait();
+    std::thread unblock([&] { release.set_value(); });
+    queue.stop();
+    unblock.join();
+    QVERIFY(finished.load());
+    QVERIFY(!queued_started);
+    QVERIFY(queued.isNull());
+    QCoreApplication::processEvents();
+}
+
+void WalletTests::nodeRpcReadsJoinBeforeModelDestruction()
+{
+    TestChain100Setup test;
+    m_node.setContext(&test.m_node);
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    std::promise<void> entered, release, finished;
+    auto entered_future = entered.get_future();
+    auto released = release.get_future().share();
+    auto finished_future = finished.get_future();
+    std::once_flag release_flag;
+    const auto unblock = [&] { std::call_once(release_flag, [&] { release.set_value(); }); };
+    std::atomic<bool> dependencies_alive{true}, observed_alive{false};
+    const CRPCCommand command{"test", "nodeRpcReadShutdownTest",
+        [&](const JSONRPCRequest&, UniValue& result, bool) {
+            entered.set_value();
+            released.wait();
+            observed_alive = dependencies_alive.load();
+            result = UniValue{UniValue::VOBJ};
+            result.pushKV("available", false);
+            result.pushKV("amount", 0);
+            finished.set_value();
+            return true;
+        }, {}, 0};
+    tableRPC.appendCommand(command.name, &command);
+    struct RemoveCommand {
+        const CRPCCommand& command;
+        ~RemoveCommand() { tableRPC.removeCommand(command.name, &command); }
+    } remove_command{command};
+    auto model = std::make_unique<ClientModel>(m_node, nullptr);
+    bool delivered{false};
+    model->executeRpcReadAsync(command.name, UniValue{UniValue::VARR},
+        [&](UniValue, QString, UniValue) { delivered = true; });
+    const bool started = entered_future.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+    if (!started) {
+        unblock();
+        model.reset();
+        QFAIL("Node status RPC did not start");
+    }
+    // QObject destruction represents the next teardown stage, when the node's
+    // dependencies may be freed. An unowned worker would observe them gone.
+    connect(model.get(), &QObject::destroyed, [&] {
+        dependencies_alive = false;
+        unblock();
+    });
+    // Release a correctly joined worker after a bounded wait. This also avoids
+    // hanging the test if destruction correctly waits for the running RPC.
+    std::thread watchdog([&] {
+        finished_future.wait_for(std::chrono::milliseconds{200});
+        unblock();
+    });
+    model.reset();
+    watchdog.join();
+    finished_future.wait();
+    QVERIFY(observed_alive.load());
+    QVERIFY(!dependencies_alive.load());
+    QCoreApplication::processEvents();
+    QVERIFY(!delivered);
+
+    // Keep structured RPC exceptions distinct from ordinary worker failures.
+    const UniValue expected = JSONRPCError(RPC_MISC_ERROR, "node status unavailable");
+    const CRPCCommand failing{"test", "nodeRpcReadErrorTest",
+        [&](const JSONRPCRequest&, UniValue&, bool) -> bool { throw expected; }, {}, 0};
+    tableRPC.appendCommand(failing.name, &failing);
+    RemoveCommand remove_failing{failing};
+    model = std::make_unique<ClientModel>(m_node, nullptr);
+    UniValue actual;
+    QString local_error;
+    model->executeRpcReadAsync(failing.name, UniValue{UniValue::VARR},
+        [&](UniValue, QString error, UniValue rpc_error) {
+            actual = std::move(rpc_error);
+            local_error = std::move(error);
+            delivered = true;
+        });
+    QTRY_VERIFY(delivered);
+    QVERIFY(local_error.isEmpty());
+    QCOMPARE(actual.write(), expected.write());
 }

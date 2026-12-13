@@ -32,6 +32,9 @@
 #include <kernel/chainparams.h>
 #include <logging.h>
 #include <node/context.h>
+#include <util/int128.h>
+#include <paymaster/manager.h>
+#include <paymaster/txbuilder.h>
 #include <core_io.h>
 #include <util/signalinterrupt.h>
 #include <util/strencodings.h>
@@ -43,6 +46,8 @@
 #include <wallet/wallet.h>
 #include <wallet/receive.h>
 #include <wallet/context.h>
+#include <wallet/rpc/paymaster.h>
+#include <wallet/rpc/paymaster_send.h>
 #include <wallet/rpc/util.h>
 #include <wallet/spend.h>
 #include <wallet/coincontrol.h>
@@ -104,6 +109,16 @@ namespace {
     }
 
 #ifdef ENABLE_WALLET
+    /** Unreadable Paymaster reservations make the list unknown; report that
+     * as an error instead of a smaller balance. */
+    std::vector<DDUtxo> ListKnownDDUTXOs(const DigiDollarWallet& dd_wallet, bool include_unconfirmed)
+    {
+        bool availability_known{true};
+        std::vector<DDUtxo> utxos = dd_wallet.GetDDUTXOs(include_unconfirmed, &availability_known);
+        if (!availability_known) throw JSONRPCError(RPC_WALLET_ERROR, "DigiDollar spendable balance unavailable");
+        return utxos;
+    }
+
     bool HasPendingDigiDollarRedeem(const wallet::CWallet& wallet, const uint256& position_id)
     {
         const auto* dd_wallet = wallet.GetDDWallet();
@@ -1504,12 +1519,12 @@ static RPCHelpMan calculatecollateralrequirement()
             //   = (10000 cents * 100000000 * 150 * 100) / 6310
             //   = 15,000,000,000,000,000 / 6310
             //   = 2,377,179,080,509 sats = ~23,772 DGB
-            // Use __int128 to avoid uint64 overflow for large DD amounts
-            __int128 numerator = static_cast<__int128>(ddAmount) * static_cast<__int128>(COIN) *
-                                 static_cast<__int128>(effectiveRatio) * 100;
-            __int128 denominator = static_cast<__int128>(oraclePriceMicroUSD);
-            __int128 result128 = (numerator + denominator - 1) / denominator;
-            if (result128 > static_cast<__int128>(MAX_MONEY)) {
+            // Use util::int128_t to avoid uint64 overflow for large DD amounts
+            util::int128_t numerator = static_cast<util::int128_t>(ddAmount) * static_cast<util::int128_t>(COIN) *
+                                 static_cast<util::int128_t>(effectiveRatio) * 100;
+            util::int128_t denominator = static_cast<util::int128_t>(oraclePriceMicroUSD);
+            util::int128_t result128 = (numerator + denominator - 1) / denominator;
+            if (result128 > static_cast<util::int128_t>(MAX_MONEY)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Required collateral exceeds maximum money supply");
             }
             CAmount requiredDGB = static_cast<CAmount>(result128);
@@ -2175,13 +2190,127 @@ RPCHelpMan mintdigidollar()
     };
 }
 
+static RPCArg DigiDollarSendOptionsArg(bool single_recipient)
+{
+    std::vector<RPCArg> fields{
+        {"fee_mode", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "dgb, paymaster, or auto (default: auto). New auto requests with suitable own DGB require an explicit dgb call; auto never authorizes a direct payment"},
+        {"request_id", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Required canonical lowercase UUID for paymaster or auto"},
+        {"maximum_paymaster_fee_cents", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Required hard service-fee cap for paymaster or auto"},
+        {"maximum_provider_attempts", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Strictly sequential provider-attempt limit (default 3; high privacy requires 1)"},
+        {"privacy", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "standard (default) or high. High requires user_first and a Tor endpoint"},
+        {"selection", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "lowest_total_cost (default) or privacy_weighted"},
+        {"signing_order", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Paymaster signing order: user_first (default) or provider_first"},
+        {"invoice_uri", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Bound DigiDollar invoice link. Requires fee_mode paymaster, signing_order provider_first, and its matching merchant_voucher"},
+        {"merchant_voucher", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Private signed merchant voucher in hex, supplied separately from invoice_uri"},
+        {"previous_session_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Closed provider-first session to replace with a distinct provider and exact preferred offer"},
+        {"preferred_provider_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Optional exact first public provider; supply with preferred_offer_id. Unavailability fails rather than silently choosing another provider"},
+        {"preferred_offer_id", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact first public offer from getpaymasteroffers; supply with preferred_provider_id"},
+        {"provider_identity_key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Restricted sponsorship provider x-only identity"},
+        {"restricted_service_descriptor", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Canonical provider-signed restricted descriptor"},
+        {"sponsorship_capability", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Secret one-payment capability; use authenticated RPC, never shell history"},
+        {"retry_transport", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Explicitly retry failed Paymaster transport without changing the payment or renewing authorization"},
+        {"prepare_only", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Every call without authorization_commitment prepares the exact Paymaster authorization. Preparation may sign input control proofs but never signs the payment transaction. It records the session under request_id, reserves DD inputs, contacts providers and may reserve client fee budget until quote expiry, abandon_unsigned or fallback. Cannot be combined with authorization_commitment"},
+        {"authorization_commitment", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact commitment returned by a prior preparation call; mandatory before any new USER signature"},
+    };
+    if (single_recipient) {
+        fields.push_back({"subtract_paymaster_fee_from_amount", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Treat amount as the exact total DD outflow when a Paymaster is used; the recipient receives amount minus the exact service fee"});
+        fields.push_back({"send_all_spendable_dd", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Require amount to equal every currently confirmed, ordinary spendable DD input and spend that exact snapshot"});
+    }
+    return {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Optional idempotent fee-funding policy", std::move(fields)};
+}
+
+static RPCResult DigiDollarSendResult()
+{
+    return RPCResult{
+        RPCResult::Type::OBJ, "", "",
+        {
+            {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Transaction ID when known"},
+            {RPCResult::Type::STR, "to_address", /*optional=*/true, "Single recipient DigiDollar address"},
+            {RPCResult::Type::NUM, "amount", "Amount sent (in cents)"},
+            {RPCResult::Type::STR, "status", "success/pending/failed/canceled/conflicted; Paymaster success requires local recipient confirmation; direct sends report success on relay submission or pending for local-only storage"},
+            {RPCResult::Type::BOOL, "payment_confirmed", /*optional=*/true, "Paymaster recipient payment validated and locally confirmed"},
+            wallet::PaymasterPaymentViewResult(),
+            wallet::PaymasterTransportResult(),
+            {RPCResult::Type::STR_AMOUNT, "fee_paid", /*optional=*/true, "Transaction fee paid in DGB"},
+            {RPCResult::Type::NUM, "inputs_used", /*optional=*/true, "Number of DD inputs consumed"},
+            {RPCResult::Type::NUM, "change_amount", /*optional=*/true, "DD change amount in cents"},
+            {RPCResult::Type::STR, "comment", /*optional=*/true, "Optional wallet comment"},
+            {RPCResult::Type::STR, "request_id", /*optional=*/true, "Canonical Paymaster request UUID"},
+            {RPCResult::Type::STR_HEX, "session_id", /*optional=*/true, "Persistent Paymaster session"},
+            {RPCResult::Type::STR_HEX, "canonical_request_hash", /*optional=*/true, "Canonical idempotent request binding"},
+            {RPCResult::Type::STR, "requested_fee_mode", /*optional=*/true, "Requested fee mode"},
+            {RPCResult::Type::STR, "fee_mode_used", /*optional=*/true, "Authoritative funding mode"},
+            {RPCResult::Type::STR, "privacy_profile", /*optional=*/true, "Persisted standard or high Paymaster privacy profile"},
+            {RPCResult::Type::STR, "session_state", /*optional=*/true, "Authoritative Paymaster session state"},
+            {RPCResult::Type::STR, "pending_phase", /*optional=*/true, "Outstanding Paymaster phase"},
+            {RPCResult::Type::BOOL, "final", /*optional=*/true, "Whether the Paymaster session is terminal"},
+            {RPCResult::Type::STR, "broadcast_state", /*optional=*/true, "Direct sends report submitted or not_attempted. Paymaster sends report the local observation."},
+            {RPCResult::Type::STR, "confirmation_state", /*optional=*/true, "Authoritative confirmation state"},
+            wallet::PaymasterObservationAvailableResult(),
+            wallet::PaymasterResumeOrderAvailableResult(/*optional=*/true),
+            wallet::PaymasterResumeOrderResult(),
+            wallet::PaymasterResumeOrderErrorResult(),
+            wallet::PaymasterOutcomeResult(/*optional=*/true),
+            wallet::PaymasterRecoverySuggestedAtResult(),
+            {RPCResult::Type::NUM_TIME, "created_at", /*optional=*/true, "Session creation time"},
+            {RPCResult::Type::NUM_TIME, "updated_at", /*optional=*/true, "Last durable session update"},
+            {RPCResult::Type::STR_HEX, "recovery_txid", /*optional=*/true, "Known idempotent self-recovery transaction id"},
+            {RPCResult::Type::ARR, "reserved_user_inputs", /*optional=*/true, "Hard-reserved USER_DD inputs",
+                {{RPCResult::Type::OBJ, "", /*optional=*/false, "Reserved input",
+                    {
+                        {RPCResult::Type::STR_HEX, "txid", "Input transaction"},
+                        {RPCResult::Type::NUM, "vout", "Input output index"},
+                    }}}},
+            {RPCResult::Type::NUM, "provider_attempts", /*optional=*/true, "Persistent provider attempts"},
+             {RPCResult::Type::STR_HEX, "provider_id", /*optional=*/true, "Selected provider identity"},
+             {RPCResult::Type::STR_HEX, "offer_id", /*optional=*/true, "Selected public offer"},
+             {RPCResult::Type::STR_HEX, "policy_hash", /*optional=*/true, "Bound provider policy"},
+             {RPCResult::Type::STR, "funding_model", /*optional=*/true, "Exact sponsored or user_paid funding model"},
+             {RPCResult::Type::NUM, "payment_cents", /*optional=*/true, "Recipient amount"},
+            {RPCResult::Type::NUM, "service_fee_cents", /*optional=*/true, "Exact rounded service fee"},
+            {RPCResult::Type::NUM, "network_fee_satoshis", /*optional=*/true, "Exact DGB miner fee paid by the Paymaster provider"},
+            {RPCResult::Type::NUM, "user_total_cents", /*optional=*/true, "Exact total DD charge"},
+            {RPCResult::Type::NUM, "requested_amount_cents", /*optional=*/true, "Original requested amount; exact total outflow in subtract mode"},
+            {RPCResult::Type::BOOL, "subtract_paymaster_fee_from_amount", /*optional=*/true, "Whether the Paymaster fee is deducted from the requested amount"},
+            {RPCResult::Type::BOOL, "send_all_spendable_dd", /*optional=*/true, "Whether all ordinary spendable DD inputs were bound"},
+            {RPCResult::Type::NUM_TIME, "expires_at", /*optional=*/true, "Current quote or retry deadline"},
+            {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether a direct message is queued"},
+            {RPCResult::Type::BOOL, "connection_pending", /*optional=*/true, "Whether a direct connection was requested"},
+            {RPCResult::Type::BOOL, "capacity_pending", /*optional=*/true, "Whether only the privacy-preserving capacity handshake is pending"},
+            {RPCResult::Type::STR_HEX, "capacity_snapshot_id", /*optional=*/true, "Fully validated provider capacity snapshot"},
+            {RPCResult::Type::BOOL, "route_available", /*optional=*/true, "Whether an authenticated provider route is available"},
+            {RPCResult::Type::STR_HEX, "attempt_id", /*optional=*/true, "Persistent provider attempt"},
+            {RPCResult::Type::STR, "attempt_state", /*optional=*/true, "Authoritative provider attempt state"},
+            {RPCResult::Type::STR_HEX, "quote_id", /*optional=*/true, "Signed provider quote"},
+            {RPCResult::Type::STR_HEX, "unsigned_txid", /*optional=*/true, "Witness-free collaborative transaction id"},
+             {RPCResult::Type::STR_HEX, "template_commitment", /*optional=*/true, "Exact collaborative template"},
+             {RPCResult::Type::BOOL, "authorization_required", /*optional=*/true, "Whether this response is awaiting explicit approval of the exact authorization"},
+             {RPCResult::Type::STR_HEX, "authorization_commitment", /*optional=*/true, "Opaque commitment to the exact validated client authorization manifest"},
+             {RPCResult::Type::BOOL, "authorization_accepted", /*optional=*/true, "Whether the exact commitment is durably accepted"},
+             {RPCResult::Type::NUM_TIME, "authorization_accepted_at", /*optional=*/true, "Monotonic durable acceptance time"},
+             {RPCResult::Type::STR, "psbt", /*optional=*/true, "Collaborative Paymaster PSBT"},
+            {RPCResult::Type::BOOL, "processed", /*optional=*/true, "Whether a provider result or provider-first signature was processed"},
+            {RPCResult::Type::STR, "result_status", /*optional=*/true, "Signed provider result status"},
+            {RPCResult::Type::NUM, "result_sequence", /*optional=*/true, "Monotonic provider result sequence"}
+        }
+    };
+}
+
+// A saved direct transfer can still be submitted later. Keep its TXID
+// visible and distinguish it from both relay acceptance and confirmation.
+static void SetDirectDDTransferStatus(UniValue& result, bool submitted)
+{
+    result.pushKV("status", submitted ? "success" : "pending");
+    result.pushKV("broadcast_state", submitted ? "submitted" : "not_attempted");
+}
+
 RPCHelpMan senddigidollar()
 {
     return RPCHelpMan{"senddigidollar",
                 "Each recipient must receive at least 100 cents ($1.00). Change from the selected inputs must be zero or at least 100 cents ($1.00).\n"
                 "\nSend DigiDollar to another DigiDollar address.\n"
                 "Creates a transaction that transfers DigiDollar from your wallet to the specified address.\n"
-                "The sending wallet also needs spendable DGB to pay the transaction fee; DigiDollar cannot pay that fee.\n"
+                "In DGB fee mode, the sending wallet also needs spendable DGB to pay the transaction fee; DigiDollar cannot pay that fee. Paymaster mode funds the DGB fee through the provider.\n"
                 "The amount is a whole number of cents unless amount_unit says otherwise: 10000 is $100.00.\n"
                 "With amount_unit=\"dollars\" the amount is dollars with at most two decimals: 100.00 is $100.00.\n"
                 "An amount written with a decimal point and no amount_unit is refused, because 10000.00 could mean\n"
@@ -2203,20 +2332,9 @@ RPCHelpMan senddigidollar()
                         },
                     },
                     {"amount_unit", RPCArg::Type::STR, RPCArg::Optional::OMITTED, DD_AMOUNT_UNIT_HELP},
+                    DigiDollarSendOptionsArg(/*single_recipient=*/true),
                 },
-                RPCResult{
-                    RPCResult::Type::OBJ, "", "",
-                    {
-                        {RPCResult::Type::STR_HEX, "txid", "Transaction ID"},
-                        {RPCResult::Type::STR, "to_address", "Recipient DigiDollar address"},
-                        {RPCResult::Type::NUM, "amount", "Amount sent (in cents)"},
-                        {RPCResult::Type::STR, "status", "Transaction status (success/pending/failed)"},
-                        {RPCResult::Type::STR_AMOUNT, "fee_paid", "Transaction fee paid in DGB (optional)"},
-                        {RPCResult::Type::NUM, "inputs_used", "Number of DD inputs consumed (optional)"},
-                        {RPCResult::Type::NUM, "change_amount", "DD change amount in cents if any (optional)"},
-                        {RPCResult::Type::STR, "comment", /*optional=*/true, "Optional wallet comment"}
-                    }
-                },
+                DigiDollarSendResult(),
                 RPCExamples{
                     HelpExampleCli("senddigidollar", "\"DDtestaddress123456789abcdef\" 5000") +
                     HelpExampleCli("senddigidollar", "\"DDtestaddress123456789abcdef\" 5000 \"Payment for services\"") +
@@ -2244,10 +2362,12 @@ RPCHelpMan senddigidollar()
                 }
             }
 
+            const auto paymaster_options = wallet::ParsePaymasterSendOptions(request.params[6]);
+
             // DD-FA-FUNC-028 (Wave 18 Agent C): DD-flavored locked-wallet
             // hint, preserving the legacy "walletpassphrase" substring for
             // backward compatibility with digidollar_encrypted_wallet.py.
-            if (pwallet->IsLocked()) {
+            if (paymaster_options.fee_mode == DigiDollar::Paymaster::FeeMode::DGB && pwallet->IsLocked()) {
                 throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED,
                     "DigiDollar send requires the wallet to be unlocked. "
                     "Error: Please enter the wallet passphrase with walletpassphrase first.");
@@ -2285,7 +2405,14 @@ RPCHelpMan senddigidollar()
                 selected_inputs = ParseDigiDollarSelectedInputs(request.params[4]);
                 preset_dd_inputs = &selected_inputs;
             }
-            LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: Parsed params - address=%s, amount=%d\n", addressStr, amount);
+            if (paymaster_options.send_all_spendable_dd && preset_dd_inputs) {
+                throw JSONRPCError(
+                    RPC_INVALID_PARAMETER,
+                    "send_all_spendable_dd cannot be combined with selected_inputs");
+            }
+            // Recipient and amount are payment-profile data. Keep the useful
+            // control-flow marker without copying either value to debug.log.
+            LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: Parsed send parameters\n");
 
             // Validate amount
             if (amount <= 0) {
@@ -2307,19 +2434,10 @@ RPCHelpMan senddigidollar()
             CDigiDollarAddress dd_address(addressStr);
             LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: DD address validated\n");
 
-            // Check balance
-            LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: Calling GetTotalDDBalance()...\n");
-            CAmount balance = dd_wallet->GetTotalDDBalance();
-            LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: GetTotalDDBalance() returned %d\n", balance);
-            if (amount > balance) {
-                const CAmount pending_balance = dd_wallet->GetPendingDDBalance();
-                if (amount <= balance + pending_balance) {
-                    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                        "Insufficient confirmed DD balance; please wait for prior DigiDollar transfer confirmation and try again.");
-                }
-                throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                    strprintf("Insufficient DD balance (have %d cents, need %d cents)",
-                             balance, amount));
+            if (auto paymaster_result = wallet::PrepareDigiDollarFeeFunding(
+                    request, *pwallet, *dd_wallet, addressStr, amount,
+                    paymaster_options, preset_dd_inputs)) {
+                return std::move(*paymaster_result);
             }
 
             RefreshRegtestMockMuSig2QuoteForMempool(*pwallet);
@@ -2329,7 +2447,8 @@ RPCHelpMan senddigidollar()
             std::string error;
             CAmount dd_change = 0;
             LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: Calling TransferDigiDollar()...\n");
-            bool success = dd_wallet->TransferDigiDollar(dd_address, amount, txid, error, &dd_change, preset_dd_inputs, comment);
+            bool submitted{false};
+            const bool success = dd_wallet->TransferDigiDollar(dd_address, amount, txid, error, &dd_change, preset_dd_inputs, comment, &submitted);
             LogPrint(BCLog::DIGIDOLLAR, "DigiDollar RPC: TransferDigiDollar() returned success=%d\n", success);
 
             if (!success) {
@@ -2347,7 +2466,7 @@ RPCHelpMan senddigidollar()
             result.pushKV("txid", txid);
             result.pushKV("to_address", addressStr);
             result.pushKV("amount", amount);  // Bug #11/25 fix: raw integer cents, not ValueFromAmount
-            result.pushKV("status", "success");
+            SetDirectDDTransferStatus(result, submitted);
 
             // Bug #11/25 fix: Compute actual fee, inputs, and change from the wallet transaction
             {
@@ -2385,7 +2504,9 @@ RPCHelpMan sendmanydigidollar()
                 "Each recipient must receive at least 100 cents ($1.00). Change from the selected inputs must be zero or at least 100 cents ($1.00).\n"
                 "\nSend DigiDollar to multiple DigiDollar addresses in one transaction.\n"
                 "Every amount is a whole number of cents unless amount_unit says otherwise: 5000 is $50.00.\n"
-                "One amount_unit applies to every recipient in the request.\n",
+                "One amount_unit applies to every recipient in the request.\n"
+                "Omit options to pay in DGB. With a Paymaster every recipient receives the exact amount,\n"
+                "and the sender pays one service fee on the total. Check resume_order.recipients before authorizing.\n",
                 {
                     {"dummy", RPCArg::Type::STR, RPCArg::Default{"\"\""}, "Must be set to \"\" for compatibility with sendmany."},
                     {"amounts", RPCArg::Type::OBJ_USER_KEYS, RPCArg::Optional::NO, "DigiDollar addresses and amounts",
@@ -2405,8 +2526,9 @@ RPCHelpMan sendmanydigidollar()
                         },
                     },
                     {"amount_unit", RPCArg::Type::STR, RPCArg::Optional::OMITTED, DD_AMOUNT_UNIT_HELP},
+                    DigiDollarSendOptionsArg(/*single_recipient=*/false),
                 },
-                RPCResult{
+                RPCResults{DigiDollarSendResult(), RPCResult{
                     RPCResult::Type::OBJ, "", "",
                     {
                         {RPCResult::Type::STR_HEX, "txid", "Transaction ID"},
@@ -2416,10 +2538,11 @@ RPCHelpMan sendmanydigidollar()
                             },
                         },
                         {RPCResult::Type::NUM, "total_amount", "Total amount sent in cents"},
-                        {RPCResult::Type::STR, "status", "Transaction status (success/pending/failed)"},
+                        {RPCResult::Type::STR, "status", "Direct sends report success on relay submission or pending for local-only storage. Paymaster success requires local recipient confirmation."},
+                        {RPCResult::Type::STR, "broadcast_state", /*optional=*/true, "Direct sends report submitted or not_attempted. Paymaster sends report the local observation."},
                         {RPCResult::Type::STR, "comment", /*optional=*/true, "Optional wallet comment"},
                     }
-                },
+                }},
                 RPCExamples{
                     HelpExampleCli("sendmanydigidollar", "\"\" \"{\\\"DDtestaddress123456789abcdef\\\":5000,\\\"DDtestaddressabcdef123456789\\\":2500}\"") +
                     HelpExampleRpc("sendmanydigidollar", "\"\", {\"DDtestaddress123456789abcdef\":5000,\"DDtestaddressabcdef123456789\":2500}")
@@ -2449,7 +2572,13 @@ RPCHelpMan sendmanydigidollar()
             // createoraclekey). Preserves the legacy "walletpassphrase"
             // substring for backward compatibility with
             // digidollar_encrypted_wallet.py.
-            if (pwallet->IsLocked()) {
+            const auto& options = request.params[5];
+            if (!options.find_value("subtract_paymaster_fee_from_amount").isNull() ||
+                !options.find_value("send_all_spendable_dd").isNull()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Paymaster batch recipients must receive their exact amounts");
+            }
+            const auto paymaster_options = wallet::ParsePaymasterSendOptions(options);
+            if (pwallet->IsLocked() && paymaster_options.fee_mode == DigiDollar::Paymaster::FeeMode::DGB) {
                 throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED,
                     "DigiDollar send requires the wallet to be unlocked. "
                     "Error: Please enter the wallet passphrase with walletpassphrase first.");
@@ -2476,6 +2605,11 @@ RPCHelpMan sendmanydigidollar()
             const UniValue& amounts = request.params[1].get_obj();
             if (amounts.empty()) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "No recipients specified");
+            }
+
+            if (paymaster_options.fee_mode != DigiDollar::Paymaster::FeeMode::DGB &&
+                amounts.size() > DigiDollar::Paymaster::MAX_PAYMENT_BATCH_RECIPIENTS) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Too many recipients for one Paymaster payment");
             }
 
             // One unit for the whole request. Each refusal names the
@@ -2533,17 +2667,6 @@ RPCHelpMan sendmanydigidollar()
                 }
             }
 
-            CAmount balance = dd_wallet->GetTotalDDBalance();
-            if (total_amount > balance) {
-                const CAmount pending_balance = dd_wallet->GetPendingDDBalance();
-                if (total_amount <= balance + pending_balance) {
-                    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                        "Insufficient confirmed DD balance; please wait for prior DigiDollar transfer confirmation and try again.");
-                }
-                throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                    strprintf("Insufficient DD balance (have %d cents, need %d cents)",
-                             balance, total_amount));
-            }
             std::vector<COutPoint> selected_inputs;
             const std::vector<COutPoint>* preset_dd_inputs = nullptr;
             if (OptionalParamIsSet(request, 3)) {
@@ -2551,12 +2674,27 @@ RPCHelpMan sendmanydigidollar()
                 preset_dd_inputs = &selected_inputs;
             }
 
+            std::vector<DigiDollar::Paymaster::PaymentBatchRecipient> batch;
+            if (paymaster_options.fee_mode != DigiDollar::Paymaster::FeeMode::DGB && recipients.size() > 1) {
+                for (const auto& [address, cents] : recipients) {
+                    batch.push_back({GetScriptForDestination(address.GetDigiDollarDestination()), DigiDollar::Paymaster::DDCents{cents}});
+                }
+                DigiDollar::Paymaster::CanonicalizePaymentBatch(batch);
+            }
+            if (auto funded = wallet::PrepareDigiDollarFeeFunding(request, *pwallet, *dd_wallet,
+                    recipients.size() == 1 ? keys.front() : std::string{}, total_amount,
+                    paymaster_options, preset_dd_inputs, batch)) {
+                return std::move(*funded);
+            }
+
             RefreshRegtestMockMuSig2QuoteForMempool(*pwallet);
 
             std::string txid;
             std::string error;
             std::string comment = OptionalParamIsSet(request, 2) ? request.params[2].get_str() : "";
-            bool success = dd_wallet->TransferDigiDollarMany(recipients, txid, error, nullptr, preset_dd_inputs, comment);
+            bool submitted{false};
+            const bool success = dd_wallet->TransferDigiDollarMany(recipients, txid, error, nullptr, preset_dd_inputs, comment,
+                /*allow_paymaster_pool_inputs=*/false, /*exact_plan=*/nullptr, &submitted);
             if (!success) {
                 if (error.find("dd-input-amounts-unknown") != std::string::npos) {
                     throw JSONRPCError(RPC_WALLET_ERROR,
@@ -2570,7 +2708,7 @@ RPCHelpMan sendmanydigidollar()
             result.pushKV("txid", txid);
             result.pushKV("amounts", result_amounts);
             result.pushKV("total_amount", total_amount);
-            result.pushKV("status", "success");
+            SetDirectDDTransferStatus(result, submitted);
             if (OptionalParamIsSet(request, 2) && !request.params[2].get_str().empty()) {
                 result.pushKV("comment", request.params[2].get_str());
             }
@@ -3371,9 +3509,9 @@ RPCHelpMan listdigidollarpositions()
                         oraclePriceMicroUSD = MockOracleManager::GetInstance().GetCurrentPrice();
                     }
                     if (oraclePriceMicroUSD > 0) {
-                        // Use __int128 to prevent overflow: collateral can be large
-                        __int128 collateralMicroUSD = (static_cast<__int128>(pos.dgb_collateral) * oraclePriceMicroUSD) / COIN;
-                        __int128 ddMicroUSD = static_cast<__int128>(pos.dd_minted) * 10000; // cents to micro-USD
+                        // Use util::int128_t to prevent overflow: collateral can be large
+                        util::int128_t collateralMicroUSD = (static_cast<util::int128_t>(pos.dgb_collateral) * oraclePriceMicroUSD) / COIN;
+                        util::int128_t ddMicroUSD = static_cast<util::int128_t>(pos.dd_minted) * 10000; // cents to micro-USD
                         healthRatio = static_cast<int>((collateralMicroUSD * 100) / ddMicroUSD);
                     }
                 }
@@ -3798,7 +3936,7 @@ RPCHelpMan listdigidollaraddresses()
 
             // Build address->balance map from DD UTXOs.
             std::map<std::string, CAmount> addressBalances;
-            std::vector<DDUtxo> utxos = dd_wallet->GetDDUTXOs();
+            std::vector<DDUtxo> utxos = ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/false);
             for (const auto& utxo : utxos) {
                 // Look up the prevout to get the scriptPubKey
                 const wallet::CWalletTx* wtx = pwallet->GetWalletTx(utxo.outpoint.hash);
@@ -4065,7 +4203,7 @@ RPCHelpMan getdigidollarbalance()
                 }
 
                 if (includeWatchOnly || !pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-                    std::vector<DDUtxo> utxos = dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/minConf == 0);
+                    std::vector<DDUtxo> utxos = ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/minConf == 0);
                     for (const auto& utxo : utxos) {
                         CTxOut txout;
                         int depth = 0;
@@ -4094,7 +4232,7 @@ RPCHelpMan getdigidollarbalance()
                 // Get total wallet balance
                 if (includeWatchOnly || !pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
                     std::map<std::string, CAmount> confirmedAddressBalances;
-                    std::vector<DDUtxo> utxos = dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/minConf == 0);
+                    std::vector<DDUtxo> utxos = ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/minConf == 0);
                     for (const auto& utxo : utxos) {
                         CTxOut txout;
                         int depth = 0;
@@ -4231,7 +4369,7 @@ static RPCHelpMan ListDigiDollarUnspentRpc(const std::string& rpc_name)
 
             UniValue results(UniValue::VARR);
             std::set<uint256> trusted_parents;
-            for (const DDUtxo& dd_utxo : dd_wallet->GetDDUTXOs(/*include_unconfirmed=*/true)) {
+            for (const DDUtxo& dd_utxo : ListKnownDDUTXOs(*dd_wallet, /*include_unconfirmed=*/true)) {
                 CTxOut txout;
                 int depth = 0;
                 bool safe = false;
@@ -4418,12 +4556,12 @@ static RPCHelpMan estimatecollateral()
             //   = (10000 cents * 100000000 * 150 * 100) / 6310
             //   = 15,000,000,000,000,000 / 6310
             //   = 2,377,179,080,509 sats = ~23,772 DGB
-            // Use __int128 to avoid uint64 overflow for large DD amounts
-            __int128 numerator = static_cast<__int128>(ddAmount) * static_cast<__int128>(COIN) *
-                                 static_cast<__int128>(effectiveRatio) * 100;
-            __int128 denominator = static_cast<__int128>(oraclePriceMicroUSD);
-            __int128 result128_est = (numerator + denominator - 1) / denominator;
-            if (result128_est > static_cast<__int128>(MAX_MONEY)) {
+            // Use util::int128_t to avoid uint64 overflow for large DD amounts
+            util::int128_t numerator = static_cast<util::int128_t>(ddAmount) * static_cast<util::int128_t>(COIN) *
+                                 static_cast<util::int128_t>(effectiveRatio) * 100;
+            util::int128_t denominator = static_cast<util::int128_t>(oraclePriceMicroUSD);
+            util::int128_t result128_est = (numerator + denominator - 1) / denominator;
+            if (result128_est > static_cast<util::int128_t>(MAX_MONEY)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Required collateral exceeds maximum money supply");
             }
             CAmount requiredDGB = static_cast<CAmount>(result128_est);
@@ -7054,6 +7192,45 @@ static RPCHelpMan enablemockoracle()
     };
 }
 
+static RPCHelpMan listpaymasters()
+{
+    return RPCHelpMan{"listpaymasters",
+        "\nList locally validated, non-expired DigiDollar Paymaster announcements.\n",
+        {},
+        RPCResult{RPCResult::Type::ARR, "", "Validated Paymasters", {
+            {RPCResult::Type::OBJ, "", "", {
+                {RPCResult::Type::STR_HEX, "provider_id", "Identity fingerprint"},
+                {RPCResult::Type::STR, "display_name", "Untrusted display label"},
+                {RPCResult::Type::STR, "endpoint", "Authenticated P2P endpoint"},
+                {RPCResult::Type::NUM, "sequence", "Monotonic announcement sequence"},
+                {RPCResult::Type::NUM_TIME, "expires_at", "Announcement expiration"},
+                {RPCResult::Type::NUM, "offers", "Number of public offers"},
+                {RPCResult::Type::NUM, "admission_slots", "Verified admission slot count"},
+            }},
+        }},
+        RPCExamples{HelpExampleCli("listpaymasters", "") + HelpExampleRpc("listpaymasters", "")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            const node::NodeContext& node = EnsureAnyNodeContext(request.context);
+            if (!node.paymaster || !node.paymaster->Enabled()) {
+                throw JSONRPCError(RPC_MISC_ERROR, "DigiDollar Paymaster support is disabled");
+            }
+
+            UniValue result{UniValue::VARR};
+            for (const auto& announcement : node.paymaster->GetDirectory().List(GetTime())) {
+                UniValue entry{UniValue::VOBJ};
+                entry.pushKV("provider_id", DigiDollar::Paymaster::GetPaymasterId(announcement.identity_key).GetHex());
+                entry.pushKV("display_name", announcement.display_name);
+                entry.pushKV("endpoint", announcement.endpoint.ToStringAddrPort());
+                entry.pushKV("sequence", announcement.sequence);
+                entry.pushKV("expires_at", announcement.expires_at);
+                entry.pushKV("offers", static_cast<uint64_t>(announcement.offers.size()));
+                entry.pushKV("admission_slots", static_cast<uint64_t>(announcement.admission_slots.size()));
+                result.push_back(std::move(entry));
+            }
+            return result;
+        }};
+}
+
 void RegisterDigiDollarRPCCommands(CRPCTable &t)
 {
     static const CRPCCommand commands[] = {
@@ -7062,6 +7239,10 @@ void RegisterDigiDollarRPCCommands(CRPCTable &t)
         {"digidollar", &getdcamultiplier},
         {"digidollar", &calculatecollateralrequirement},
         {"digidollar", &getdigidollardeploymentinfo},
+        {"digidollar", &listpaymasters},
+#ifdef ENABLE_WALLET
+        {"digidollar", &wallet::issuemerchantpaymastervoucher},
+#endif
 
         // Core transaction commands (moved to wallet RPC table)
         // {"digidollar", &mintdigidollar},

@@ -57,6 +57,10 @@ static void WalletTxToJSON(const CWallet& wallet, const CWalletTx& wtx, UniValue
     for (const std::pair<const std::string, std::string>& item : wtx.mapValue) {
         // Coin merge state belongs to the wallet, not the public transaction response.
         if (item.first == "digidollar_mint_consolidation") continue;
+        // Internal Paymaster recovery markers are durable wallet metadata,
+        // not public fields of gettransaction/listtransactions/listsinceblock.
+        if (item.first == "paymaster_retirement_provider" ||
+            item.first == "paymaster_durable_commit") continue;
         entry.pushKV(item.first, item.second);
     }
 }

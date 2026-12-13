@@ -12,6 +12,7 @@
 #include <util/string.h>
 #include <util/translation.h>
 #include <wallet/context.h>
+#include <wallet/paymasterintegration.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
@@ -144,6 +145,7 @@ void StartWallets(WalletContext& context, CScheduler& scheduler)
 {
     for (const std::shared_ptr<CWallet>& pwallet : GetWallets(context)) {
         pwallet->postInitProcess();
+        InitializePaymasterWallet(*pwallet);
     }
 
     // Schedule periodic wallet flushes and tx rebroadcasts
@@ -151,6 +153,8 @@ void StartWallets(WalletContext& context, CScheduler& scheduler)
         scheduler.scheduleEvery([&context] { MaybeCompactWalletDB(context); }, std::chrono::milliseconds{500});
     }
     scheduler.scheduleEvery([&context] { MaybeResendWalletTxs(context); }, 1min);
+    SchedulePeriodicPaymasterMaintenance(context, scheduler);
+    SchedulePaymasterProviderServices(context, scheduler);
 }
 
 void FlushWallets(WalletContext& context)

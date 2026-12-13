@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <boost/test/unit_test.hpp>
+#include <util/int128.h>
 
 #include <chainparams.h>
 #include <consensus/amount.h>
@@ -83,7 +84,7 @@ struct DigiDollarHealthDCASetup : public TestingSetup {
         const int64_t lock_blocks = DigiDollar::LockDaysToBlocks(WAVE1_TEN_YEAR_DAYS);
         const int64_t lock_height = WAVE1_HEIGHT + lock_blocks;
         const int base_ratio = ConsensusRatioForLockDays(WAVE1_TEN_YEAR_DAYS);
-        const __int128 numerator = static_cast<__int128>(WAVE1_DD_AMOUNT) * COIN *
+        const util::int128_t numerator = static_cast<util::int128_t>(WAVE1_DD_AMOUNT) * COIN *
                                    base_ratio * 100;
         const CAmount base_collateral = static_cast<CAmount>(
             (numerator + WAVE1_ORACLE_PRICE_MICRO_USD - 1) / WAVE1_ORACLE_PRICE_MICRO_USD);

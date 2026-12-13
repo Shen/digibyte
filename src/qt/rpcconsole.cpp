@@ -31,6 +31,7 @@
 #include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QFont>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -38,6 +39,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
@@ -48,7 +50,10 @@
 #include <QTimer>
 #include <QVariant>
 
+#include <algorithm>
 #include <chrono>
+#include <limits>
+#include <memory>
 
 const int CONSOLE_HISTORY = 50;
 const int INITIAL_TRAFFIC_GRAPH_MINS = 30;
@@ -68,17 +73,26 @@ const struct {
 
 namespace {
 
-// don't add private key handling cmd's to the history
-const QStringList historyFilter = QStringList()
-    << "importprivkey"
-    << "importmulti"
-    << "sethdseed"
-    << "signmessagewithprivkey"
-    << "signrawtransactionwithkey"
-    << "walletpassphrase"
-    << "walletpassphrasechange"
-    << "encryptwallet";
+// Keep private keys and passphrases out of history and error messages. Direct
+// successes include useful results such as signatures and backup instructions.
+const QStringList sensitiveInputs{
+    "importprivkey", "sethdseed", "signmessagewithprivkey", "signrawtransactionwithkey",
+    "walletpassphrase", "walletpassphrasechange", "encryptwallet",
+};
 
+// Also suppress the result. importmulti embeds per-entry errors in a successful
+// reply. Paymaster replies can contain vouchers, PSBTs or signed transactions.
+const QStringList sensitiveInputsAndResults{
+    "importmulti", "requestpaymasterquote", "senddigidollar", "sendmanydigidollar",
+    "issuemerchantpaymastervoucher", "walletprocesspaymasterpsbt", "submitpaymasterdigidollar",
+    "processpaymastersubmits", "processpaymasterresult", "getdigidollarsendsession",
+    "resolvepaymastersession",
+};
+
+struct ConsoleRedaction {
+    bool hide_errors{false};
+    bool hide_result{false};
+};
 }
 
 /* Object for executing console RPC commands in a separate thread.
@@ -89,8 +103,7 @@ class RPCExecutor : public QObject
 public:
     explicit RPCExecutor(interfaces::Node& node) : m_node(node) {}
 
-public Q_SLOTS:
-    void request(const QString &command, const WalletModel* wallet_model);
+    void request(const QString& command, const WalletModel* wallet_model, ConsoleRedaction redaction);
 
 Q_SIGNALS:
     void reply(int category, const QString &command);
@@ -99,35 +112,69 @@ private:
     interfaces::Node& m_node;
 };
 
-/** Class for handling RPC timers
- * (used for e.g. re-locking the wallet after a timeout)
- */
-class QtRPCTimerBase: public QObject, public RPCTimerBase
+/** RPCs may run on short-lived wallet workers without an event loop. Keep
+ * relock timers on a persistent event loop independent of GUI and RPC work.
+ * RPCRunLater replaces handles under its mutex, so never wait for the timer
+ * thread there or retain a pointer to a handle in a queued callback. */
+class QtRPCTimerBase final : public RPCTimerBase
 {
-    Q_OBJECT
 public:
-    QtRPCTimerBase(std::function<void()>& _func, int64_t millis):
-        func(_func)
+    QtRPCTimerBase(QThread& thread, const std::function<void()>& func, int64_t millis)
+        : m_callback{std::make_shared<std::function<void()>>(func)}, m_timer{new QTimer}
     {
-        timer.setSingleShot(true);
-        connect(&timer, &QTimer::timeout, [this]{ func(); });
-        timer.start(millis);
+        auto* timer = m_timer.data();
+        timer->setSingleShot(true);
+        timer->setTimerType(Qt::PreciseTimer);
+        timer->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::finished, timer, &QObject::deleteLater);
+        // Account for dispatch latency. Long walletpassphrase deadlines can
+        // exceed QTimer's signed millisecond range.
+        const auto arm = [timer, callback = std::weak_ptr{m_callback}, deadline = QDeadlineTimer{millis, Qt::PreciseTimer}] {
+            const auto remaining = deadline.remainingTime();
+            if (remaining > 0) {
+                timer->start(static_cast<int>(std::min<qint64>(remaining, std::numeric_limits<int>::max())));
+                if (timer->isActive()) return;
+            }
+            // Fail closed if the event dispatcher could not arm the timer.
+            if (const auto action = callback.lock()) (*action)();
+        };
+        QObject::connect(timer, &QTimer::timeout, timer, arm);
+        if (!QMetaObject::invokeMethod(timer, arm, Qt::QueuedConnection)) {
+            timer->deleteLater();
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Could not queue Qt RPC timer");
+        }
     }
-    ~QtRPCTimerBase() = default;
+    ~QtRPCTimerBase() override
+    {
+        m_callback.reset();
+        if (m_timer) m_timer->deleteLater();
+    }
+
 private:
-    QTimer timer;
-    std::function<void()> func;
+    std::shared_ptr<std::function<void()>> m_callback;
+    QPointer<QTimer> m_timer;
 };
 
 class QtRPCTimerInterface: public RPCTimerInterface
 {
 public:
-    ~QtRPCTimerInterface() = default;
+    ~QtRPCTimerInterface() override
+    {
+        m_thread.quit();
+        m_thread.wait();
+    }
     const char *Name() override { return "Qt"; }
     RPCTimerBase* NewTimer(std::function<void()>& func, int64_t millis) override
     {
-        return new QtRPCTimerBase(func, millis);
+        // Timer creation is serialized by RPCRunLater. HTTP RPC uses its
+        // own backend and never needs this thread.
+        if (!m_thread.isRunning()) m_thread.start();
+        if (!m_thread.isRunning()) throw JSONRPCError(RPC_INTERNAL_ERROR, "Could not start Qt RPC timer thread");
+        return new QtRPCTimerBase(m_thread, func, millis);
     }
+
+private:
+    QThread m_thread;
 };
 
 class PeerIdViewDelegate : public QStyledItemDelegate
@@ -165,9 +212,10 @@ public:
  * @param[in]    strCommand  Command line to split
  * @param[in]    fExecute    set true if you want the command to be executed
  * @param[out]   pstrFilteredOut  Command line, filtered to remove any sensitive data
+ * @param[out]   redaction  Which parts of the reply must be withheld from the console
  */
-
-bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strResult, const std::string &strCommand, const bool fExecute, std::string * const pstrFilteredOut, const WalletModel* wallet_model)
+static bool ParseConsoleCommand(interfaces::Node* node, std::string& strResult, const std::string& strCommand, bool fExecute,
+                                std::string* pstrFilteredOut, const WalletModel* wallet_model, ConsoleRedaction& redaction)
 {
     std::vector< std::vector<std::string> > stack;
     stack.emplace_back();
@@ -192,13 +240,23 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     std::vector<std::pair<size_t, size_t>> filter_ranges;
 
     auto add_to_current_stack = [&](const std::string& strArg) {
-        if (stack.back().empty() && (!nDepthInsideSensitive) && historyFilter.contains(QString::fromStdString(strArg), Qt::CaseInsensitive)) {
-            nDepthInsideSensitive = 1;
-            filter_begin_pos = chpos;
-        }
         // Make sure stack is not empty before adding something
         if (stack.empty()) {
             stack.emplace_back();
+        }
+        if (stack.back().empty()) {
+            const auto method = QString::fromStdString(strArg);
+            const bool hide_result = sensitiveInputsAndResults.contains(method, Qt::CaseInsensitive);
+            if (hide_result || sensitiveInputs.contains(method, Qt::CaseInsensitive)) {
+                redaction.hide_errors = true;
+                // Inspect every method, even inside an already filtered range.
+                // An outer RPC can reflect a nested result in arbitrary form.
+                if (hide_result || stack.size() > 1) redaction.hide_result = true;
+                if (!nDepthInsideSensitive) {
+                    nDepthInsideSensitive = 1;
+                    filter_begin_pos = chpos;
+                }
+            }
         }
         stack.back().push_back(strArg);
     };
@@ -215,6 +273,7 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     };
 
     std::string strCommandTerminated = strCommand;
+    if (strCommandTerminated.empty()) return false;
     if (strCommandTerminated.back() != '\n')
         strCommandTerminated += "\n";
     for (chpos = 0; chpos < strCommandTerminated.size(); ++chpos)
@@ -320,6 +379,7 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
                     }
                     if ((ch == ')' || ch == '\n') && stack.size() > 0)
                     {
+                        if (stack.back().empty()) throw std::runtime_error("Invalid Syntax");
                         if (fExecute) {
                             // Convert argument list to JSON objects in method-dependent way,
                             // and pass it along with the method name to the dispatcher.
@@ -388,6 +448,8 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
             assert(!stack.empty());
             close_out_params();
         }
+        // Never put an incomplete sensitive invocation into history.
+        if (nDepthInsideSensitive) return false;
         *pstrFilteredOut = strCommand;
         for (auto i = filter_ranges.rbegin(); i != filter_ranges.rend(); ++i) {
             pstrFilteredOut->replace(i->first, i->second - i->first, "(…)");
@@ -409,7 +471,14 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     }
 }
 
-void RPCExecutor::request(const QString &command, const WalletModel* wallet_model)
+bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string& result, const std::string& command, bool execute,
+                                     std::string* filtered, const WalletModel* wallet_model)
+{
+    ConsoleRedaction redaction;
+    return ParseConsoleCommand(node, result, command, execute, filtered, wallet_model, redaction);
+}
+
+void RPCExecutor::request(const QString& command, const WalletModel* wallet_model, ConsoleRedaction redaction)
 {
     try
     {
@@ -444,24 +513,28 @@ void RPCExecutor::request(const QString &command, const WalletModel* wallet_mode
             return;
         }
 
-        Q_EMIT reply(RPCConsole::CMD_REPLY, QString::fromStdString(result));
+        Q_EMIT reply(RPCConsole::CMD_REPLY, redaction.hide_result ? QString{} : QString::fromStdString(result));
     }
     catch (UniValue& objError)
     {
         try // Nice formatting for standard-format error
         {
             int code = objError.find_value("code").getInt<int>();
+            if (redaction.hide_errors) {
+                Q_EMIT reply(RPCConsole::CMD_ERROR, RPCConsole::tr("RPC failed (code %1).").arg(code));
+                return;
+            }
             std::string message = objError.find_value("message").get_str();
             Q_EMIT reply(RPCConsole::CMD_ERROR, QString::fromStdString(message) + " (code " + QString::number(code) + ")");
         }
         catch (const std::runtime_error&) // raised when converting to invalid type, i.e. missing code or message
-        {   // Show raw JSON object
-            Q_EMIT reply(RPCConsole::CMD_ERROR, QString::fromStdString(objError.write()));
+        {
+            Q_EMIT reply(RPCConsole::CMD_ERROR, redaction.hide_errors ? RPCConsole::tr("RPC failed.") : QString::fromStdString(objError.write()));
         }
     }
     catch (const std::exception& e)
     {
-        Q_EMIT reply(RPCConsole::CMD_ERROR, QString("Error: ") + QString::fromStdString(e.what()));
+        Q_EMIT reply(RPCConsole::CMD_ERROR, redaction.hide_errors ? RPCConsole::tr("RPC failed.") : QString("Error: ") + QString::fromStdString(e.what()));
     }
 }
 
@@ -515,7 +588,8 @@ RPCConsole::RPCConsole(interfaces::Node& node, const PlatformStyle *_platformSty
         tr("Outbound Feeler: short-lived, for testing addresses"),
         /*: Explanatory text for a short-lived outbound peer connection that is used
             to request addresses from a peer. */
-        tr("Outbound Address Fetch: short-lived, for soliciting addresses")};
+        tr("Outbound Address Fetch: short-lived, for soliciting addresses"),
+        tr("Outbound Paymaster: short-lived, isolated DigiDollar fee session")};
     const QString connection_types_list{"<ul><li>" + Join(CONNECTION_TYPE_DOC, QString("</li><li>")) + "</li></ul>"};
     ui->peerConnectionTypeLabel->setToolTip(ui->peerConnectionTypeLabel->toolTip().arg(connection_types_list));
     const std::vector<QString> TRANSPORT_TYPE_DOC{
@@ -1017,9 +1091,10 @@ void RPCConsole::on_lineEdit_returnPressed()
     }
 
     std::string strFilteredCmd;
+    ConsoleRedaction redaction;
     try {
         std::string dummy;
-        if (!RPCParseCommandLine(nullptr, dummy, cmd.toStdString(), false, &strFilteredCmd)) {
+        if (!ParseConsoleCommand(nullptr, dummy, cmd.toStdString(), false, &strFilteredCmd, nullptr, redaction)) {
             // Failed to parse command, so we cannot even filter it for the history
             throw std::runtime_error("Invalid command line");
         }
@@ -1059,9 +1134,10 @@ void RPCConsole::on_lineEdit_returnPressed()
     //: A console message indicating an entered command is currently being executed.
     message(CMD_REPLY, tr("Executing…"));
     m_is_executing = true;
+    m_hide_current_reply = redaction.hide_result;
 
-    QMetaObject::invokeMethod(m_executor, [this, cmd, wallet_model] {
-        m_executor->request(cmd, wallet_model);
+    QMetaObject::invokeMethod(m_executor, [this, cmd, wallet_model, redaction] {
+        m_executor->request(cmd, wallet_model, redaction);
     });
 
     cmd = QString::fromStdString(strFilteredCmd);
@@ -1111,9 +1187,17 @@ void RPCConsole::startExecutor()
     connect(m_executor, &RPCExecutor::reply, this, [this](int category, const QString& command) {
         // Remove "Executing…" message.
         ui->messagesWidget->undo();
-        message(category, command);
+        if (m_hide_current_reply) {
+            // Only a fixed failure message and optional numeric code can reach
+            // this point. A completed RPC does not imply a settled payment.
+            const auto status = category == CMD_ERROR ? command : tr("RPC completed.");
+            message(category, status + " " + tr("Sensitive command result hidden."));
+        } else {
+            message(category, command);
+        }
         scrollToEnd();
         m_is_executing = false;
+        m_hide_current_reply = false;
     });
 
     // Make sure executor object is deleted in its own thread

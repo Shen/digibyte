@@ -122,6 +122,34 @@ void TestRpcCommand(RPCConsole* console)
     const QString pattern = QStringLiteral("\"chain\": \"(\\w+)\"");
     QCOMPARE(FindInConsole(output, pattern), QString("regtest"));
 }
+
+//! Check that a Paymaster capability is absent from the console transcript,
+//! result, and command history even when the RPC itself fails.
+void TestSensitivePaymasterRpcCommand(RPCConsole* console)
+{
+    QTextEdit* messages_widget = console->findChild<QTextEdit*>("messagesWidget");
+    QLineEdit* line_edit = console->findChild<QLineEdit*>("lineEdit");
+    QVERIFY(messages_widget != nullptr);
+    QVERIFY(line_edit != nullptr);
+
+    constexpr auto SECRET = "PAYMASTER_CAPABILITY_MUST_NOT_APPEAR";
+    QSignalSpy messages_spy(messages_widget, &QTextEdit::textChanged);
+    QVERIFY(messages_spy.isValid());
+    QTest::keyClicks(
+        line_edit,
+        QStringLiteral("requestpaymasterquote %1").arg(SECRET));
+    QTest::keyClick(line_edit, Qt::Key_Return);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        messages_widget->toPlainText().contains(
+            QStringLiteral("Sensitive command result hidden.")),
+        1000);
+    QVERIFY(!messages_widget->toPlainText().contains(SECRET));
+
+    QTest::keyClick(line_edit, Qt::Key_Up);
+    QCOMPARE(line_edit->text(), QStringLiteral("requestpaymasterquote(…)"));
+    QVERIFY(!line_edit->text().contains(SECRET));
+    line_edit->clear();
+}
 } // namespace
 
 //! Entry point for DigiByteApplication tests.
@@ -174,22 +202,33 @@ void AppTests::guiTests(DigiByteGUI* window)
     overview_action->activate(QAction::Trigger);
     QVERIFY(overview_action->isChecked());
 
-    bool saw_dialog = false;
-    ClickDigiDollarAndHandleWarning(digi_dollar_action, /*remember=*/false, /*accept=*/false, saw_dialog);
-    QVERIFY2(saw_dialog, "First DigiDollar tab entry must show the experimental warning dialog");
-    QVERIFY2(overview_action->isChecked(), "Canceling the experimental warning must keep the previous tab selected");
-    QVERIFY(!settings.value(DIGIDOLLAR_WARNING_SETTINGS_KEY, false).toBool());
+#ifdef Q_OS_WIN
+    if (QApplication::platformName() == "minimal") {
+        // Qt's Windows QMessageBox implementation accesses a native system menu
+        // which the headless minimal plugin does not provide.
+        // Skip only the native dialog interaction so the remaining GUI and RPC
+        // console tests still run. Normal Windows runs retain the full dialog test.
+        QWARN("Skipping the DigiDollar warning dialog interaction with Qt's Windows minimal platform plugin");
+    } else
+#endif
+    {
+        bool saw_dialog = false;
+        ClickDigiDollarAndHandleWarning(digi_dollar_action, /*remember=*/false, /*accept=*/false, saw_dialog);
+        QVERIFY2(saw_dialog, "First DigiDollar tab entry must show the experimental warning dialog");
+        QVERIFY2(overview_action->isChecked(), "Canceling the experimental warning must keep the previous tab selected");
+        QVERIFY(!settings.value(DIGIDOLLAR_WARNING_SETTINGS_KEY, false).toBool());
 
-    ClickDigiDollarAndHandleWarning(digi_dollar_action, /*remember=*/true, /*accept=*/true, saw_dialog);
-    QVERIFY2(saw_dialog, "Accepting DigiDollar for the first time must still show the warning dialog");
-    QVERIFY(digi_dollar_action->isChecked());
-    QVERIFY(settings.value(DIGIDOLLAR_WARNING_SETTINGS_KEY, false).toBool());
+        ClickDigiDollarAndHandleWarning(digi_dollar_action, /*remember=*/true, /*accept=*/true, saw_dialog);
+        QVERIFY2(saw_dialog, "Accepting DigiDollar for the first time must still show the warning dialog");
+        QVERIFY(digi_dollar_action->isChecked());
+        QVERIFY(settings.value(DIGIDOLLAR_WARNING_SETTINGS_KEY, false).toBool());
 
-    overview_action->activate(QAction::Trigger);
-    QVERIFY(overview_action->isChecked());
-    ClickDigiDollarAndHandleWarning(digi_dollar_action, /*remember=*/false, /*accept=*/true, saw_dialog);
-    QVERIFY2(!saw_dialog, "Remembered DigiDollar warning acceptance must suppress future warning dialogs");
-    QVERIFY(digi_dollar_action->isChecked());
+        overview_action->activate(QAction::Trigger);
+        QVERIFY(overview_action->isChecked());
+        ClickDigiDollarAndHandleWarning(digi_dollar_action, /*remember=*/false, /*accept=*/true, saw_dialog);
+        QVERIFY2(!saw_dialog, "Remembered DigiDollar warning acceptance must suppress future warning dialogs");
+        QVERIFY(digi_dollar_action->isChecked());
+    }
 
     connect(window, &DigiByteGUI::consoleShown, this, &AppTests::consoleTests);
     expectCallback("consoleTests");
@@ -202,6 +241,7 @@ void AppTests::consoleTests(RPCConsole* console)
 {
     HandleCallback callback{"consoleTests", *this};
     TestRpcCommand(console);
+    TestSensitivePaymasterRpcCommand(console);
 }
 
 //! Destructor to shut down after the last expected callback completes.

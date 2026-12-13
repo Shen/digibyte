@@ -1,10 +1,21 @@
 # DigiByte Blockchain Architecture
-**DigiByte Core v9.26.2 (Based on Bitcoin Core v26.2)**
+**DigiByte Core v9.26.5 (Based on Bitcoin Core v26.2)**
 *Comprehensive Technical Documentation*
-*Last Updated: 2026-05-20*
+*Last Updated: 2026-07-28*
 *Validation Status: Spot-validated against live `feature/digidollar-v1` code surfaces listed in Appendix D*
 
 ---
+
+## Paymaster architecture in this branch
+
+Paymaster is an optional collaborative DD-transfer extension on
+`integration/paymaster-v9.26.7`. It contributes provider DGB inputs to an ordinary
+DD transfer; existing consensus, activation, history and signature checks remain
+authoritative. See [PAYMASTER.md](PAYMASTER.md) for the documentation baseline,
+[implementation](doc/digidollar-paymaster-implementation.md) for state/source
+ownership, and [integration boundaries](doc/design/paymaster-integration-boundaries.md)
+for shared-code review constraints. Test evidence is revision-specific in the
+[release gate](doc/digidollar-paymaster-release-gate.md).
 
 ## Executive Summary
 
@@ -165,6 +176,12 @@ digibyte/
 │   │   ├── exchange.cpp     # Exchange API integration
 │   │   ├── node.cpp         # Oracle node operations
 │   │   └── mock_oracle.cpp  # Testing mock oracle
+│   │
+│   ├── paymaster/           # Non-consensus DD fee-funding protocol
+│   │   ├── txbuilder.cpp    # Deterministic collaborative transfer builder
+│   │   ├── protocol.cpp     # Intent, quote, submit, and result validation
+│   │   ├── manager.cpp      # Discovery and direct-message coordination
+│   │   └── provider.cpp     # Provider policy, fees, and pool readiness
 │   │
 │   ├── rpc/                 # RPC commands
 │   │   ├── blockchain.cpp   # Chain queries
@@ -761,6 +778,7 @@ PeerManagerImpl (Message Processing)
 | MANUAL | -addnode connections | 8 |
 | INBOUND | Peer-initiated | Up to 125 total |
 | FEELER | Quality testing | 1 |
+| PAYMASTER | Short-lived isolated Paymaster session | 1 outgoing by default, configurable 0–4 per node |
 
 ### 9.3 Dandelion++ Privacy
 
@@ -818,6 +836,16 @@ DANDELION_FLUFF = 10  // 10% immediate fluff probability
 | **ORACLECONSENSUS** / **ORACLEATTESTATION** | MuSig2 oracle consensus/attestation coordination |
 | **ORACLEMUSIGNONCE** / **ORACLEMUSIGCONTEXT** / **ORACLEMUSIGPARTIALSIG** | MuSig2 nonce/context/partial-signature exchange |
 | **ORACLEHEARTBEAT** | Oracle liveness heartbeat |
+| **SENDPMASTERS** / **PMANNOUNCE** / **GETPMASTERS** | Paymaster discovery and bounded announcement exchange |
+| **PMCAPREQ** / **PMCAPRESP** | Selected-provider operational capacity proof |
+| **PMQUOTEREQ** / **PMQUOTERESP** | Bound payment intent and provider quote |
+| **PMSUBMIT** / **PMRESULT** | User-signed PSBT submission and monotonic provider result |
+
+All Paymaster message handling is gated by DigiDollar activation. On an
+isolated connection, `PMCAPREQ`, `PMQUOTEREQ`, `PMSUBMIT`, `PMRECOVERYREQ`,
+and `PMRECOVERYSUBMIT` flow client-to-provider; their response counterparts
+flow provider-to-client. `GETPMASTERS` returns at most 16 entries from a
+rotating bounded directory view.
 
 ---
 
@@ -903,6 +931,24 @@ class DigiDollarWallet {
 };
 ```
 
+Paymaster service ownership and internal mechanisms are defined in the
+[implementation guide](doc/digidollar-paymaster-implementation.md); shared-Core
+changes follow the [integration boundaries](doc/design/paymaster-integration-boundaries.md).
+
+Paymaster state is wallet scoped. `PaymasterStore` persists sessions, exact
+provider attempts, input reservations, final provider commits, self-recovery
+transactions, local reputation, sponsorship authorizations, and permanent
+idempotency tombstones in the wallet database. The provider store additionally
+persists pool-successor provenance, wallet-local liquidity targets, restartable
+maintenance records, finite maintenance-fee accounting, and the latest reviewed
+carrier-withdrawal plan. Paymaster reservations also use the ordinary wallet
+lock set, so regular DD and DGB coin selection cannot spend active pool or
+reserved inputs. Immediately before a new provider signature, all committed
+template inputs are rechecked against chainstate and mempool. If client
+recovery has already spent a user input, the provider atomically persists a
+signed `REJECTED` result and releases only the still-unused pool entries bound
+to that commit key; no provider signature or final commit is created.
+
 ---
 
 ## 11. RPC Interface
@@ -930,6 +976,7 @@ Authentication Methods:
 | **rawtransaction** | createrawtransaction, signrawtransaction... | rawtransaction.cpp |
 | **wallet** | getnewaddress, sendtoaddress, listunspent... | wallet/rpc/*.cpp |
 | **digidollar** | mintdigidollar, redeemdigidollar, getoracleprice... | digidollar.cpp |
+| **paymaster** | listpaymasters, getpaymasteroffers, session and provider operations... | rpc/digidollar.cpp, wallet/rpc/paymaster*.cpp |
 
 ### 11.3 DigiByte-Specific RPC
 
@@ -945,6 +992,16 @@ Authentication Methods:
 | `validateddaddress` (wallet) | `wallet/rpc/wallet.cpp` | Validate DD address |
 | `mintdigidollar` / `senddigidollar` / `redeemdigidollar` (wallet) | `wallet/rpc/wallet.cpp` | DigiDollar mint/transfer/redeem |
 | `setmockoracleprice` / `getmockoracleprice` / `simulatepricevolatility` / `enablemockoracle` | `rpc/digidollar.cpp` | Regtest-only oracle helpers |
+| `listpaymasters` | `rpc/digidollar.cpp` | List locally verified, unexpired announcements |
+| `getpaymasteroffers` / `requestpaymasterquote` | `wallet/rpc/paymaster_discovery.cpp` | Select offers and advance a persistent client session |
+| `getpaymasterclientinfo` | `wallet/rpc/paymaster_client.cpp` | Read RPC contract version, network/genesis, amount bounds, modes and local authorization readiness without payment side effects |
+| `getdigidollarsendsession` / `resolvepaymastersession` | `wallet/rpc/paymaster_client.cpp` | Inspect, retry, fall back, or recover a session safely |
+| `createpaymasteridentity` / `setpaymasterpolicy` / `preparepaymasterpool` | `wallet/rpc/paymaster_provider.cpp` | Configure a wallet-scoped provider and its isolated pools |
+| `setpaymasterliquiditypolicy` / `getpaymasterliquiditystatus` | `wallet/rpc/paymaster_provider.cpp` | Configure finite automatic pool-maintenance targets/budgets and inspect confirmed, pending, or missing capacity |
+| `cancelpaymastermaintenance` | `wallet/rpc/paymaster_provider.cpp`, `wallet/paymasterprovider.cpp` | Review and atomically cancel selected uncreated reserve funding and disable recurring refill; retain signed/ambiguous work and existing reserves |
+| `withdrawpaymastercarrier` | `wallet/rpc/paymaster_provider.cpp` | Preview and execute wallet-owned carrier-excess consolidation or release one stopped-provider carrier slot |
+| `createrestrictedpaymasterdescriptor` | `wallet/rpc/paymaster_provider.cpp` | Retained Restricted descriptor endpoint; new issuance is disabled |
+| `startpaymaster` / `stoppaymaster` / `getpaymasterinfo` | `wallet/rpc/paymaster_runtime.cpp`, `wallet/rpc/paymaster_provider.cpp` | Operate and inspect an explicitly enabled provider |
 
 Both `sendoracleprice` and `submitoracleprice` are absent from the source tree — `sendoracleprice` was removed as a fake-price-injection vulnerability and `submitoracleprice` never existed. Oracle prices come exclusively from live exchange aggregation. See `REPO_MAP_DIGIDOLLAR.md` for the complete RPC inventory.
 
@@ -1158,7 +1215,23 @@ This avoids rescanning the entire UTXO set for every health check. The ERR syste
 
 **Result:** All nodes see identical network statistics, updated incrementally per block.
 
----
+### 12.7 Paymaster Network (non-consensus)
+
+The client and provider sign their own inputs after validating the exact
+collaborative transaction. User-paid and public-sponsored models are supported;
+new restricted sponsorship is disabled. Discovery listings are not reservations.
+Explicit exact-offer authorization precedes payment signing; durable sessions,
+budgets and reservations protect retries and signed recovery.
+
+Wallet-owned workers implement finite setup and separately approved automatic
+refill, including headless operation. Refill creates complete slots; confirmed
+free capacity remains usable below its target. Restore guards and independent
+checkpoints protect against stale wallet copies within documented limits.
+
+The [implementation reference](doc/digidollar-paymaster-implementation.md),
+[threat model](doc/paymaster-threat-model.md) and
+[operator guide](doc/digidollar-paymaster-operator.md) are the canonical detail;
+this architecture overview does not duplicate their evolving RPC/UI contracts.
 
 ## 13. Oracle System
 
@@ -1402,11 +1475,12 @@ debug=validation
 
 ### Unit Tests
 - `src/test/` - C++ unit tests (Boost.Test); see `REPO_MAP_DIGIDOLLAR.md` for the granular DigiDollar/Oracle/MuSig2/Red-Hornet test inventory (~150 unit suites at last count).
-- `src/wallet/test/` - DigiDollar wallet suites cover persistence, security, Wave 16/17 spendability, helper asymmetry, and rh59 lock-bypass, plus base wallet tests.
+- `src/test/paymaster_*` - Paymaster builder, protocol, provider, sponsorship, discovery, wire, selection, reputation, and state-machine tests.
+- `src/wallet/test/` - DigiDollar wallet suites plus Paymaster identity, role-limited PSBT, persistence, reservation, recovery, reorg, and idempotency tests.
 - `src/qt/test/` - DigiDollar Qt widget tests (`digidollarwidgettests.cpp`, `digidollarwave19widgettests.cpp`); generated `moc_*.cpp` files are build products.
 
 ### Functional Tests
-- `test/functional/` - Python integration tests; current DD/oracle coverage is registered through `digidollar_*`, `wallet_digidollar_*`, and `feature_oracle_p2p.py` entries in `test_runner.py`.
+- `test/functional/` - Python integration tests; DD/oracle coverage is registered through `digidollar_*`, `wallet_digidollar_*`, and `feature_oracle_p2p.py`; `wallet_paymaster_provider.py` covers the descriptor-provider lifecycle, high-privacy selection rejection, user-paid/public transfers, Restricted rejection, and recovery.
 
 ### Running Tests
 ```bash
@@ -1447,6 +1521,7 @@ This architecture document has been spot-validated against the active DigiByte C
 | RPC Interface | Verified | `rpc/server.cpp`, `rpc/digidollar.cpp`, `httprpc.cpp`, `wallet/rpc/wallet.cpp` |
 | DigiDollar Stablecoin | Verified | `digidollar/*`, `consensus/dca.cpp`, `consensus/err.cpp` |
 | Oracle System | Verified | `oracle/*`, `primitives/oracle.h` |
+| Paymaster Network | Implemented; release-gate testing in progress | `paymaster/*`, `wallet/paymaster*`, `wallet/rpc/paymaster*`, Qt DD send/provider surfaces |
 
 ### Key Verified Constants
 
@@ -1509,9 +1584,41 @@ This document is consistent with:
 - **DIGIDOLLAR_ORACLE_ARCHITECTURE.md** - Complete oracle system specification
 - **REPO_MAP.md** - Granular core-DigiByte file index
 - **REPO_MAP_DIGIDOLLAR.md** - Granular DigiDollar/oracle file index
+- **PAYMASTER.md** - Current Paymaster architecture, interfaces and verification index
+- **doc/digidollar-paymaster.md** - Client and provider operation guide
 
 ---
 
-*Document Version: 2.1*
-*Generated from DigiByte Core v9.26.2 codebase analysis (`feature/digidollar-v1`)*
-*Updated: 2026-05-20*
+*Document Version: 2.2*
+*Generated from DigiByte Core v9.26.5 codebase analysis (`feature/digidollar-paymaster-v1`)*
+*Updated: 2026-07-28*
+
+Paymaster-specific architecture is maintained in [PAYMASTER.md](PAYMASTER.md)
+and its canonical implementation/operator references. The historical document
+version above does not certify the current Paymaster integration.
+
+## DD history and overview snapshots
+
+
+Canonical DD history still performs complete wallet ownership checks and missing
+descriptor-key recovery. Its `IsDDOutputMine` fallback checks public Taproot
+spend data across the complete descriptor range before requesting private HD
+keys for a matching candidate. The private internal key and final DD output
+tweak are still verified and recovered keys are persisted as before. This
+avoids unnecessary private derivation for foreign outputs while `cs_wallet`
+is held; it does not bypass validation notifications or synchronization.
+If a descriptor matches but its private key is unavailable, the output remains
+unresolved rather than entering the foreign-output cache. Unlocking can then
+recover the key through the same complete proof path.
+
+ClientModel owns asynchronous node-status reads through the generic Qt worker
+queue and drains them before its destruction permits Core resource teardown.
+The same queue is available in Qt builds without wallet support.
+The asynchronous Overview RPC bridge carries structured RPC exceptions to
+the waiting presentation instead of turning them into generic errors. It says
+statistics are unavailable, without promising that synchronization will fix it.
+Unavailable or malformed network data clears the health snapshot and old
+collateralization text. Parsing errors remain errors even when thrown as RPC
+objects. Valid oracle-unavailable observations replace older health snapshots.
+No supply estimate, zero-health fallback, minting
+permission or consensus rule is introduced.

@@ -8,6 +8,7 @@
 #include <qt/guiutil.h>
 #include <qt/peertablemodel.h>
 #include <qt/peertablesortproxy.h>
+#include <qt/walletasync.h>
 
 #include <clientversion.h>
 #include <common/args.h>
@@ -21,10 +22,12 @@
 #include <validation.h>
 
 #include <stdint.h>
+#include <exception>
 #include <functional>
 
 #include <QDebug>
 #include <QMetaObject>
+#include <QPointer>
 #include <QThread>
 #include <QTimer>
 
@@ -35,7 +38,8 @@ ClientModel::ClientModel(interfaces::Node& node, OptionsModel *_optionsModel, QO
     QObject(parent),
     m_node(node),
     optionsModel(_optionsModel),
-    m_thread(new QThread(this))
+    m_thread(new QThread(this)),
+    m_rpc_work_queue(std::make_unique<WalletAsync::WorkQueue>())
 {
     cachedBestHeaderHeight = -1;
     cachedBestHeaderTime = -1;
@@ -68,10 +72,43 @@ ClientModel::ClientModel(interfaces::Node& node, OptionsModel *_optionsModel, QO
 
 ClientModel::~ClientModel()
 {
+    // Internal RPCs are not drained by StopRPC. Join them before the application
+    // can tear down indexes, oracle state and chainstate after deleting us.
+    m_rpc_work_queue->stop();
     unsubscribeFromCoreSignals();
 
     m_thread->quit();
     m_thread->wait();
+}
+
+void ClientModel::executeRpcReadAsync(std::string command, UniValue params,
+                                     std::function<void(UniValue, QString, UniValue)> callback)
+{
+    QPointer<ClientModel> guard{this};
+    auto* node = &m_node;
+    auto* worker = QThread::create([guard, node, command = std::move(command),
+                                    params = std::move(params), callback = std::move(callback)]() mutable {
+        UniValue result;
+        UniValue rpc_error;
+        QString error;
+        try {
+            result = node->executeRpc(command, params, "");
+        } catch (const UniValue& failure) {
+            rpc_error = failure;
+        } catch (const std::exception& failure) {
+            error = QString::fromUtf8(failure.what());
+        } catch (...) {
+            error = QStringLiteral("Unknown node status error");
+        }
+        // The owning queue joins this worker before ClientModel destruction
+        // completes. The queued Qt callback never extends node work's lifetime.
+        QMetaObject::invokeMethod(guard, [guard, callback = std::move(callback),
+                                           result = std::move(result), error = std::move(error),
+                                           rpc_error = std::move(rpc_error)]() mutable {
+            if (guard && callback) callback(std::move(result), std::move(error), std::move(rpc_error));
+        }, Qt::QueuedConnection);
+    });
+    m_rpc_work_queue->schedule(worker, {WalletAsync::TaskKind::READ, false});
 }
 
 int ClientModel::getNumConnections(unsigned int flags) const
@@ -90,61 +127,46 @@ int ClientModel::getNumConnections(unsigned int flags) const
 
 int ClientModel::getHeaderTipHeight() const
 {
-    if (cachedBestHeaderHeight == -1) {
-        // make sure we initially populate the cache via a cs_main lock
-        // otherwise we need to wait for a tip update
-        int height;
-        int64_t blockTime;
-        if (m_node.getHeaderTip(height, blockTime)) {
-            cachedBestHeaderHeight = height;
-            cachedBestHeaderTime = blockTime;
-        }
-    }
-    return cachedBestHeaderHeight;
+    const int cached = cachedBestHeaderHeight;
+    if (cached != -1) return cached;
+    interfaces::GuiSyncState state;
+    m_node.tryGetGuiSyncState(state);
+    return state.header_height;
 }
 
 int64_t ClientModel::getHeaderTipTime() const
 {
-    if (cachedBestHeaderTime == -1) {
-        int height;
-        int64_t blockTime;
-        if (m_node.getHeaderTip(height, blockTime)) {
-            cachedBestHeaderHeight = height;
-            cachedBestHeaderTime = blockTime;
-        }
-    }
-    return cachedBestHeaderTime;
+    const int64_t cached = cachedBestHeaderTime;
+    if (cached != -1) return cached;
+    interfaces::GuiSyncState state;
+    m_node.tryGetGuiSyncState(state);
+    return state.header_time;
 }
 
 int ClientModel::getNumBlocks() const
 {
-    if (m_cached_num_blocks == -1) {
-        m_cached_num_blocks = m_node.getNumBlocks();
-    }
-    return m_cached_num_blocks;
+    const int cached = m_cached_num_blocks;
+    if (cached != -1) return cached;
+    interfaces::GuiSyncState state;
+    m_node.tryGetGuiSyncState(state);
+    return state.block_height;
 }
 
 uint256 ClientModel::getBestBlockHash()
 {
-    uint256 tip{WITH_LOCK(m_cached_tip_mutex, return m_cached_tip_blocks)};
+    const uint256 cached{WITH_LOCK(m_cached_tip_mutex, return m_cached_tip_blocks)};
+    if (!cached.IsNull()) return cached;
+    interfaces::GuiSyncState state;
+    m_node.tryGetGuiSyncState(state);
+    return state.block_hash;
+}
 
-    if (!tip.IsNull()) {
-        return tip;
-    }
-
-    // Lock order must be: first `cs_main`, then `m_cached_tip_mutex`.
-    // The following will lock `cs_main` (and release it), so we must not
-    // own `m_cached_tip_mutex` here.
-    tip = m_node.getBestBlockHash();
-
-    LOCK(m_cached_tip_mutex);
-    // We checked that `m_cached_tip_blocks` is not null above, but then we
-    // released the mutex `m_cached_tip_mutex`, so it could have changed in the
-    // meantime. Thus, check again.
-    if (m_cached_tip_blocks.IsNull()) {
-        m_cached_tip_blocks = tip;
-    }
-    return m_cached_tip_blocks;
+bool ClientModel::isInitialBlockDownload() const
+{
+    interfaces::GuiSyncState state;
+    // Busy validation is conservatively treated as syncing for display/polling.
+    // Spending and consensus continue to use the authoritative Core checks.
+    return !m_node.tryGetGuiSyncState(state) || state.initial_download;
 }
 
 BlockSource ClientModel::getBlockSource() const

@@ -204,5 +204,73 @@ BOOST_AUTO_TEST_CASE(db_cursor_prefix_byte_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(db_cursor_explicit_range_test)
+{
+    for (const auto& database : TestDatabases(m_path_root)) {
+        auto batch = database->MakeBatch();
+        for (const auto& key : {"a", "b", "ba", "c", "\xff"}) {
+            BOOST_REQUIRE(batch->Write(StringBytes(key), StringBytes(key)));
+        }
+        const auto check = [&](std::string_view begin, std::string_view end, const std::vector<std::string>& expected) {
+            auto cursor = batch->GetNewRangeCursor(StringBytes(begin), StringBytes(end));
+            BOOST_REQUIRE(cursor);
+            std::vector<std::string> actual;
+            while (true) {
+                DataStream key, value;
+                const auto next = cursor->Next(key, value);
+                if (next == DatabaseCursor::Status::DONE) break;
+                BOOST_REQUIRE(next == DatabaseCursor::Status::MORE);
+                actual.emplace_back(reinterpret_cast<const char*>(key.data()), key.size());
+                BOOST_REQUIRE(actual.size() <= 5);
+            }
+            BOOST_CHECK_EQUAL_COLLECTIONS(actual.begin(), actual.end(), expected.begin(), expected.end());
+        };
+        check("b", "c", {"b", "ba"});
+        check("bb", "\xff", {"c"});
+        check("b", "b", {});
+        check("c", "b", {});
+        check("c", "", {"c", "\xff"});
+        check("", "b", {"a"});
+    }
+}
+
+#ifdef USE_SQLITE
+// All SQLite batches share one connection. A batch that did not begin the
+// transaction must not commit it, abort it or roll it back when destroyed;
+// otherwise the owner's later writes would escape into autocommit mode.
+BOOST_AUTO_TEST_CASE(sqlite_foreign_batch_cannot_end_transaction)
+{
+    DatabaseOptions options;
+    DatabaseStatus status;
+    bilingual_str error;
+    auto database = MakeSQLiteDatabase(m_path_root / "sqlite_txn_owner", options, status, error);
+    BOOST_REQUIRE(database);
+    auto owner = database->MakeBatch();
+    auto reader = database->MakeBatch();
+    std::string value;
+
+    BOOST_REQUIRE(owner->TxnBegin());
+    BOOST_CHECK(owner->Write(std::string{"first"}, std::string{"1"}));
+    {
+        auto foreign = database->MakeBatch();
+        BOOST_CHECK(!foreign->TxnBegin());
+        BOOST_CHECK(!foreign->TxnCommit());
+        BOOST_CHECK(!foreign->TxnAbort());
+    } // Destroying the foreign batch must leave the owner's transaction open.
+    BOOST_CHECK(owner->Write(std::string{"second"}, std::string{"2"}));
+    BOOST_CHECK(owner->TxnAbort());
+    BOOST_CHECK(!reader->Read(std::string{"first"}, value));
+    BOOST_CHECK(!reader->Read(std::string{"second"}, value));
+
+    BOOST_REQUIRE(owner->TxnBegin());
+    BOOST_CHECK(owner->Write(std::string{"third"}, std::string{"3"}));
+    { auto foreign = database->MakeBatch(); }
+    BOOST_CHECK(owner->TxnCommit());
+    BOOST_CHECK(!owner->TxnCommit());
+    BOOST_CHECK(reader->Read(std::string{"third"}, value));
+    BOOST_CHECK_EQUAL(value, "3");
+}
+#endif
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

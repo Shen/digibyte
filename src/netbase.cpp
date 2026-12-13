@@ -7,8 +7,10 @@
 
 #include <compat/compat.h>
 #include <logging.h>
+#include <random.h>
 #include <sync.h>
 #include <tinyformat.h>
+#include <uint256.h>
 #include <util/sock.h>
 #include <util/strencodings.h>
 #include <util/string.h>
@@ -333,10 +335,25 @@ static std::string Socks5ErrorString(uint8_t err)
     }
 }
 
-bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* auth, const Sock& sock)
+bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* auth,
+            const Sock& sock, ProxyLogPolicy log_policy, ProxyAuthPolicy auth_policy,
+            std::optional<std::chrono::steady_clock::time_point> deadline)
 {
+    const auto receive_timeout = [&] {
+        if (!deadline) return g_socks5_recv_timeout;
+        return std::max(std::chrono::milliseconds{0}, std::min(g_socks5_recv_timeout,
+            std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now())));
+    };
+    if (deadline && std::chrono::steady_clock::now() >= *deadline) return false;
     IntrRecvError recvr;
-    LogPrint(BCLog::NET, "SOCKS5 connecting %s\n", strDest);
+    const bool require_auth{auth_policy == ProxyAuthPolicy::REQUIRE_AUTH};
+    if (require_auth && !auth) return error("Proxy isolation requires authentication credentials");
+    const bool redact_destination{log_policy == ProxyLogPolicy::REDACT_DESTINATION};
+    if (redact_destination) {
+        LogPrint(BCLog::NET, "SOCKS5 connecting to private destination\n");
+    } else {
+        LogPrint(BCLog::NET, "SOCKS5 connecting %s\n", strDest);
+    }
     if (strDest.size() > 255) {
         return error("Hostname too long");
     }
@@ -344,8 +361,8 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
     std::vector<uint8_t> vSocks5Init;
     vSocks5Init.push_back(SOCKSVersion::SOCKS5); // We want the SOCK5 protocol
     if (auth) {
-        vSocks5Init.push_back(0x02); // 2 method identifiers follow...
-        vSocks5Init.push_back(SOCKS5Method::NOAUTH);
+        vSocks5Init.push_back(require_auth ? 0x01 : 0x02);
+        if (!require_auth) vSocks5Init.push_back(SOCKS5Method::NOAUTH);
         vSocks5Init.push_back(SOCKS5Method::USER_PASS);
     } else {
         vSocks5Init.push_back(0x01); // 1 method identifier follows...
@@ -356,8 +373,12 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
         return error("Error sending to proxy");
     }
     uint8_t pchRet1[2];
-    if (InterruptibleRecv(pchRet1, 2, g_socks5_recv_timeout, sock) != IntrRecvError::OK) {
-        LogPrintf("Socks5() connect to %s:%d failed: InterruptibleRecv() timeout or other failure\n", strDest, port);
+    if (InterruptibleRecv(pchRet1, 2, receive_timeout(), sock) != IntrRecvError::OK) {
+        if (redact_destination) {
+            LogPrintf("Socks5() connection to private destination failed: proxy response timeout or other failure\n");
+        } else {
+            LogPrintf("Socks5() connect to %s:%d failed: InterruptibleRecv() timeout or other failure\n", strDest, port);
+        }
         return false;
     }
     if (pchRet1[0] != SOCKSVersion::SOCKS5) {
@@ -377,15 +398,20 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
         if (ret != (ssize_t)vAuth.size()) {
             return error("Error sending authentication to proxy");
         }
-        LogPrint(BCLog::PROXY, "SOCKS5 sending proxy authentication %s:%s\n", auth->username, auth->password);
+        // Proxy credentials may be operator secrets or per-connection Tor
+        // stream-isolation tokens. Their values must never enter debug.log.
+        LogPrint(BCLog::PROXY, "SOCKS5 sending proxy authentication\n");
         uint8_t pchRetA[2];
-        if (InterruptibleRecv(pchRetA, 2, g_socks5_recv_timeout, sock) != IntrRecvError::OK) {
+        if (InterruptibleRecv(pchRetA, 2, receive_timeout(), sock) != IntrRecvError::OK) {
             return error("Error reading proxy authentication response");
         }
         if (pchRetA[0] != 0x01 || pchRetA[1] != 0x00) {
             return error("Proxy authentication unsuccessful");
         }
     } else if (pchRet1[1] == SOCKS5Method::NOAUTH) {
+        // Do not disclose the destination (or begin the payment transport)
+        // after a proxy declines the required isolation credentials.
+        if (require_auth) return error("Proxy isolation requires authenticated SOCKS5");
         // Perform no authentication
     } else {
         return error("Proxy requested wrong authentication method %02x", pchRet1[1]);
@@ -404,7 +430,7 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
         return error("Error sending to proxy");
     }
     uint8_t pchRet2[4];
-    if ((recvr = InterruptibleRecv(pchRet2, 4, g_socks5_recv_timeout, sock)) != IntrRecvError::OK) {
+    if ((recvr = InterruptibleRecv(pchRet2, 4, receive_timeout(), sock)) != IntrRecvError::OK) {
         if (recvr == IntrRecvError::Timeout) {
             /* If a timeout happens here, this effectively means we timed out while connecting
              * to the remote node. This is very common for Tor, so do not print an
@@ -419,7 +445,13 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
     }
     if (pchRet2[1] != SOCKS5Reply::SUCCEEDED) {
         // Failures to connect to a peer that are not proxy errors
-        LogPrintf("Socks5() connect to %s:%d failed: %s\n", strDest, port, Socks5ErrorString(pchRet2[1]));
+        if (redact_destination) {
+            LogPrintf("Socks5() connection to private destination failed: %s\n",
+                      Socks5ErrorString(pchRet2[1]));
+        } else {
+            LogPrintf("Socks5() connect to %s:%d failed: %s\n", strDest, port,
+                      Socks5ErrorString(pchRet2[1]));
+        }
         return false;
     }
     if (pchRet2[2] != 0x00) { // Reserved field must be 0
@@ -428,16 +460,16 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
     uint8_t pchRet3[256];
     switch (pchRet2[3])
     {
-        case SOCKS5Atyp::IPV4: recvr = InterruptibleRecv(pchRet3, 4, g_socks5_recv_timeout, sock); break;
-        case SOCKS5Atyp::IPV6: recvr = InterruptibleRecv(pchRet3, 16, g_socks5_recv_timeout, sock); break;
+        case SOCKS5Atyp::IPV4: recvr = InterruptibleRecv(pchRet3, 4, receive_timeout(), sock); break;
+        case SOCKS5Atyp::IPV6: recvr = InterruptibleRecv(pchRet3, 16, receive_timeout(), sock); break;
         case SOCKS5Atyp::DOMAINNAME:
         {
-            recvr = InterruptibleRecv(pchRet3, 1, g_socks5_recv_timeout, sock);
+            recvr = InterruptibleRecv(pchRet3, 1, receive_timeout(), sock);
             if (recvr != IntrRecvError::OK) {
                 return error("Error reading from proxy");
             }
             int nRecv = pchRet3[0];
-            recvr = InterruptibleRecv(pchRet3, nRecv, g_socks5_recv_timeout, sock);
+            recvr = InterruptibleRecv(pchRet3, nRecv, receive_timeout(), sock);
             break;
         }
         default: return error("Error: malformed proxy response");
@@ -445,10 +477,14 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
     if (recvr != IntrRecvError::OK) {
         return error("Error reading from proxy");
     }
-    if (InterruptibleRecv(pchRet3, 2, g_socks5_recv_timeout, sock) != IntrRecvError::OK) {
+    if (InterruptibleRecv(pchRet3, 2, receive_timeout(), sock) != IntrRecvError::OK) {
         return error("Error reading from proxy");
     }
-    LogPrint(BCLog::NET, "SOCKS5 connected %s\n", strDest);
+    if (redact_destination) {
+        LogPrint(BCLog::NET, "SOCKS5 connected to private destination\n");
+    } else {
+        LogPrint(BCLog::NET, "SOCKS5 connected %s\n", strDest);
+    }
     return true;
 }
 
@@ -515,11 +551,18 @@ static void LogConnectFailure(bool manual_connection, const char* fmt, const Arg
 
 bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nTimeout, bool manual_connection)
 {
+    return ConnectSocketDirectly(addrConnect, sock, nTimeout, manual_connection, ProxyLogPolicy::NORMAL);
+}
+
+bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nTimeout, bool manual_connection, ProxyLogPolicy log_policy)
+{
+    const std::string destination = log_policy == ProxyLogPolicy::REDACT_DESTINATION
+        ? "private destination" : addrConnect.ToStringAddrPort();
     // Create a sockaddr from the specified service.
     struct sockaddr_storage sockaddr;
     socklen_t len = sizeof(sockaddr);
     if (!addrConnect.GetSockAddr((struct sockaddr*)&sockaddr, &len)) {
-        LogPrintf("Cannot connect to %s: unsupported network\n", addrConnect.ToStringAddrPort());
+        LogPrintf("Cannot connect to %s: unsupported network\n", destination);
         return false;
     }
 
@@ -536,11 +579,11 @@ bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nT
             Sock::Event occurred;
             if (!sock.Wait(std::chrono::milliseconds{nTimeout}, requested, &occurred)) {
                 LogPrintf("wait for connect to %s failed: %s\n",
-                          addrConnect.ToStringAddrPort(),
+                          destination,
                           NetworkErrorString(WSAGetLastError()));
                 return false;
             } else if (occurred == 0) {
-                LogPrint(BCLog::NET, "connection attempt to %s timed out\n", addrConnect.ToStringAddrPort());
+                LogPrint(BCLog::NET, "connection attempt to %s timed out\n", destination);
                 return false;
             }
 
@@ -552,13 +595,13 @@ bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nT
             socklen_t sockerr_len = sizeof(sockerr);
             if (sock.GetSockOpt(SOL_SOCKET, SO_ERROR, (sockopt_arg_type)&sockerr, &sockerr_len) ==
                 SOCKET_ERROR) {
-                LogPrintf("getsockopt() for %s failed: %s\n", addrConnect.ToStringAddrPort(), NetworkErrorString(WSAGetLastError()));
+                LogPrintf("getsockopt() for %s failed: %s\n", destination, NetworkErrorString(WSAGetLastError()));
                 return false;
             }
             if (sockerr != 0) {
                 LogConnectFailure(manual_connection,
                                   "connect() to %s failed after wait: %s",
-                                  addrConnect.ToStringAddrPort(),
+                                  destination,
                                   NetworkErrorString(sockerr));
                 return false;
             }
@@ -569,7 +612,7 @@ bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nT
         else
 #endif
         {
-            LogConnectFailure(manual_connection, "connect() to %s failed: %s", addrConnect.ToStringAddrPort(), NetworkErrorString(WSAGetLastError()));
+            LogConnectFailure(manual_connection, "connect() to %s failed: %s", destination, NetworkErrorString(WSAGetLastError()));
             return false;
         }
     }
@@ -624,8 +667,19 @@ bool IsProxy(const CNetAddr &addr) {
     return false;
 }
 
-bool ConnectThroughProxy(const Proxy& proxy, const std::string& strDest, uint16_t port, const Sock& sock, int nTimeout, bool& outProxyConnectionFailed)
+bool ConnectThroughProxy(const Proxy& proxy, const std::string& strDest, uint16_t port,
+                         const Sock& sock, int nTimeout, bool& outProxyConnectionFailed,
+                         ProxyLogPolicy log_policy, ProxyAuthPolicy auth_policy,
+                         std::optional<std::chrono::steady_clock::time_point> deadline)
 {
+    if (deadline) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) return false;
+        nTimeout = static_cast<int>(std::min<int64_t>(nTimeout, remaining));
+    }
+    if (auth_policy == ProxyAuthPolicy::REQUIRE_AUTH && !proxy.randomize_credentials) {
+        return error("Proxy isolation requires randomized authentication credentials");
+    }
     // first connect to proxy server
     if (!ConnectSocketDirectly(proxy.proxy, sock, nTimeout, true)) {
         outProxyConnectionFailed = true;
@@ -634,13 +688,20 @@ bool ConnectThroughProxy(const Proxy& proxy, const std::string& strDest, uint16_
     // do socks negotiation
     if (proxy.randomize_credentials) {
         ProxyCredentials random_auth;
-        static std::atomic_int counter(0);
-        random_auth.username = random_auth.password = strprintf("%i", counter++);
-        if (!Socks5(strDest, port, &random_auth, sock)) {
+        if (auth_policy == ProxyAuthPolicy::REQUIRE_AUTH) {
+            // A process-local counter repeats after restart and across nodes
+            // sharing a proxy. Independent random tokens avoid that reuse.
+            random_auth.username = GetRandHash().GetHex();
+            random_auth.password = GetRandHash().GetHex();
+        } else {
+            static std::atomic_int counter(0);
+            random_auth.username = random_auth.password = strprintf("%i", counter++);
+        }
+        if (!Socks5(strDest, port, &random_auth, sock, log_policy, auth_policy, deadline)) {
             return false;
         }
     } else {
-        if (!Socks5(strDest, port, nullptr, sock)) {
+        if (!Socks5(strDest, port, nullptr, sock, log_policy, auth_policy, deadline)) {
             return false;
         }
     }
@@ -683,9 +744,9 @@ bool LookupSubNet(const std::string& subnet_str, CSubNet& subnet_out)
     return false;
 }
 
-void InterruptSocks5(bool interrupt)
+bool InterruptSocks5(bool interrupt)
 {
-    interruptSocks5Recv = interrupt;
+    return interruptSocks5Recv.exchange(interrupt);
 }
 
 bool IsBadPort(uint16_t port)

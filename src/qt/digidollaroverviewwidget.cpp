@@ -4,6 +4,7 @@
 
 #include <qt/digidollaroverviewwidget.h>
 
+#include <qt/digidollarstatus.h>
 #include <qt/walletmodel.h>
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
@@ -23,6 +24,8 @@
 #include <rpc/util.h>
 
 #include <algorithm>
+#include <functional>
+#include <set>
 
 #include <QLabel>
 #include <QVBoxLayout>
@@ -43,11 +46,24 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QPalette>
+#include <QPointer>
 #include <QLocale>
 #include <QStatusTipEvent>
 #include <QFontMetrics>
 
 namespace {
+QString FormatBalanceAmount(double amount, int decimals, const QString& unit)
+{
+    // Match the ordinary DGB overview's thin-space grouping without changing
+    // the existing decimal rounding or converting floating-point balances.
+    QString value = QString::number(amount, 'f', decimals);
+    const int start = value.startsWith('-') ? 1 : 0;
+    for (int i = value.indexOf('.') - 3; i > start; i -= 3) {
+        value.insert(i, QChar(THIN_SP_CP));
+    }
+    return value + ' ' + unit;
+}
+
 static const QString MAX_EXPECTED_BLOCKCHAIN_DD_SUPPLY = QStringLiteral("11,000,000,000.00 $DD");
 static const QString MAX_EXPECTED_BLOCKCHAIN_DGB_LOCKED = QStringLiteral("21,000,000,000.00 DGB");
 static constexpr int TOTALS_VALUE_HORIZONTAL_PADDING = 36;
@@ -65,6 +81,12 @@ enum RecentTransactionRole {
     RecentConfirmationsRole,
     RecentNoteRole,
 };
+
+// ClientModel owns and drains these status reads before Core shutdown.
+void ReadOverviewRpc(ClientModel* model, std::string command, std::function<void(UniValue, QString, UniValue)> callback)
+{
+    model->executeRpcReadAsync(std::move(command), UniValue{UniValue::VARR}, std::move(callback));
+}
 } // namespace
 
 DigiDollarOverviewWidget::DigiDollarOverviewWidget(QWidget *parent) :
@@ -74,10 +96,15 @@ DigiDollarOverviewWidget::DigiDollarOverviewWidget(QWidget *parent) :
     m_balanceLayout(nullptr),
     m_ddBalanceLabel(nullptr),
     m_ddBalanceValue(nullptr),
+    m_ddPaymasterReservedLabel(nullptr),
+    m_ddPaymasterReservedValue(nullptr),
+    m_ddWalletTotalLabel(nullptr),
+    m_ddWalletTotalValue(nullptr),
     m_ddPendingLabel(nullptr),
     m_ddPendingValue(nullptr),
     m_dgbCollateralLabel(nullptr),
     m_dgbCollateralValue(nullptr),
+    m_balanceSeparator(nullptr),
     m_usdValueLabel(nullptr),
     m_usdValueValue(nullptr),
     m_systemHealthFrame(nullptr),
@@ -103,6 +130,9 @@ DigiDollarOverviewWidget::DigiDollarOverviewWidget(QWidget *parent) :
     m_walletModel(nullptr),
     m_clientModel(nullptr),
     m_ddBalance(0.0),
+    m_ddWalletTotal(0.0),
+    m_ddPaymasterReserved(0.0),
+    m_ddPending(0.0),
     m_dgbCollateral(0.0),
     m_oraclePrice(0.0),
     m_systemHealthStatus("Loading..."),
@@ -163,9 +193,6 @@ void DigiDollarOverviewWidget::setupBalanceSection()
     QVBoxLayout* frameVLayout = new QVBoxLayout(m_balanceFrame);
     frameVLayout->setObjectName("frameVLayout");
 
-    // Add top stretch to center content vertically
-    frameVLayout->addStretch(1);
-
     // Title with status indicator layout (similar to main wallet)
     QHBoxLayout* titleLayout = new QHBoxLayout();
     titleLayout->setObjectName("titleLayout");
@@ -201,6 +228,33 @@ void DigiDollarOverviewWidget::setupBalanceSection()
     m_balanceLayout->addWidget(m_ddBalanceLabel, 1, 0);
     m_balanceLayout->addWidget(m_ddBalanceValue, 1, 1);
 
+    // These rows are only shown while confirmed DD is protected by a
+    // Paymaster session or provider carrier pool. Wallets not using
+    // Paymaster retain the original compact balance layout unchanged.
+    m_ddPaymasterReservedLabel = new QLabel(tr("Reserved for Paymaster:"), this);
+    m_ddPaymasterReservedLabel->setObjectName("ddPaymasterReservedLabel");
+    m_ddPaymasterReservedValue = new QLabel("0.00 $DD", this);
+    m_ddPaymasterReservedValue->setObjectName("ddPaymasterReservedValue");
+    m_ddPaymasterReservedValue->setCursor(QCursor(Qt::IBeamCursor));
+    m_ddPaymasterReservedValue->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
+    m_ddPaymasterReservedValue->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::TextSelectableByKeyboard | Qt::TextSelectableByMouse);
+    m_ddPaymasterReservedValue->setToolTip(tr(
+        "Confirmed DigiDollar protected for active Paymaster transfers or provider carrier liquidity. It remains yours but cannot be used by an unrelated send."));
+
+    m_ddWalletTotalLabel = new QLabel(tr("Confirmed total:"), this);
+    m_ddWalletTotalLabel->setObjectName("ddWalletTotalLabel");
+    m_ddWalletTotalValue = new QLabel("0.00 $DD", this);
+    m_ddWalletTotalValue->setObjectName("ddWalletTotalValue");
+    m_ddWalletTotalValue->setCursor(QCursor(Qt::IBeamCursor));
+    m_ddWalletTotalValue->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
+    m_ddWalletTotalValue->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::TextSelectableByKeyboard | Qt::TextSelectableByMouse);
+    m_ddWalletTotalValue->setToolTip(tr(
+        "All confirmed DigiDollar owned by this wallet: available plus Paymaster-reserved."));
+    m_ddPaymasterReservedLabel->hide();
+    m_ddPaymasterReservedValue->hide();
+    m_ddWalletTotalLabel->hide();
+    m_ddWalletTotalValue->hide();
+
     // DD Pending (Unconfirmed)
     m_ddPendingLabel = new QLabel(tr("Pending:"), this);
     m_ddPendingLabel->setObjectName("ddPendingLabel");
@@ -226,11 +280,11 @@ void DigiDollarOverviewWidget::setupBalanceSection()
     m_balanceLayout->addWidget(m_dgbCollateralValue, 3, 1);
 
     // Add separator line
-    QFrame* line = new QFrame(m_balanceFrame);
-    line->setObjectName("line");
-    line->setFrameShape(QFrame::HLine);
-    line->setFrameShadow(QFrame::Sunken);
-    m_balanceLayout->addWidget(line, 4, 0, 1, 2);
+    m_balanceSeparator = new QFrame(m_balanceFrame);
+    m_balanceSeparator->setObjectName("line");
+    m_balanceSeparator->setFrameShape(QFrame::HLine);
+    m_balanceSeparator->setFrameShadow(QFrame::Sunken);
+    m_balanceLayout->addWidget(m_balanceSeparator, 4, 0, 1, 2);
 
     // USD Value (Total — confirmed only)
     m_usdValueLabel = new QLabel(tr("Total $USD:"), this);
@@ -250,11 +304,65 @@ void DigiDollarOverviewWidget::setupBalanceSection()
 
     frameVLayout->addLayout(m_balanceLayout);
 
-    // Add bottom stretch to center content vertically
+    // Keep the balance rows at the top when the adjacent status panel is taller.
     frameVLayout->addStretch(1);
 
     // REMOVED: m_mainLayout->addWidget(m_balanceFrame);
     // Frame is now added to horizontal layout in setupUI()
+}
+
+void DigiDollarOverviewWidget::updateBalanceLayout(bool show_paymaster_breakdown)
+{
+    if (!m_balanceLayout) return;
+    if (m_showPaymasterBreakdown == show_paymaster_breakdown) return;
+    m_showPaymasterBreakdown = show_paymaster_breakdown;
+
+    m_ddPaymasterReservedLabel->setVisible(show_paymaster_breakdown);
+    m_ddPaymasterReservedValue->setVisible(show_paymaster_breakdown);
+    m_ddWalletTotalLabel->setVisible(show_paymaster_breakdown);
+    m_ddWalletTotalValue->setVisible(show_paymaster_breakdown);
+
+    // This runs only when the presence of a reservation changes. Remove the
+    // existing grid items explicitly before rebuilding so periodic balance
+    // polling never accumulates overlapping layout entries.
+    m_balanceLayout->removeWidget(m_ddBalanceLabel);
+    m_balanceLayout->removeWidget(m_ddBalanceValue);
+    m_balanceLayout->removeWidget(m_ddPaymasterReservedLabel);
+    m_balanceLayout->removeWidget(m_ddPaymasterReservedValue);
+    m_balanceLayout->removeWidget(m_ddWalletTotalLabel);
+    m_balanceLayout->removeWidget(m_ddWalletTotalValue);
+    m_balanceLayout->removeWidget(m_ddPendingLabel);
+    m_balanceLayout->removeWidget(m_ddPendingValue);
+    m_balanceLayout->removeWidget(m_dgbCollateralLabel);
+    m_balanceLayout->removeWidget(m_dgbCollateralValue);
+    m_balanceLayout->removeWidget(m_balanceSeparator);
+    m_balanceLayout->removeWidget(m_usdValueLabel);
+    m_balanceLayout->removeWidget(m_usdValueValue);
+
+    // The false branch exactly restores the original non-Paymaster rows.
+    m_balanceLayout->addWidget(m_ddBalanceLabel, 1, 0);
+    m_balanceLayout->addWidget(m_ddBalanceValue, 1, 1);
+    if (show_paymaster_breakdown) {
+        m_balanceLayout->addWidget(m_ddPaymasterReservedLabel, 2, 0);
+        m_balanceLayout->addWidget(m_ddPaymasterReservedValue, 2, 1);
+        m_balanceLayout->addWidget(m_ddWalletTotalLabel, 3, 0);
+        m_balanceLayout->addWidget(m_ddWalletTotalValue, 3, 1);
+        m_balanceLayout->addWidget(m_ddPendingLabel, 4, 0);
+        m_balanceLayout->addWidget(m_ddPendingValue, 4, 1);
+        m_balanceLayout->addWidget(m_dgbCollateralLabel, 5, 0);
+        m_balanceLayout->addWidget(m_dgbCollateralValue, 5, 1);
+        m_balanceLayout->addWidget(m_balanceSeparator, 6, 0, 1, 2);
+        m_balanceLayout->addWidget(m_usdValueLabel, 7, 0);
+        m_balanceLayout->addWidget(m_usdValueValue, 7, 1);
+    } else {
+        m_balanceLayout->addWidget(m_ddPendingLabel, 2, 0);
+        m_balanceLayout->addWidget(m_ddPendingValue, 2, 1);
+        m_balanceLayout->addWidget(m_dgbCollateralLabel, 3, 0);
+        m_balanceLayout->addWidget(m_dgbCollateralValue, 3, 1);
+        m_balanceLayout->addWidget(m_balanceSeparator, 4, 0, 1, 2);
+        m_balanceLayout->addWidget(m_usdValueLabel, 5, 0);
+        m_balanceLayout->addWidget(m_usdValueValue, 5, 1);
+    }
 }
 
 void DigiDollarOverviewWidget::setupSystemHealthSection()
@@ -310,6 +418,7 @@ void DigiDollarOverviewWidget::setupSystemHealthSection()
     m_oraclePriceLabel->setObjectName("oraclePriceLabel");
     m_oraclePriceValue = new QLabel("Loading...", this);
     m_oraclePriceValue->setObjectName("oraclePriceValue");
+    DigiDollarStatus::SetText(m_oraclePriceValue, DigiDollarStatus::Kind::WAITING);
     m_oraclePriceValue->setCursor(QCursor(Qt::IBeamCursor));
     m_oraclePriceValue->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
     m_oraclePriceValue->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::TextSelectableByKeyboard | Qt::TextSelectableByMouse);
@@ -322,6 +431,7 @@ void DigiDollarOverviewWidget::setupSystemHealthSection()
     m_systemHealthLabel->setObjectName("systemHealthLabel");
     m_systemHealthValue = new QLabel("Loading...", this);
     m_systemHealthValue->setObjectName("systemHealthValue");
+    DigiDollarStatus::SetText(m_systemHealthValue, DigiDollarStatus::Kind::WAITING);
     m_systemHealthValue->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
     m_systemHealthValue->setToolTip(tr("Overall DigiDollar blockchain health status"));
     m_systemHealthLayout->addWidget(m_systemHealthLabel, 1, 0);
@@ -332,6 +442,7 @@ void DigiDollarOverviewWidget::setupSystemHealthSection()
     m_dcaLevelLabel->setObjectName("dcaLevelLabel");
     m_dcaLevelValue = new QLabel("0", this);
     m_dcaLevelValue->setObjectName("dcaLevelValue");
+    DigiDollarStatus::SetText(m_dcaLevelValue, DigiDollarStatus::Kind::WAITING);
     m_dcaLevelValue->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
     m_dcaLevelValue->setToolTip(tr("Current Dynamic Collateral Adjustment intervention level"));
     m_systemHealthLayout->addWidget(m_dcaLevelLabel, 2, 0);
@@ -342,6 +453,7 @@ void DigiDollarOverviewWidget::setupSystemHealthSection()
     m_errLevelLabel->setObjectName("errLevelLabel");
     m_errLevelValue = new QLabel("0", this);
     m_errLevelValue->setObjectName("errLevelValue");
+    DigiDollarStatus::SetText(m_errLevelValue, DigiDollarStatus::Kind::WAITING);
     m_errLevelValue->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
     m_errLevelValue->setToolTip(tr("Current Emergency Redemption Ratio level"));
     m_systemHealthLayout->addWidget(m_errLevelLabel, 3, 0);
@@ -498,16 +610,39 @@ void DigiDollarOverviewWidget::connectSignals()
 
 void DigiDollarOverviewWidget::setWalletModel(WalletModel* model)
 {
+    if (m_walletModel == model) {
+        updateRecentTransactions();
+        return;
+    }
+    if (m_walletModel) disconnect(m_walletModel, nullptr, this, nullptr);
+
     m_walletModel = model;
+    ++m_balanceGeneration;
+    m_balanceRefreshInFlight = m_balanceRefreshPending = m_balanceSnapshotShown = false;
+    m_balanceError.clear();
+    m_mintWalletError.clear();
+    m_lastBalanceUpdateTime = 0;
+    m_ddBalance = m_ddWalletTotal = m_ddPaymasterReserved = m_ddPending = m_dgbCollateral = 0.0;
+    m_ddAvailabilityKnown = true;
+    renderBalance();
+    m_recentSnapshotShown = false;
+    m_recentRefreshInFlight = false;
+    m_recentRefreshPending = false;
+    m_lastRecentTransactionsFingerprint.clear();
+    m_lastTxUpdateTime = 0;
+    if (m_transactionsList) m_transactionsList->clear();
+    if (m_recentTransactionsInfo) m_recentTransactionsInfo->setVisible(true);
 
     if (m_walletModel) {
-        // Connect wallet model signals for automatic updates
-        connect(m_walletModel, &WalletModel::balanceChanged,
-                this, &DigiDollarOverviewWidget::updateBalance);
-
-        // Update transaction history when balance changes (indicates new transaction)
-        connect(m_walletModel, &WalletModel::balanceChanged,
-                this, &DigiDollarOverviewWidget::updateRecentTransactions);
+        // Hidden pages defer wallet reads until selected. In particular, a DD
+        // history RPC may hold cs_wallet in a worker while the GUI receives a
+        // balance signal; a hidden overview must not synchronously wait for it.
+        connect(m_walletModel, &WalletModel::balanceChanged, this, [this] {
+            if (isVisible()) updateBalance();
+        });
+        connect(m_walletModel, &WalletModel::balanceChanged, this, [this] {
+            if (isVisible()) updateRecentTransactions();
+        });
         connect(m_walletModel, &WalletModel::digiDollarChanged,
                 this, &DigiDollarOverviewWidget::refreshDigiDollarState);
 
@@ -527,6 +662,9 @@ void DigiDollarOverviewWidget::setWalletModel(WalletModel* model)
 
 void DigiDollarOverviewWidget::setClientModel(ClientModel* model)
 {
+    ++m_nodeGeneration;
+    m_oracleRefreshInFlight = m_healthRefreshInFlight = false;
+    m_healthSnapshot = UniValue{};
     m_clientModel = model;
 
     if (m_clientModel) {
@@ -613,8 +751,14 @@ void DigiDollarOverviewWidget::incomingDDTransaction(const QString& date, const 
 
 void DigiDollarOverviewWidget::updateBalance()
 {
+    if (!isVisible() || !m_walletModel) return;
     // Skip updates during Initial Block Download - balance only matters when synced
-    if (m_clientModel && m_clientModel->node().isInitialBlockDownload()) {
+    if (m_clientModel && m_clientModel->isInitialBlockDownload()) {
+        return;
+    }
+
+    if (m_balanceRefreshInFlight) {
+        m_balanceRefreshPending = true;
         return;
     }
 
@@ -626,47 +770,77 @@ void DigiDollarOverviewWidget::updateBalance()
     }
     m_lastBalanceUpdateTime = now;
 
-    // Get actual DigiDollar balance from wallet
-    double ddPending = 0.0;
-    if (m_walletModel) {
-        // Get DD confirmed balance from wallet (in cents)
-        CAmount balanceCents = m_walletModel->getDigiDollarBalance();
-        m_ddBalance = balanceCents / 100.0; // Convert cents to DD
+    m_balanceRefreshInFlight = true;
+    const auto generation = m_balanceGeneration;
+    QPointer<DigiDollarOverviewWidget> guard{this};
+    QPointer<WalletModel> model{m_walletModel};
+    m_walletModel->getDigiDollarOverviewAsync([guard, model, generation](WalletModel::DigiDollarBalanceSummary balances, CAmount collateral, QString mint_error, QString error) {
+        if (!guard || !model || guard->m_walletModel != model || guard->m_balanceGeneration != generation) return;
+        guard->m_balanceRefreshInFlight = false;
+        guard->m_balanceError = error;
+        if (error.isEmpty()) {
+            guard->m_ddBalance = balances.available / 100.0;
+            guard->m_ddWalletTotal = balances.confirmed_total / 100.0;
+            guard->m_ddPaymasterReserved = balances.paymaster_reserved / 100.0;
+            guard->m_ddPending = balances.pending / 100.0;
+            guard->m_ddAvailabilityKnown = balances.availability_known;
+            guard->m_dgbCollateral = collateral / 100000000.0;
+            guard->m_mintWalletError = mint_error;
+            guard->m_balanceSnapshotShown = true;
+        }
+        guard->renderBalance();
+        if (!guard->m_privacy && guard->m_healthSnapshot.isObject())
+            guard->applySystemHealth(guard->m_healthSnapshot, {});
+        if (guard->m_balanceRefreshPending) {
+            guard->m_balanceRefreshPending = false;
+            guard->m_lastBalanceUpdateTime = 0;
+            QTimer::singleShot(0, guard, &DigiDollarOverviewWidget::updateBalance);
+        }
+    });
+}
 
-        // Get DD pending balance from wallet (in cents)
-        CAmount pendingCents = m_walletModel->getPendingDigiDollarBalance();
-        ddPending = pendingCents / 100.0; // Convert cents to DD
-
-        // Get locked collateral from wallet positions (in satoshis)
-        CAmount collateralSats = m_walletModel->getLockedCollateral();
-        m_dgbCollateral = collateralSats / 100000000.0; // Convert satoshis to DGB
-    } else {
-        // No wallet connected
-        m_ddBalance = 0.0;
-        m_dgbCollateral = 0.0;
+void DigiDollarOverviewWidget::renderBalance()
+{
+    if (m_walletModel && !m_balanceSnapshotShown) {
+        const QString text = m_privacy ? maskValue({}) : m_balanceError.isEmpty() ? tr("Loading…") : tr("Unavailable");
+        for (auto* value : {m_ddBalanceValue, m_ddWalletTotalValue, m_ddPaymasterReservedValue, m_ddPendingValue, m_dgbCollateralValue, m_usdValueValue})
+            value->setText(text);
+        updateBalanceLayout(false);
+        m_ddPendingLabel->hide();
+        m_ddPendingValue->hide();
+        return;
     }
+    m_ddBalanceValue->setToolTip(m_balanceError.isEmpty()
+        ? tr("Your confirmed, spendable DigiDollar balance")
+        : tr("The balance could not be updated. The last successfully read balance is shown; another update will be attempted."));
+    updateBalanceLayout(!m_ddAvailabilityKnown || m_ddPaymasterReserved > 0.0);
 
     // Update display — Available (confirmed only)
     if (m_privacy) {
         m_ddBalanceValue->setText(maskValue(formatDDAmount(0)));
+        m_ddPaymasterReservedValue->setText(maskValue(formatDDAmount(0)));
+        m_ddWalletTotalValue->setText(maskValue(formatDDAmount(0)));
         m_ddPendingValue->setText(maskValue(formatDDAmount(0)));
         m_ddPendingLabel->setVisible(false);
         m_ddPendingValue->setVisible(false);
         m_dgbCollateralValue->setText(maskValue(formatDGBAmount(0)));
         m_usdValueValue->setText(maskValue(formatUSDAmount(0)));
     } else {
-        m_ddBalanceValue->setText(formatDDAmount(m_ddBalance));
+        m_ddBalanceValue->setText(m_ddAvailabilityKnown ? formatDDAmount(m_ddBalance) : tr("Unavailable"));
+        m_ddPaymasterReservedValue->setText(m_ddAvailabilityKnown ? formatDDAmount(m_ddPaymasterReserved) : tr("Unavailable"));
+        m_ddWalletTotalValue->setText(formatDDAmount(m_ddWalletTotal));
 
         // Pending (unconfirmed but trusted) — hide row when zero for clean UI
-        m_ddPendingValue->setText(formatDDAmount(ddPending));
-        bool hasPending = (ddPending > 0.0);
+        m_ddPendingValue->setText(formatDDAmount(m_ddPending));
+        const bool hasPending = m_ddPending > 0.0;
         m_ddPendingLabel->setVisible(hasPending);
         m_ddPendingValue->setVisible(hasPending);
 
         m_dgbCollateralValue->setText(formatDGBAmount(m_dgbCollateral));
 
-        // Calculate USD value from CONFIRMED balance only (DD pegged to $1)
-        double usdValue = m_ddBalance * 1.0;
+        // Paymaster-reserved DD remains wallet-owned, so wallet valuation uses
+        // the confirmed total rather than only the immediately spendable part.
+        const double usdValue = m_ddWalletTotal;
         m_usdValueValue->setText(formatUSDAmount(usdValue));
     }
 }
@@ -675,6 +849,7 @@ void DigiDollarOverviewWidget::refreshDigiDollarState()
 {
     m_lastBalanceUpdateTime = 0;
     m_lastTxUpdateTime = 0;
+    if (!isVisible()) return;
     updateBalance();
     updateRecentTransactions();
 }
@@ -682,7 +857,7 @@ void DigiDollarOverviewWidget::refreshDigiDollarState()
 void DigiDollarOverviewWidget::updateOraclePrice()
 {
     // Skip updates during Initial Block Download - oracle price only matters when synced
-    if (m_clientModel && m_clientModel->node().isInitialBlockDownload()) {
+    if (m_clientModel && m_clientModel->isInitialBlockDownload()) {
         return;
     }
 
@@ -695,39 +870,43 @@ void DigiDollarOverviewWidget::updateOraclePrice()
         // Convert micro-USD to dollars
         m_oraclePrice = priceMicroUsd / 1000000.0;
     } else if (m_clientModel) {
-        // Get actual oracle price from RPC
-        try {
-            UniValue params(UniValue::VARR);
-            UniValue result = m_clientModel->node().executeRpc("getoracleprice", params, "");
-
-            // Price is returned in micro-USD (1,000,000 = $1.00)
-            int64_t priceMicroUsd = result.find_value("price_micro_usd").getInt<int64_t>();
-            m_oraclePrice = priceMicroUsd / 1000000.0; // Convert micro-USD to dollars
-        } catch (const UniValue& e) {
-            LogPrintf("DigiDollar: updateOraclePrice RPC error - %s\n", e.write());
-            m_oraclePrice = 0.0;
-        } catch (const std::exception& e) {
-            LogPrintf("DigiDollar: updateOraclePrice error - %s\n", e.what());
-            m_oraclePrice = 0.0;
-        } catch (...) {
-            LogPrintf("DigiDollar: updateOraclePrice unknown error\n");
-            m_oraclePrice = 0.0;
-        }
+        if (m_oracleRefreshInFlight) return;
+        m_oracleRefreshInFlight = true;
+        const auto generation = m_nodeGeneration;
+        QPointer<DigiDollarOverviewWidget> guard{this};
+        ReadOverviewRpc(m_clientModel, "getoracleprice", [guard, generation](UniValue result, QString error, UniValue rpc_error) {
+            if (!guard || guard->m_nodeGeneration != generation) return;
+            guard->m_oracleRefreshInFlight = false;
+            try {
+                guard->m_oraclePrice = error.isEmpty() && rpc_error.isNull() ? result.find_value("price_micro_usd").getInt<int64_t>() / 1000000.0 : 0.0;
+            } catch (const std::exception&) {
+                guard->m_oraclePrice = 0.0;
+            }
+            guard->renderOraclePrice();
+        });
+        return;
     } else {
         m_oraclePrice = 0.0; // No client model available
     }
 
+    renderOraclePrice();
+}
+
+void DigiDollarOverviewWidget::renderOraclePrice()
+{
     if (m_oraclePrice > 0) {
+        DigiDollarStatus::SetText(m_oraclePriceValue, DigiDollarStatus::Kind::SUCCESS);
         m_oraclePriceValue->setText(QString("%1 $USD").arg(QString::number(m_oraclePrice, 'f', 6)));
     } else {
-        m_oraclePriceValue->setText(tr("Oracle unavailable"));
+        DigiDollarStatus::SetText(m_oraclePriceValue, DigiDollarStatus::Kind::WAITING);
+        m_oraclePriceValue->setText(tr("… Oracle unavailable"));
     }
 }
 
 void DigiDollarOverviewWidget::updateSystemHealth()
 {
     // Skip updates during Initial Block Download - system health only matters when synced
-    if (m_clientModel && m_clientModel->node().isInitialBlockDownload()) {
+    if (m_clientModel && m_clientModel->isInitialBlockDownload()) {
         m_mintStatusLabel->setText(tr("Minting is unavailable while the wallet synchronizes."));
         return;
     }
@@ -737,20 +916,54 @@ void DigiDollarOverviewWidget::updateSystemHealth()
 
     if (!m_clientModel) {
         m_mintStatusLabel->setText(tr("Mint availability is unknown. Connect to the network and try again."));
-        m_systemHealthValue->setText("No Connection");
+        DigiDollarStatus::SetText(m_systemHealthValue, DigiDollarStatus::Kind::ERR);
+        m_systemHealthValue->setText(tr("✕ No connection"));
         m_networkTotalDDValue->setText("N/A");
         m_networkTotalCollateralValue->setText("N/A");
         m_dcaLevelValue->setText("N/A");
         m_errLevelValue->setText("N/A");
         m_systemHealthBar->setValue(0);
+        m_systemHealthBar->setFormat(tr("Collateralization unknown"));
         return;
     }
 
-    try {
-        // Execute RPC call to get blockchain-wide system health
-        UniValue params(UniValue::VARR); // No parameters needed
-        UniValue result = m_clientModel->node().executeRpc("getdigidollarstats", params, "");
+    if (m_healthRefreshInFlight) return;
+    m_healthRefreshInFlight = true;
+    const auto generation = m_nodeGeneration;
+    QPointer<DigiDollarOverviewWidget> guard{this};
+    ReadOverviewRpc(m_clientModel, "getdigidollarstats", [guard, generation](UniValue result, QString error, UniValue rpc_error) {
+        if (!guard || guard->m_nodeGeneration != generation) return;
+        guard->m_healthRefreshInFlight = false;
+        if (!guard->m_privacy) guard->applySystemHealth(result, error, rpc_error);
+    });
+}
 
+void DigiDollarOverviewWidget::applySystemHealth(const UniValue& result, const QString& error, const UniValue& rpc_error)
+{
+    const auto show_unavailable = [this](bool waiting) {
+        m_healthSnapshot = UniValue{};
+        m_mintStatusLabel->setText(tr("Mint availability is unknown. Check node synchronization and diagnostics."));
+        const auto kind = waiting ? DigiDollarStatus::Kind::WAITING : DigiDollarStatus::Kind::ERR;
+        DigiDollarStatus::SetText(m_systemHealthValue, kind);
+        DigiDollarStatus::SetText(m_dcaLevelValue, kind);
+        DigiDollarStatus::SetText(m_errLevelValue, kind);
+        m_systemHealthValue->setText(waiting ? tr("… Network statistics unavailable") : tr("✕ Status unavailable"));
+        m_networkTotalDDValue->setText(tr("Unavailable"));
+        m_networkTotalCollateralValue->setText(tr("Unavailable"));
+        m_dcaLevelValue->setText(tr("Unknown"));
+        m_errLevelValue->setText(tr("Unknown"));
+        m_systemHealthBar->setValue(0);
+        m_systemHealthBar->setFormat(tr("Collateralization unknown"));
+    };
+    // Keep node-reported unavailability separate from malformed responses.
+    // An RPC failure alone does not prove that synchronization will resolve it.
+    if (!rpc_error.isNull()) {
+        LogPrintf("DigiDollar: updateSystemHealth RPC error - %s\n", rpc_error.write());
+        show_unavailable(/*waiting=*/true);
+        return;
+    }
+    try {
+        if (!error.isEmpty()) throw std::runtime_error(error.toStdString());
         // Use the node's next-block decision, including the activation rules.
         // A missing quote also prevents a health check; name the missing price first.
         const auto& quote = result.find_value("mint_volatility").find_value("quote_available");
@@ -765,11 +978,10 @@ void DigiDollarOverviewWidget::updateSystemHealth()
             m_mintStatusLabel->setText(tr("Minting is paused because the network health check is unavailable."));
         } else if (reason == "err_active") {
             m_mintStatusLabel->setText(tr("Minting is paused because the network has too little collateral."));
-        } else if (reason == "none" && m_walletModel) {
-            const QString walletError = m_walletModel->getDigiDollarMintWalletError();
-            m_mintStatusLabel->setText(walletError.isEmpty()
+        } else if (reason == "none" && m_walletModel && m_balanceSnapshotShown && m_balanceError.isEmpty()) {
+            m_mintStatusLabel->setText(m_mintWalletError.isEmpty()
                 ? tr("Minting is available. Check collateral and fees on Mint $DD.")
-                : tr("Minting is unavailable: %1").arg(walletError));
+                : tr("Minting is unavailable: %1").arg(m_mintWalletError));
         } else {
             m_mintStatusLabel->setText(tr("Mint availability is unknown. Check Mint $DD before continuing."));
         }
@@ -808,8 +1020,14 @@ void DigiDollarOverviewWidget::updateSystemHealth()
         m_networkTotalCollateralValue->setTextFormat(Qt::RichText);
         m_networkTotalCollateralValue->setText(QString("<span style='color: #00FF88; font-weight: bold;'>%1</span><span style='color: white;'> DGB</span>").arg(dgbFormatted));
 
+        // Retain the latest validated observation even when its oracle is
+        // unavailable. A later balance refresh must not restore old health.
+        m_healthSnapshot = result;
         if (!oracleAvailable) {
-            m_systemHealthValue->setText(tr("Oracle Unavailable"));
+            DigiDollarStatus::SetText(m_systemHealthValue, DigiDollarStatus::Kind::WAITING);
+            DigiDollarStatus::SetText(m_dcaLevelValue, DigiDollarStatus::Kind::WAITING);
+            DigiDollarStatus::SetText(m_errLevelValue, DigiDollarStatus::Kind::WAITING);
+            m_systemHealthValue->setText(tr("… Oracle unavailable"));
             m_dcaLevelValue->setText(tr("Paused"));
             m_errLevelValue->setText(tr("Not Evaluated"));
             m_systemHealthBar->setValue(0);
@@ -821,6 +1039,15 @@ void DigiDollarOverviewWidget::updateSystemHealth()
         // RPC returns health_percentage as actual percentage (e.g., 151 = 151%)
         double healthPercent = static_cast<double>(healthPercentage);
 
+        DigiDollarStatus::SetText(
+            m_systemHealthValue,
+            isEmergency ? DigiDollarStatus::Kind::ERR : DigiDollarStatus::Kind::SUCCESS);
+        DigiDollarStatus::SetText(
+            m_dcaLevelValue,
+            isEmergency ? DigiDollarStatus::Kind::ACTION : DigiDollarStatus::Kind::SUCCESS);
+        DigiDollarStatus::SetText(
+            m_errLevelValue,
+            isEmergency ? DigiDollarStatus::Kind::ERR : DigiDollarStatus::Kind::SUCCESS);
         m_systemHealthValue->setText(QString("%1% Collateralized").arg(healthPercentage));
 
         // Update DCA and ERR levels
@@ -841,36 +1068,37 @@ void DigiDollarOverviewWidget::updateSystemHealth()
         int barValue = std::min(100, static_cast<int>((healthPercent * 100) / 500));
         m_systemHealthBar->setValue(barValue);
         m_systemHealthBar->setFormat(QString("%1% Collateralization").arg(QString::number(healthPercent, 'f', 1)));
-
     } catch (const UniValue& e) {
-        LogPrintf("DigiDollar: updateSystemHealth RPC error - %s\n", e.write());
-        m_mintStatusLabel->setText(tr("Mint availability is unknown. Wait for synchronization and try again."));
-        m_systemHealthValue->setText("Loading...");
-        m_networkTotalDDValue->setText("Loading...");
-        m_networkTotalCollateralValue->setText("Loading...");
-        m_dcaLevelValue->setText("Loading...");
-        m_errLevelValue->setText("Loading...");
-        m_systemHealthBar->setValue(0);
+        LogPrintf("DigiDollar: updateSystemHealth invalid response - %s\n", e.write());
+        show_unavailable(/*waiting=*/false);
     } catch (const std::exception& e) {
-        m_mintStatusLabel->setText(tr("Mint availability is unknown. Wait for synchronization and try again."));
-        m_systemHealthValue->setText("Error");
-        m_networkTotalDDValue->setText("Error");
-        m_networkTotalCollateralValue->setText("Error");
-        m_dcaLevelValue->setText("Unknown");
-        m_errLevelValue->setText("Unknown");
-        m_systemHealthBar->setValue(0);
         LogPrintf("DigiDollar: updateSystemHealth RPC error - %s\n", e.what());
+        show_unavailable(/*waiting=*/false);
     }
 }
 
 void DigiDollarOverviewWidget::updateRecentTransactions()
 {
-    if (!m_walletModel) {
+    if (!isVisible() || !m_walletModel) {
         return;
     }
 
-    // Skip updates during Initial Block Download - DD data only matters when synced
-    if (m_clientModel && m_clientModel->node().isInitialBlockDownload()) {
+    // WalletDB history is available before live wallet reconstruction and does
+    // not depend on chain synchronization. Paint it once even during IBD so a
+    // freshly opened wallet never presents an apparently empty account.
+    if (!m_recentSnapshotShown) {
+        const UniValue initial =
+            m_walletModel->getCachedDigiDollarTransactionHistory(20, 0);
+        if (initial.isArray() && !initial.empty()) {
+            m_recentSnapshotShown = true;
+            m_lastRecentTransactionsFingerprint = QString::fromStdString(initial.write());
+            populateRecentTransactions(initial);
+        }
+    }
+
+    // During IBD retain the persisted rows but defer the expensive canonical
+    // reconstruction until chain and wallet confirmation state are meaningful.
+    if (m_clientModel && m_clientModel->isInitialBlockDownload()) {
         return;
     }
 
@@ -881,14 +1109,68 @@ void DigiDollarOverviewWidget::updateRecentTransactions()
     }
     m_lastTxUpdateTime = now;
 
-    // Get recent transactions from DigiDollarWallet
-    DigiDollarWallet* ddWallet = m_walletModel->wallet().getDigiDollarWallet();
-    if (!ddWallet) {
+    if (m_recentRefreshInFlight) {
+        m_recentRefreshPending = true;
         return;
     }
+    m_recentRefreshInFlight = true;
 
-    // Get transaction history (confirmations are calculated on-demand inside this call)
-    std::vector<DDTransaction> transactions = ddWallet->GetDDTransactionHistory();
+    WalletModel* const requested_model = m_walletModel;
+    QPointer<DigiDollarOverviewWidget> guard{this};
+    m_walletModel->getDigiDollarTransactionHistoryAsync(
+        20, 0,
+        [guard, requested_model](UniValue result, QString error) mutable {
+            if (!guard || guard->m_walletModel != requested_model) return;
+            guard->m_recentRefreshInFlight = false;
+
+            if (!error.isEmpty()) {
+                // A failed worker request must not fall back to a blocking
+                // wallet history read on Qt's event thread. Keep the previous
+                // list visible and retry on the next scheduled refresh.
+                LogPrintf("DigiDollar Overview: asynchronous history error - %s\n",
+                          error.toStdString());
+            }
+            if (result.isArray()) {
+                const QString fingerprint = QString::fromStdString(result.write());
+                if (fingerprint != guard->m_lastRecentTransactionsFingerprint) {
+                    guard->m_lastRecentTransactionsFingerprint = fingerprint;
+                    guard->populateRecentTransactions(result);
+                }
+            }
+            if (guard->m_recentRefreshPending) {
+                guard->m_recentRefreshPending = false;
+                guard->m_lastTxUpdateTime = 0;
+                QTimer::singleShot(0, guard, &DigiDollarOverviewWidget::updateRecentTransactions);
+            }
+        });
+}
+
+void DigiDollarOverviewWidget::populateRecentTransactions(const UniValue& result)
+{
+    std::vector<DDTransaction> transactions;
+    if (!result.isArray()) return;
+    transactions.reserve(result.size());
+    std::set<std::string> unchecked_txids;
+    for (size_t index = 0; index < result.size(); ++index) {
+        const UniValue& value = result[index];
+        if (!value.isObject()) continue;
+        DDTransaction tx;
+        tx.txid = value.find_value("txid").get_str();
+        tx.category = value.find_value("category").get_str();
+        const CAmount signed_amount = value.find_value("amount").getInt<int64_t>();
+        tx.amount = signed_amount < 0 ? -signed_amount : signed_amount;
+        tx.incoming = signed_amount >= 0;
+        tx.timestamp = value.find_value("time").getInt<uint64_t>();
+        tx.confirmations = value.find_value("confirmations").getInt<int>();
+        tx.comment = value.find_value("comment").get_str();
+        tx.abandoned = value.find_value("abandoned").get_bool();
+        tx.lock_tier = value.find_value("lock_tier").getInt<int>();
+        const UniValue& wallet_state = value.find_value("wallet_state");
+        if (wallet_state.isStr() && wallet_state.get_str() == "checking") unchecked_txids.insert(tx.txid);
+        tx.is_local = wallet_state.isStr() && wallet_state.get_str() == "local";
+        tx.is_expired_mint = wallet_state.isStr() && wallet_state.get_str() == "expired_mint";
+        transactions.push_back(std::move(tx));
+    }
 
     // Sort transactions by timestamp descending (newest first)
     std::sort(transactions.begin(), transactions.end(),
@@ -1017,7 +1299,10 @@ void DigiDollarOverviewWidget::updateRecentTransactions()
 
         // Confirmations - also check for abandoned status
         QString confirmText;
-        if (tx.is_expired_mint) {
+        const bool checking_status = unchecked_txids.count(tx.txid) != 0;
+        if (checking_status) {
+            confirmText = tr("Checking…");
+        } else if (tx.is_expired_mint) {
             confirmText = tr("Expired mint");
         } else if (tx.abandoned) {
             confirmText = tr("Abandoned");
@@ -1032,13 +1317,17 @@ void DigiDollarOverviewWidget::updateRecentTransactions()
         }
         QLabel* confirmLabel = new QLabel(confirmText);
         confirmLabel->setObjectName("recentTxStatusLabel");
-        if (tx.is_expired_mint) {
+        if (checking_status) {
+            confirmLabel->setToolTip(tr("Saved transaction; checking its current confirmation status."));
+        } else if (tx.is_expired_mint) {
             confirmLabel->setToolTip(tr("This mint was not confirmed before its deadline."));
         } else if (tx.is_local) {
             confirmLabel->setToolTip(tr("Created locally but not currently in mempool. It may need rebroadcast or may have been rejected."));
         }
         confirmLabel->ensurePolished();
-        confirmLabel->setFixedWidth(std::max(100, confirmLabel->fontMetrics().horizontalAdvance(tr("Expired mint")) + 12));
+        confirmLabel->setFixedWidth(std::max({100,
+            confirmLabel->fontMetrics().horizontalAdvance(tr("Expired mint")) + 12,
+            confirmLabel->fontMetrics().horizontalAdvance(tr("Checking…")) + 12}));
         layout->addWidget(confirmLabel);
 
         // Date/time
@@ -1083,17 +1372,17 @@ void DigiDollarOverviewWidget::activateRecentTransaction(QListWidgetItem* item)
 
 QString DigiDollarOverviewWidget::formatDDAmount(double amount) const
 {
-    return QString::number(amount, 'f', 2) + " $DD";
+    return FormatBalanceAmount(amount, 2, QStringLiteral("$DD"));
 }
 
 QString DigiDollarOverviewWidget::formatDGBAmount(double amount) const
 {
-    return QString::number(amount, 'f', 8) + " DGB";
+    return FormatBalanceAmount(amount, 8, QStringLiteral("DGB"));
 }
 
 QString DigiDollarOverviewWidget::formatUSDAmount(double amount) const
 {
-    return QString::number(amount, 'f', 2) + " $USD";
+    return FormatBalanceAmount(amount, 2, QStringLiteral("$USD"));
 }
 
 void DigiDollarOverviewWidget::setMonospacedFont(bool use_embedded_font)
@@ -1103,6 +1392,8 @@ void DigiDollarOverviewWidget::setMonospacedFont(bool use_embedded_font)
 
     // Apply to all value labels
     m_ddBalanceValue->setFont(f);
+    m_ddPaymasterReservedValue->setFont(f);
+    m_ddWalletTotalValue->setFont(f);
     m_ddPendingValue->setFont(f);
     m_dgbCollateralValue->setFont(f);
     m_usdValueValue->setFont(f);
@@ -1139,6 +1430,8 @@ void DigiDollarOverviewWidget::setPrivacy(bool privacy)
     if (m_privacy) {
         // Directly mask all balance labels (bypass updateBalance's IBD/throttle checks)
         m_ddBalanceValue->setText(maskValue(formatDDAmount(0)));
+        m_ddPaymasterReservedValue->setText(maskValue(formatDDAmount(0)));
+        m_ddWalletTotalValue->setText(maskValue(formatDDAmount(0)));
         m_ddPendingValue->setText(maskValue(formatDDAmount(0)));
         m_ddPendingLabel->setVisible(false);
         m_ddPendingValue->setVisible(false);
@@ -1153,12 +1446,20 @@ void DigiDollarOverviewWidget::setPrivacy(bool privacy)
     } else {
         // Directly set real values (bypass updateBalance's IBD/throttle checks)
         m_ddBalanceValue->setText(formatDDAmount(m_ddBalance));
+        m_ddPaymasterReservedValue->setText(formatDDAmount(m_ddPaymasterReserved));
+        m_ddWalletTotalValue->setText(formatDDAmount(m_ddWalletTotal));
+        m_ddPendingValue->setText(formatDDAmount(m_ddPending));
+        const bool has_pending = m_ddPending > 0.0;
+        m_ddPendingLabel->setVisible(has_pending);
+        m_ddPendingValue->setVisible(has_pending);
         m_dgbCollateralValue->setText(formatDGBAmount(m_dgbCollateral));
-        double usdValue = m_ddBalance * 1.0;
+        const double usdValue = m_ddWalletTotal;
         m_usdValueValue->setText(formatUSDAmount(usdValue));
         // Refresh blockchain stats
         updateSystemHealth();
     }
+
+    renderBalance();
 
     // Hide recent transactions list when masked
     m_transactionsList->setVisible(!m_privacy);

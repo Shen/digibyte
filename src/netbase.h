@@ -14,8 +14,10 @@
 #include <serialize.h>
 #include <util/sock.h>
 
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdint.h>
 #include <string>
 #include <type_traits>
@@ -63,6 +65,18 @@ struct ProxyCredentials
 {
     std::string username;
     std::string password;
+};
+
+/** Controls whether proxy diagnostics may identify the remote destination. */
+enum class ProxyLogPolicy {
+    NORMAL,
+    REDACT_DESTINATION,
+};
+
+/** Require SOCKS authentication when credentials carry stream-isolation tokens. */
+enum class ProxyAuthPolicy {
+    ALLOW_NOAUTH,
+    REQUIRE_AUTH,
 };
 
 /**
@@ -258,6 +272,10 @@ extern std::function<std::unique_ptr<Sock>(const CService&)> CreateSock;
  * @returns Whether or not a connection was successfully made.
  */
 bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nTimeout, bool manual_connection);
+/** Preserve connection behavior while applying destination privacy to every
+ * direct TCP error log. Ordinary callers use the NORMAL wrapper above. */
+bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nTimeout, bool manual_connection,
+                          ProxyLogPolicy log_policy);
 
 /**
  * Connect to a specified destination service through a SOCKS5 proxy by first
@@ -271,12 +289,22 @@ bool ConnectSocketDirectly(const CService &addrConnect, const Sock& sock, int nT
  *                 proxy to be established.
  * @param[out] outProxyConnectionFailed Whether or not the connection to the
  *                                      SOCKS5 proxy failed.
+ * @param log_policy Whether to redact the remote destination from diagnostics.
+ * @param auth_policy REQUIRE_AUTH forbids NOAUTH negotiation and requires
+ *                    fresh randomized credentials for stream isolation. The
+ *                    proxy must still be configured to isolate by credentials.
  *
+ * @param deadline Optional monotonic deadline shared by TCP connect and all SOCKS reads.
  * @returns Whether or not the operation succeeded.
  */
-bool ConnectThroughProxy(const Proxy& proxy, const std::string& strDest, uint16_t port, const Sock& sock, int nTimeout, bool& outProxyConnectionFailed);
+bool ConnectThroughProxy(const Proxy& proxy, const std::string& strDest, uint16_t port,
+                         const Sock& sock, int nTimeout, bool& outProxyConnectionFailed,
+                         ProxyLogPolicy log_policy = ProxyLogPolicy::NORMAL,
+                         ProxyAuthPolicy auth_policy = ProxyAuthPolicy::ALLOW_NOAUTH,
+                         std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
 
-void InterruptSocks5(bool interrupt);
+/** Set the SOCKS receive interrupt flag and return its previous value. */
+bool InterruptSocks5(bool interrupt);
 
 /**
  * Connect to a specified destination service through an already connected
@@ -287,6 +315,9 @@ void InterruptSocks5(bool interrupt);
  * @param auth The credentials with which to authenticate with the specified
  *             SOCKS5 proxy.
  * @param socket The SOCKS5 proxy socket.
+ * @param log_policy Whether to redact the remote destination from diagnostics.
+ * @param auth_policy REQUIRE_AUTH fails before CONNECT if USER_PASS is not
+ *                    selected or credentials are unavailable.
  *
  * @returns Whether or not the operation succeeded.
  *
@@ -296,7 +327,10 @@ void InterruptSocks5(bool interrupt);
  * @see <a href="https://www.ietf.org/rfc/rfc1928.txt">RFC1928: SOCKS Protocol
  *      Version 5</a>
  */
-bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* auth, const Sock& socket);
+bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* auth,
+            const Sock& socket, ProxyLogPolicy log_policy = ProxyLogPolicy::NORMAL,
+            ProxyAuthPolicy auth_policy = ProxyAuthPolicy::ALLOW_NOAUTH,
+                         std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
 
 /**
  * Determine if a port is "bad" from the perspective of attempting to connect

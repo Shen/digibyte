@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <boost/test/unit_test.hpp>
+#include <util/int128.h>
 
 #include <chainparams.h>
 #include <coins.h>
@@ -1010,11 +1011,11 @@ BOOST_FIXTURE_TEST_CASE(mint_includes_safety_margin, RegTestingSetup)
     const auto& dd_params = Params().GetDigiDollarParams();
     const int base_ratio = DigiDollar::GetCollateralRatioForLockTime(lock_blocks, dd_params);
 
-    __int128 numerator = static_cast<__int128>(kDDAmount) *
-                         static_cast<__int128>(COIN) *
-                         static_cast<__int128>(base_ratio) * 100;
-    const CAmount base_required = static_cast<CAmount>(numerator / static_cast<__int128>(kOraclePrice));
-    const CAmount expected_with_margin = static_cast<CAmount>((static_cast<__int128>(base_required) * 101) / 100);
+    util::int128_t numerator = static_cast<util::int128_t>(kDDAmount) *
+                         static_cast<util::int128_t>(COIN) *
+                         static_cast<util::int128_t>(base_ratio) * 100;
+    const CAmount base_required = static_cast<CAmount>(numerator / static_cast<util::int128_t>(kOraclePrice));
+    const CAmount expected_with_margin = static_cast<CAmount>((static_cast<util::int128_t>(base_required) * 101) / 100);
 
     BOOST_CHECK_EQUAL(with_margin, expected_with_margin);
     BOOST_CHECK(with_margin > base_required);

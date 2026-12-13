@@ -11,6 +11,7 @@
 #include <qt/digibyteunits.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
+#include <qt/paymasterinvoice.h>
 #include <qt/paymentlink.h>
 
 #include <chainparams.h>
@@ -221,10 +222,10 @@ void PaymentServer::handleURIOrFile(const QString& s)
     }
 
     if (PaymentLinks::IsDigiDollar(s)) {
-        const auto invoice = PaymentLinks::ParseDigiDollar(s);
-        const auto canonical = invoice ? DigiDollar::FormatPaymentLink(*invoice) : std::nullopt;
-        if (canonical) {
-            Q_EMIT receivedDigiDollarInvoice(QString::fromStdString(*canonical));
+        const auto invoice = PaymasterQt::ParseInvoiceLink(s);
+        const QString canonical = invoice ? PaymasterQt::FormatInvoiceLink(*invoice) : QString{};
+        if (!canonical.isEmpty()) {
+            Q_EMIT receivedDigiDollarInvoice(canonical);
         } else {
             Q_EMIT message(tr("URI handling"), tr("Invalid DigiDollar invoice for the active network."),
                            CClientUIInterface::MSG_ERROR);

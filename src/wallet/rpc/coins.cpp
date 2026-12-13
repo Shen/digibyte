@@ -4,17 +4,22 @@
 #include <core_io.h>
 #include <hash.h>
 #include <key_io.h>
+#include <paymaster/provider.h>
 #include <rpc/util.h>
 #include <script/script.h>
 #include <util/moneystr.h>
 #include <wallet/coincontrol.h>
+#include <wallet/paymastercheckpoint.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 #include <wallet/digidollarwallet.h>
+#include <wallet/walletdb.h>
 
 #include <univalue.h>
+
+#include <algorithm>
 
 
 namespace wallet {
@@ -261,7 +266,8 @@ RPCHelpMan lockunspent()
     return RPCHelpMan{"lockunspent",
                 "\nUpdates list of temporarily unspendable outputs.\n"
                 "Temporarily lock (unlock=false) or unlock (unlock=true) specified transaction outputs.\n"
-                "If no transaction outputs are specified when unlocking then all current locked transaction outputs are unlocked.\n"
+                "If no transaction outputs are specified when unlocking then manual locks are cleared.\n"
+                "Internal DigiDollar protection and Paymaster reservations remain. Legacy DigiDollar locks without a separate internal owner are retained by bulk unlock.\n"
                 "A locked transaction output will not be chosen by automatic coin selection, when spending digibytes.\n"
                 "Manually selected coins are automatically unlocked.\n"
                 "Locks are stored in memory only, unless persistent=true, in which case they will be written to the\n"
@@ -313,11 +319,16 @@ RPCHelpMan lockunspent()
     bool fUnlock = request.params[0].get_bool();
 
     const bool persistent{request.params[2].isNull() ? false : request.params[2].get_bool()};
+    // Name the Paymaster replay fence instead of a generic write failure.
+    const auto lock_error = [&](const std::string& fallback) {
+        return JSONRPCError(RPC_WALLET_ERROR, PaymasterCheckpointIntentMayBeCommitted(pwallet->GetDatabase())
+            ? "Paymaster checkpoint recovery is pending; reload the wallet before changing persistent coin locks"
+            : fallback);
+    };
 
     if (request.params[1].isNull()) {
         if (fUnlock) {
-            if (!pwallet->UnlockAllCoins())
-                throw JSONRPCError(RPC_WALLET_ERROR, "Unlocking coins failed");
+            if (!pwallet->UnlockAllCoins()) throw lock_error("Unlocking coins failed");
         }
         return true;
     }
@@ -361,7 +372,9 @@ RPCHelpMan lockunspent()
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, expected unspent output");
         }
 
-        const bool is_locked = pwallet->IsLockedCoin(outpt);
+        // This RPC owns only the manual reason. An internal DD lock or a
+        // Paymaster reservation must not prevent adding a separate veto.
+        const bool is_locked = pwallet->IsManuallyLockedCoin(outpt);
 
         if (fUnlock && !is_locked) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, expected locked output");
@@ -381,16 +394,11 @@ RPCHelpMan lockunspent()
     // Atomically set (un)locked status for the outputs.
     for (const COutPoint& outpt : outputs) {
         if (fUnlock) {
-            // SECURITY: Prevent unlocking DigiDollar collateral/token UTXOs via RPC.
-            // Use redeemdigidollar to properly redeem DD and release collateral.
-            DigiDollarWallet* dd_wallet = pwallet->GetDDWallet();
-            if (dd_wallet && dd_wallet->IsLockedByDD(outpt)) {
-                throw JSONRPCError(RPC_WALLET_ERROR,
-                    strprintf("Cannot unlock DigiDollar-locked output %s. Use redeemdigidollar to properly redeem.", outpt.ToString()));
-            }
-            if (!pwallet->UnlockCoin(outpt, batch.get())) throw JSONRPCError(RPC_WALLET_ERROR, "Unlocking coin failed");
+            // UnlockCoin removes only manual ownership. Persisted DD and
+            // Paymaster reasons remain locked, as do ordinary DD spend guards.
+            if (!pwallet->UnlockCoin(outpt, batch.get())) throw lock_error("Unlocking coin failed");
         } else {
-            if (!pwallet->LockCoin(outpt, batch.get())) throw JSONRPCError(RPC_WALLET_ERROR, "Locking coin failed");
+            if (!pwallet->LockCoin(outpt, batch.get())) throw lock_error("Locking coin failed");
         }
     }
 
@@ -403,7 +411,8 @@ RPCHelpMan listlockunspent()
 {
     return RPCHelpMan{"listlockunspent",
                 "\nReturns list of temporarily unspendable outputs.\n"
-                "See the lockunspent call to lock and unlock transactions for spending.\n",
+                "Includes provider pool inputs reserved or committed to a Paymaster operation.\n"
+                "Use lockunspent to change manual locks.\n",
                 {},
                 RPCResult{
                     RPCResult::Type::ARR, "", "",
@@ -436,6 +445,24 @@ RPCHelpMan listlockunspent()
 
     std::vector<COutPoint> vOutpts;
     pwallet->ListLockedCoins(vOutpts);
+
+    using DigiDollar::Paymaster::PoolEntryState;
+    std::vector<DigiDollar::Paymaster::ProviderPoolEntry> pool;
+    const auto pool_status = WalletBatch{pwallet->GetDatabase()}.ReadPaymasterProviderPoolWithStatus(pool);
+    if (pool_status == DatabaseReadStatus::FOUND) {
+        // Provider reservations live in the pool records rather than the wallet lock sets.
+        for (const auto& entry : pool) {
+            if (entry.state != PoolEntryState::RESERVED && entry.state != PoolEntryState::COMMITTED) continue;
+            const auto* tx = pwallet->GetWalletTx(entry.outpoint.hash);
+            if (tx && entry.outpoint.n < tx->tx->vout.size() && !pwallet->IsSpent(entry.outpoint)) {
+                vOutpts.push_back(entry.outpoint);
+            }
+        }
+        std::sort(vOutpts.begin(), vOutpts.end());
+        vOutpts.erase(std::unique(vOutpts.begin(), vOutpts.end()), vOutpts.end());
+    } else if (pool_status != DatabaseReadStatus::NOT_FOUND) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Paymaster provider pool locks unavailable");
+    }
 
     UniValue ret(UniValue::VARR);
 
@@ -667,7 +694,12 @@ RPCHelpMan listunspent()
         cctl.m_max_depth = nMaxDepth;
         cctl.m_include_unsafe_inputs = include_unsafe;
         LOCK(pwallet->cs_wallet);
-        vecOutputs = AvailableCoinsListUnspent(*pwallet, &cctl, filter_coins).All();
+        const CoinsResult available = AvailableCoinsListUnspent(*pwallet, &cctl, filter_coins);
+        if (available.paymaster_safety_unavailable) {
+            // Unknown availability must not be reported as an empty wallet.
+            throw JSONRPCError(RPC_WALLET_ERROR, "Coin availability is unknown: protected Paymaster reserve records are unreadable");
+        }
+        vecOutputs = available.All();
     }
 
     LOCK(pwallet->cs_wallet);

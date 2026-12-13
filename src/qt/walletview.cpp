@@ -67,6 +67,10 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
 
     digiDollarPage = new DigiDollarTab(platformStyle, this);
     digiDollarPage->setWalletModel(walletModel);
+    OptionsModel* options_model = walletModel->getOptionsModel();
+    digiDollarPage->setPaymasterOperatorVisible(options_model->getShowPaymasterOperator());
+    connect(options_model, &OptionsModel::showPaymasterOperatorChanged,
+            digiDollarPage, &DigiDollarTab::setPaymasterOperatorVisible);
 
     usedSendingAddressesPage = new AddressBookPage(platformStyle, AddressBookPage::ForEditing, AddressBookPage::SendingTab, this);
     usedSendingAddressesPage->setModel(walletModel->getAddressTableModel());
@@ -101,6 +105,8 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     connect(transactionView, &TransactionView::message, this, &WalletView::message);
     // Pass through messages from DigiDollar tab
     connect(digiDollarPage, &DigiDollarTab::message, this, &WalletView::message);
+    connect(digiDollarPage, &DigiDollarTab::providerWalletBackupRequested,
+            this, &WalletView::backupWallet);
 
     connect(this, &WalletView::setPrivacy, overviewPage, &OverviewPage::setPrivacy);
     connect(this, &WalletView::setPrivacy, digiDollarPage, &DigiDollarTab::setPrivacy);
@@ -137,7 +143,7 @@ void WalletView::setClientModel(ClientModel *_clientModel)
 void WalletView::processNewTransaction(const QModelIndex& parent, int start, int /*end*/)
 {
     // Prevent balloon-spam when initial block download is in progress
-    if (!clientModel || clientModel->node().isInitialBlockDownload()) {
+    if (!clientModel || clientModel->isInitialBlockDownload()) {
         return;
     }
 
@@ -256,6 +262,9 @@ void WalletView::backupWallet()
     else {
         Q_EMIT message(tr("Backup Successful"), tr("The wallet data was successfully saved to %1.").arg(filename),
             CClientUIInterface::MSG_INFORMATION);
+        // A successful full-wallet backup also satisfies the non-blocking
+        // Paymaster provider reminder recorded by the wallet backend.
+        digiDollarPage->updateView();
     }
 }
 

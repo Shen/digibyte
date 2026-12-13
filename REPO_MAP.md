@@ -1,5 +1,10 @@
 # REPO_MAP.md — DigiByte Core v9.26.2
 
+[Paymaster transport ownership and limits](doc/digidollar-paymaster-connection-capacity.md)
+and the [Paymaster source map](REPO_MAP_DIGIDOLLAR.md#paymaster-network) cover the
+shared networking integration. Verification is recorded in the
+[release evidence](doc/digidollar-paymaster-release-gate.md).
+
 *Last validated: 2026-05-20 against `feature/digidollar-v1`*
 
 > This map covers **core DigiByte C++ code only**. DigiDollar subsystem (`src/digidollar/`, `src/oracle/`, `src/rpc/digidollar*`, `src/consensus/{dca,err,volatility,digidollar*}.{cpp,h}`, `src/index/digidollarstatsindex.{cpp,h}`, DD wallet code, DD Qt widgets) is documented in `REPO_MAP_DIGIDOLLAR.md`. Third-party libs (leveldb, secp256k1, crc32c, minisketch, univalue) and the `depends/` directory are excluded.
@@ -213,6 +218,9 @@
 - Standalone utility that loads and validates the blockchain database without full node functionality
 
 ### src/digibyte-cli.cpp
+- Dispatches Paymaster modes to `paymaster/cli.cpp`, reusing the existing RPC
+  transport and argument conversion. Guided stages, approvals and monitoring
+  live there; shared form/validation logic stays in `paymaster/setup`.
 - Command-line RPC client that sends JSON-RPC requests to a running digibyted node
 
 ### src/digibyted.cpp
@@ -1093,7 +1101,7 @@
 ### src/interfaces/wallet.h
 - `interfaces::Wallet` (class) → abstract wallet interface for GUI and RPC
   - `encryptWallet()` / `lock()` / `unlock()` / `changeWalletPassphrase()` → encryption operations
-  - `getBalance()` → returns wallet balance breakdown (confirmed, unconfirmed, immature)
+  - `getBalance()` → trusted spendable ownership total; `getBalances()` / `tryGetBalances()` additionally return pending/immature and watch-only ownership plus ordinary DGB availability (`WalletBalanceAvailability`: available, provider-pool reserved, other unavailable, validity); implemented read-only in `wallet/interfaces.cpp` using the existing selection rules
   - `getCoins()` → returns available UTXOs
   - `createTransaction()` → builds and signs a transaction
   - `commitTransaction()` → broadcasts a signed transaction
@@ -1275,6 +1283,7 @@
 
 ### src/node/interfaces.cpp
 - `NodeImpl` (class implements interfaces::Node) → connects the abstract Node interface to the real node subsystems
+  - `tryGetGuiSyncState()` → nonblocking display snapshot of block/header tips and IBD; busy validation leaves the output unchanged, without changing authoritative validation or spending checks
 - `ChainImpl` (class implements interfaces::Chain) → connects the abstract Chain interface to chainstate
 - `MakeNode()` / `MakeChain()` → factory functions
 
@@ -1439,14 +1448,18 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 - `digibyteunits.cpp` → DGB unit conversion (DGB, mDGB, µDGB, sat)
 - `digibyteaddressvalidator.cpp` → validates DigiByte addresses in input fields
 - `digibytestrings.cpp` → translation strings registered with Qt's translation system
-- `walletmodel.cpp` → bridges CWallet to Qt model for display/interaction
-- `clientmodel.cpp` → bridges node state (peers, blocks, sync progress) to Qt model
+- `walletframe.cpp` and `walletmodel.h` signal active wallet changes to the DD views. `rpcconsole.cpp` owns the Qt RPC timer thread. `wallet/rpc/encrypt.cpp` handles both timed relock and timer registration failure.
+- `walletmodel.cpp` → bridges CWallet to Qt model for display/interaction; observes existing canonical DD history workers across wallets on the node for Paymaster GUI scheduling, without changing ownership or authorization checks. DGB Max/Send queries current eligible inputs; a shared background balance snapshot supplies Overview, Send and Coin Control with available, Paymaster-reserved and other unavailable amounts, preserving ownership totals. A five-second refresh detects reservations without new blocks, with single-flight reads and stale-result rejection; covered by `qt/test/wallettests.cpp`.
+- `clientmodel.cpp` → bridges node state (peers, blocks, sync progress) to Qt model; cold tip reads and GUI IBD polling use nonblocking snapshots, treating contention as unknown/syncing. Owns queued node-status RPC reads and drains started workers before model destruction permits Core teardown.
+- `modaloverlay.cpp` → synchronization display distinguishes waiting for headers, processed header counts, and block verification; unavailable estimates never imply completion
 - `sendcoinsdialog.cpp` → send coins dialog with address, amount, fee controls
 - `receivecoinsdialog.cpp` → generate receive addresses with QR codes
 - `transactiontablemodel.cpp` → displays transaction history in table view
-- `overviewpage.cpp` → main wallet overview (balances, recent transactions)
+- `overviewpage.cpp` → main wallet overview (ordinary DGB availability, provider reserves, other unavailable, pending, immature and ownership totals; privacy and watch-only columns; recent transactions). Overview amount labels remove leading formatter padding and use right-aligned columns in both themes, matching DigiDollar balance typography without changing accounting.
 - `optionsdialog.cpp` → node settings dialog (network, wallet, display)
-- `rpcconsole.cpp` → built-in RPC console and peer info panel
+- `rpcconsole.cpp` → built-in RPC console and peer info panel. `ParseConsoleCommand`
+  classifies direct and nested calls. `RPCExecutor` filters errors and suppresses
+  replies for [Paymaster commands carrying payment artifacts](doc/digidollar-paymaster-integration.md#response-handling-for-applications).
 - `paymentserver.cpp` and `paymentlink.h` → [DigiByte and DigiDollar payment links](doc/payment-links.md), desktop events and forwarding to the active wallet
 - `notificator.cpp` → OS-native desktop notifications
 - `splashscreen.cpp` → startup splash with initialization progress
@@ -1462,6 +1475,7 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 ### src/rpc/blockchain.cpp / .h
 - RPC commands: `getblockcount`, `getbestblockhash`, `getblockhash`, `getblockheader`, `getblock`, `getblockchaininfo`, `getchaintips`, `getdifficulty`, `getblockstats`, `gettxoutsetinfo`, `gettxout`, `verifychain`, `preciousblock`, `invalidateblock`, `reconsiderblock`, `waitfornewblock`, `waitforblock`, `waitforblockheight`, `syncwithvalidationinterfacequeue`, `getblockfrompeer`, `dumptxoutset`, `scanblocks`
 - `GetDifficulty()` → calculates human-readable difficulty value, supports per-algo difficulty queries
+- `getblockchaininfo` and `getchainstates` report difficulty from their own tip's target and algorithm. Their scalar value does not scan retired Groestl history; the separate per-algorithm lookup remains available.
 - `blockToJSON()` → converts CBlock to detailed JSON representation
 - `blockheaderToJSON()` → converts block header to JSON
 - `MempoolInfoToJSON()` / `MempoolToJSON()` → mempool state as JSON
@@ -1898,6 +1912,9 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 
 ### src/wallet/load.cpp / .h
 - `LoadWallets()`, `StartWallets()`, `FlushWallets()`, `StopWallets()` → wallet lifecycle hooks called from `init.cpp`
+- `StartWallets()` invokes Paymaster initialization and scheduler registration;
+  their implementation/declarations live in `wallet/paymasterintegration.cpp`
+  and `wallet/paymasterintegration.h`. The RPC header re-exports them for existing callers.
 
 ### src/wallet/receive.cpp / .h
 - `IsMine()`, `GetCredit()`, `GetDebit()`, `GetChange()`, `CachedTxIs*` → balance/ownership accounting for received UTXOs
@@ -1910,6 +1927,7 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 
 ### src/wallet/spend.cpp / .h
 - `CreateTransaction()`, `FundTransaction()`, `SignTransaction()` → coin selection + signing orchestration; integrates BnB/Knapsack/SRD via `coinselection.cpp`
+  - The `TransactionCreationError` overload distinguishes funding shortfalls, caller fee limits and other failures. Each candidate passes the fee limits before signing. `GetWalletFundedFee` measures wallet-only transfers for DD construction and provider accounting.
 
 ### src/wallet/sqlite.cpp / .h
 - `SQLiteDatabase` / `SQLiteBatch` → SQLite wallet backend (default for descriptor wallets)
@@ -1923,10 +1941,22 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 ### src/wallet/wallet.cpp / .h
 - `CWallet` (class) → the main wallet container: keys, transactions, address book, encryption state, signal connections
 - Public methods: `LoadWallet`, `EncryptWallet`, `Unlock`, `AddNewKey`, `CommitTransaction`, `MarkDirty`, `BlockUntilSyncedToCurrentChain`
+- `IsOrdinaryLockedCoin()` reads ordinary/manual/DD ownership independently of Paymaster reservation locks; `IsLockedCoin()` retains the union used by ordinary selection.
 - ⚠️ Holds `m_dd_wallet` (DigiDollar wallet pointer) and DD UTXO maps; full DD-specific surface is in `REPO_MAP_DIGIDOLLAR.md`.
 
 ### src/wallet/walletdb.cpp / .h
 - `WalletBatch` → typed DB record reader/writer for the wallet (record types: keymeta, ckey, hdchain, descriptor, name, purpose, ⚠️ DD positions / DD UTXOs / DD oracle keys; the DD-specific records are documented in `REPO_MAP_DIGIDOLLAR.md`)
+- `PaymasterWalletTransactionEnd()` → common commit/abort/destruction completion for derived session/finance notifications and the independent checkpoint lifetime; ordinary database transaction ordering is preserved.
+
+### src/wallet/paymasterdb.cpp
+- Paymaster `WalletBatch` codecs and record keys. Provider mutations and their safety generation share one DB transaction; standalone codecs use an implicit transaction. See `REPO_MAP_DIGIDOLLAR.md` for the Paymaster subsystem and tests.
+- Non-blocking backup reminders do not advance financial generations or grant authority.
+
+### src/wallet/paymastercheckpoint.cpp / .h
+
+- `CWallet::BackupWallet` checks journal absence before copying. `paymasterdb_finance.cpp` protects the captured reminder while recovery is outstanding.
+- Provider/network-bound wallet generation and independent node-local checkpoint outside wallet backups. Strict bounded file parsing, atomic replacement before DB commit, transaction/file locks and native reserve-operation fences. File readers share the writer mutex for their full handle lifetime so Windows readers cannot block replacement. WalletBatch only supplies lifecycle/transaction notifications; ordinary wallet commit semantics are preserved.
+- Version 2 retains version 1 read compatibility and adds permanent identity retirement for reviewed capital recovery from a matching restored wallet. The independent revision is rechecked under the checkpoint lock before the atomic release.
 
 ### src/wallet/wallettool.cpp / .h
 - `digibyte-wallet` (CLI tool) backend: `create`, `info`, `salvage`, `dump`, `createfromdump`
@@ -1936,6 +1966,10 @@ The Qt GUI provides the graphical interface for DigiByte Core. Key non-DigiDolla
 
 ### src/wallet/rpc/*.cpp
 - `addresses.cpp`, `backup.cpp`, `coins.cpp`, `encrypt.cpp`, `signmessage.cpp`, `spend.cpp`, `transactions.cpp`, `util.cpp`, `wallet.cpp` → modular wallet RPC command groups
+- `encrypt.cpp` → `walletpassphrase` retains ordinary timed semantics; its optional
+  Paymaster operating mode requires saved provider configuration and lasts only
+  until manual lock, unload or shutdown. `wallet.cpp` reports `unlocked_until=-1`
+  for this explicitly approved, wallet-wide access.
 - `wallet.cpp::GetWalletRPCCommands()` aggregates all wallet-context RPCs; ⚠️ also registers DigiDollar/oracle wallet commands (see `REPO_MAP_DIGIDOLLAR.md`).
 - Legacy entry points `rpcwallet.cpp` and `rpcdump.cpp` remain in-tree but their content was redistributed across the `rpc/` modular files; treat as transitional scaffolding.
 

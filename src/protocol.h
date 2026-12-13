@@ -303,6 +303,33 @@ extern const char* ORACLEMUSIGNONCE;
 extern const char* ORACLEMUSIGCONTEXT;
 extern const char* ORACLEMUSIGPARTIALSIG;
 extern const char* ORACLEHEARTBEAT;
+/** DigiDollar Paymaster V1 application handshake and directory messages. */
+extern const char* SENDPMASTERS;
+extern const char* PMANNOUNCE;
+extern const char* GETPMASTERS;
+/** Provider authentication of the live BIP324 channel, before payment data. */
+extern const char* PMAUTHREQ;
+extern const char* PMAUTHRESP;
+/** DigiDollar Paymaster V1 isolated direct-session messages. */
+extern const char* PMCAPREQ;
+extern const char* PMCAPRESP;
+extern const char* PMQUOTEREQ;
+extern const char* PMQUOTERESP;
+extern const char* PMSUBMIT;
+extern const char* PMRESULT;
+extern const char* PMRECOVERYREQ;
+extern const char* PMRECOVERYRESP;
+extern const char* PMRECOVERYSUBMIT;
+extern const char* PMRECOVERYRESULT;
+
+/** Whether a message carries private Paymaster direct-session data. */
+bool IsPaymasterDirectMessage(const std::string& message_type);
+/** Whether a direct-session message flows from client to provider. */
+bool IsPaymasterDirectRequest(const std::string& message_type);
+/** Whether a direct-session message flows from provider to client. */
+bool IsPaymasterDirectResponse(const std::string& message_type);
+/** Whether a message is permitted on an isolated Paymaster connection. */
+bool IsPaymasterConnectionMessage(const std::string& message_type);
 }; // namespace NetMsgType
 
 /* Get a vector of all valid message types (see above) */

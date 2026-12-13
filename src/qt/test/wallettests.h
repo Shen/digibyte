@@ -21,7 +21,11 @@ class WalletTests : public QObject
 
 private Q_SLOTS:
     void walletTests();
+    void dgbBalanceBreakdown();
     void sendValidationExplainsInvalidFields();
+    void asyncExplicitEffectsAndStartFailure();
+    void asyncTypedWorkerShutdown();
+    void nodeRpcReadsJoinBeforeModelDestruction();
 };
 
 #endif // DIGIBYTE_QT_TEST_WALLETTESTS_H

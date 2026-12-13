@@ -29,8 +29,9 @@ public:
     explicit SQLiteCursor() {}
     explicit SQLiteCursor(std::vector<std::byte> start_range, std::vector<std::byte> end_range)
         : m_prefix_range_start(std::move(start_range)),
-        m_prefix_range_end(std::move(end_range))
-    {}
+          m_prefix_range_end(std::move(end_range))
+    {
+    }
     ~SQLiteCursor() override;
 
     Status Next(DataStream& key, DataStream& value) override;
@@ -48,10 +49,16 @@ private:
     sqlite3_stmt* m_delete_stmt{nullptr};
     sqlite3_stmt* m_delete_prefix_stmt{nullptr};
 
+    /** Whether this batch began the connection's current transaction. All
+     * batches share one connection; only the owner may commit, abort or roll
+     * back on Close(), and it never writes outside a transaction it lost. */
+    bool m_txn{false};
+
     void SetupSQLStatements();
     bool ExecStatement(sqlite3_stmt* stmt, Span<const std::byte> blob);
+    bool TxnLost() const;
 
-    bool ReadKey(DataStream&& key, DataStream& value) override;
+    DatabaseReadStatus ReadKey(DataStream&& key, DataStream& value) override;
     bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override;
     bool EraseKey(DataStream&& key) override;
     bool HasKey(DataStream&& key) override;
@@ -68,6 +75,7 @@ public:
 
     std::unique_ptr<DatabaseCursor> GetNewCursor() override;
     std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(Span<const std::byte> prefix) override;
+    std::unique_ptr<DatabaseCursor> GetNewRangeCursor(Span<const std::byte> begin, Span<const std::byte> end) override;
     bool TxnBegin() override;
     bool TxnCommit() override;
     bool TxnAbort() override;

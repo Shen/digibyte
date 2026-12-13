@@ -57,3 +57,23 @@ git remote add --fetch secp256k1 https://github.com/digibyte-core/secp256k1.git
 all-lint.py
 ===========
 Calls other scripts with the `lint-` prefix.
+
+Paymaster architecture checks
+============================
+
+From the repository root, run:
+
+```sh
+python3 test/lint/test_paymaster_boundaries.py
+python3 test/lint/lint-paymaster-boundaries.py
+```
+
+The default checks tracked and untracked Paymaster sources and new include
+cycles relative to HEAD. For a committed candidate, use
+`--base <base-commit> --head <candidate-commit>`; paths, dependency
+rules, the cycle helper and shared-Core evidence requirements come from the
+selected base. Candidate Python is never executed. Direct session and attempt
+state writes in Paymaster sources may not exceed the policy's ratchet; only
+`src/paymaster/reservation.cpp` may contain them.
+Changes to the check files follow the normal contribution process. See
+[the integration boundaries](../../doc/design/paymaster-integration-boundaries.md#architecture-checks).

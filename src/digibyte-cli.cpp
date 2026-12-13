@@ -43,6 +43,8 @@
 
 #include <event2/buffer.h>
 #include <event2/keyvalq_struct.h>
+#include <paymaster/cli.h>
+#include <support/cleanse.h>
 #include <support/events.h>
 
 // The server returns time values from a mockable system clock, but it is not
@@ -88,6 +90,9 @@ static void SetupCliArgs(ArgsManager& argsman)
                              "RPC generatetoaddress nblocks and maxtries arguments. Example: digibyte-cli -generate 4 1000",
                              DEFAULT_NBLOCKS, DEFAULT_MAX_TRIES),
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-paymastersetup", "Guided provider setup; requires a terminal and explicit wallet selection", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-paymasterstatus", "Readable status for the explicitly selected provider wallet", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-watch", "Refresh -paymasterstatus every ten seconds; stop with Ctrl+C", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-addrinfo", "Get the number of addresses known to the node, per network and total, after filtering for quality and recency. The total number of addresses known to the node may be higher.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-getinfo", "Get general information from the remote server. Note that unlike server-side RPC calls, the output of -getinfo is the result of multiple non-atomic requests. Some entries in the output may represent results from different states (e.g. wallet balance may be as of a different block from the chain state reported)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-netinfo", "Get network peer connection information from the remote server. An optional integer argument from 0 to 4 can be passed for different peers listings (default: 0). Pass \"help\" for detailed help documentation.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -451,6 +456,7 @@ private:
         if (conn_type == "block-relay-only") return "block";
         if (conn_type == "manual" || conn_type == "feeler") return conn_type;
         if (conn_type == "addr-fetch") return "addr";
+        if (conn_type == "paymaster") return "paymaster";
         return "";
     }
 
@@ -1056,7 +1062,9 @@ static void ParseGetInfoResult(UniValue& result)
 
         result_string += strprintf("Keypool size: %s\n", result["keypoolsize"].getValStr());
         if (!result["unlocked_until"].isNull()) {
-            result_string += strprintf("Unlocked until: %s\n", result["unlocked_until"].getValStr());
+            result_string += result["unlocked_until"].getInt<int64_t>() == -1
+                ? "Wallet unlocked for Paymaster operation until manual lock, unload or node shutdown\n"
+                : strprintf("Unlocked until: %s\n", result["unlocked_until"].getValStr());
         }
         result_string += strprintf("Transaction fee rate (-paytxfee) (%s/kvB): %s\n\n", CURRENCY_UNIT, result["paytxfee"].getValStr());
     }
@@ -1116,6 +1124,26 @@ static void SetGenerateToAddressArgs(const std::string& address, std::vector<std
     args.emplace(args.begin() + 1, address);
 }
 
+static UniValue CallPaymasterRpc(const std::string& method, const UniValue& params, const std::optional<std::string>& wallet)
+{
+    std::vector<std::string> arguments;
+    for (const auto& value : params.getValues())
+        arguments.push_back(value.isStr() ? value.get_str() : value.write());
+    DefaultRequestHandler handler;
+    UniValue reply;
+    try {
+        reply = ConnectAndCallRPC(&handler, method, arguments, wallet);
+    } catch (...) {
+        for (auto& arg : arguments)
+            if (!arg.empty()) memory_cleanse(arg.data(), arg.size());
+        throw;
+    }
+    for (auto& arg : arguments)
+        if (!arg.empty()) memory_cleanse(arg.data(), arg.size());
+    if (!reply.find_value("error").isNull()) throw std::runtime_error(reply.find_value("error").find_value("message").get_str());
+    return reply.find_value("result");
+}
+
 static int CommandLineRPC(int argc, char *argv[])
 {
     std::string strPrint;
@@ -1142,6 +1170,13 @@ static int CommandLineRPC(int argc, char *argv[])
             gArgs.ForceSetArg("-rpcpassword", rpcPass);
         }
         std::vector<std::string> args = std::vector<std::string>(&argv[1], &argv[argc]);
+        const bool paymaster_setup = gArgs.GetBoolArg("-paymastersetup", false);
+        const bool paymaster_status = gArgs.GetBoolArg("-paymasterstatus", false);
+        if (paymaster_setup || paymaster_status) {
+            if (!args.empty() || (paymaster_setup && paymaster_status) || gArgs.IsArgSet("-getinfo") || gArgs.IsArgSet("-netinfo") || gArgs.IsArgSet("-generate") || gArgs.IsArgSet("-addrinfo") || (paymaster_setup && gArgs.GetBoolArg("-watch", false))) throw std::runtime_error("Choose exactly one Paymaster mode, without another command");
+            return DigiDollar::Paymaster::RunCli(paymaster_setup, gArgs, gArgs.GetArg("-rpcconnect", DEFAULT_RPCCONNECT), CallPaymasterRpc);
+        }
+        if (gArgs.GetBoolArg("-watch", false)) throw std::runtime_error("-watch requires -paymasterstatus");
         if (gArgs.GetBoolArg("-stdinwalletpassphrase", false)) {
             NO_STDIN_ECHO();
             std::string walletPass;

@@ -15,6 +15,7 @@
 #include <base58.h>
 
 #include <array>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -129,15 +130,39 @@ struct DDUtxo {
         : outpoint(out), dd_amount(amt), is_spendable(true) {}
 };
 
+enum class DDTransferPlanError : uint8_t {
+    NONE,
+    INVALID_REQUEST,
+    INSUFFICIENT_DD_INPUTS,
+    INVALID_DD_INPUTS,
+    INSUFFICIENT_DGB_FEE_INPUTS,
+    CAPACITY,
+    DD_AVAILABILITY_UNKNOWN,
+};
+
+/** A single-lock snapshot of the wallet's DigiDollar balance categories. */
+struct DigiDollarBalanceSummary {
+    CAmount confirmed_total{0};
+    CAmount spendable{0};
+    CAmount paymaster_reserved{0};
+    CAmount pending{0};
+    //! If false, spendable/reserved are unavailable; ownership totals remain valid.
+    bool availability_known{true};
+};
+
 struct DDTransferPlan {
     std::vector<std::pair<std::string, CAmount>> recipients;
     std::vector<COutPoint> dd_utxos;
     std::vector<CAmount> dd_amounts;
+    std::vector<COutPoint> fee_utxos;
+    std::vector<CAmount> fee_amounts;
     CAmount total_amount{0};
     CAmount selected_dd_total{0};
+    CAmount selected_fee_total{0};
     CAmount dd_change{0};
     size_t projected_vsize{0};
     CAmount estimated_fee{0};
+    DDTransferPlanError error_code{DDTransferPlanError::NONE};
 };
 
 /**
@@ -439,11 +464,35 @@ public:
     CAmount GetDDBalance(const CDigiDollarAddress& addr = CDigiDollarAddress()) const;
 
     /**
-     * Get total DD balance across all addresses (confirmed only).
-     * Unconfirmed trusted UTXOs are excluded — use GetPendingDDBalance() for those.
-     * @return Confirmed DD balance in cents
+     * Get the wallet's total owned DD balance (confirmed only).
+     *
+     * This includes confirmed DD inputs reserved for an active Paymaster
+     * session or provider pool. Use GetSpendableDDBalance() for affordability
+     * checks and GetPaymasterReservedDDBalance() for the reserved portion.
+     * Unconfirmed trusted UTXOs are excluded — use GetPendingDDBalance() for
+     * those.
+     * @return Confirmed wallet-owned DD balance in cents
      */
     CAmount GetTotalDDBalance() const;
+
+    /** Get all display and affordability balance categories in one snapshot. */
+    DigiDollarBalanceSummary GetDDBalanceSummary() const;
+
+    /**
+     * Get confirmed DD currently selectable by an ordinary wallet spend.
+     * Active Paymaster reservations and provider-pool carriers are excluded.
+     * @return Confirmed spendable DD cents, or nullopt if reservation state is unavailable
+     */
+    std::optional<CAmount> GetSpendableDDBalance() const;
+
+    /**
+     * Get confirmed wallet-owned DD protected by Paymaster reservations.
+     * Returns nullopt when reservation state is unavailable.
+     * This includes provider-pool carrier outputs and client inputs bound to
+     * an active Paymaster session.
+     * @return Confirmed Paymaster-reserved DD balance in cents
+     */
+    std::optional<CAmount> GetPaymasterReservedDDBalance() const;
 
     /**
      * Get pending DD balance.
@@ -543,12 +592,10 @@ public:
      */
     std::vector<WalletCollateralPosition> GetDDTimeLocks(bool active_only = true) const;
 
-    /**
-     * Get tracked DigiDollar UTXOs. By default this returns spendable confirmed
-     * DD UTXOs; read-only display code may opt in to include pending outputs.
-     * @return Vector of DD UTXOs (output index 1 of each DDTimeLock)
-     */
-    std::vector<DDUtxo> GetDDUTXOs(bool include_unconfirmed = false) const;
+    /** List all unreserved, unlocked DD outputs, optionally including unconfirmed
+     * outputs for display. If a reservation cannot be classified, return an
+     * empty list and clear *availability_known, or throw when no flag is supplied. */
+    std::vector<DDUtxo> GetDDUTXOs(bool include_unconfirmed = false, bool* availability_known = nullptr) const;
 
     /**
      * Get DD amount from UTXO using DDTimeLock cache
@@ -781,19 +828,24 @@ public:
      * @param amount Amount to transfer in cents
      * @param txid Output parameter for transaction ID
      * @param error Output parameter for error message
-     * @return true if transfer successful, false otherwise
+     * @param submitted_out Set on success when Core accepted the transaction for relay.
+     * @return true for a successful wallet commit, including local-only storage.
      */
     bool TransferDigiDollarMany(const std::vector<std::pair<CDigiDollarAddress, CAmount>>& recipients,
                                 std::string& txid, std::string& error,
                                 CAmount* dd_change_out = nullptr,
                                 const std::vector<COutPoint>* preset_dd_inputs = nullptr,
-                                const std::string& comment = "");
+                                const std::string& comment = "",
+                                bool allow_paymaster_pool_inputs = false,
+                                const DDTransferPlan* exact_plan = nullptr,
+                                bool* submitted_out = nullptr);
 
     bool TransferDigiDollar(const CDigiDollarAddress& to, CAmount amount,
                             std::string& txid, std::string& error,
                             CAmount* dd_change_out = nullptr,
                             const std::vector<COutPoint>* preset_dd_inputs = nullptr,
-                            const std::string& comment = "");
+                            const std::string& comment = "",
+                            bool* submitted_out = nullptr);
 
     /**
      * Get current DD balance (legacy method)
@@ -806,6 +858,46 @@ public:
      * @return Vector of DD transactions
      */
     std::vector<DDTransaction> GetDDTransactionHistory() const;
+
+    /**
+     * Return a bounded view of the already loaded DD history.
+     *
+     * This deliberately does not inspect CWallet transactions, recover
+     * descriptor ownership, or recalculate confirmations. Qt uses it only as
+     * an immediate startup seed while GetDDTransactionHistory() builds the
+     * authoritative view on a worker thread.
+     */
+    std::vector<DDTransaction> GetStoredDDTransactionHistory(size_t count,
+                                                              size_t skip = 0) const;
+
+    /**
+     * Persist the client-side history row for a finalized Paymaster transfer.
+     *
+     * Paymaster transactions are assembled collaboratively and therefore do
+     * not pass through TransferDigiDollarMany(), which normally records the
+     * outgoing DD row. This method replaces any provisional receive row for
+     * wallet-owned change with one idempotent outgoing row for the complete
+     * DD wallet outflow (recipient amount plus Paymaster service fee).
+     */
+    bool RecordPaymasterSendHistory(const uint256& txid,
+                                    const CScript& recipient_script,
+                                    CAmount total_outflow,
+                                    std::string& error);
+    /** Preserve ordinary send presentation when a native maintenance operation
+     * commits an exact transaction without TransferDigiDollarMany(). */
+    bool RecordPaymasterSendHistory(const uint256& txid,
+                                    const CScript& recipient_script,
+                                    CAmount total_outflow,
+                                    std::string& error,
+                                    const std::string& comment,
+                                    bool multiple_recipients);
+    /** Remove only an exact obsolete Paymaster send row for a transaction
+     * absent from CWallet. The caller authenticates the original final and
+     * supplies its bound recipient/outflow; no payment authority is changed. */
+    bool EraseUnsubmittedPaymasterSendHistory(const uint256& txid,
+                                             const CScript& recipient_script,
+                                             CAmount total_outflow,
+                                             std::string& error);
 
     /**
      * Validate DD address format
@@ -1062,8 +1154,37 @@ public:
 
     // Coin selection and fee calculation helpers (public for testing and integration)
     bool SelectDDCoins(const CAmount& target_amount, std::vector<COutPoint>& selected_utxos, CAmount& selected_total, std::vector<CAmount>* amounts = nullptr, std::string* error = nullptr) const;
-    bool SelectDDCoins(const CAmount& target_amount, const std::vector<COutPoint>& preset_inputs, std::vector<COutPoint>& selected_utxos, CAmount& selected_total, std::vector<CAmount>* amounts = nullptr, std::string* error = nullptr) const;
-    bool PlanDigiDollarTransfer(const std::vector<std::pair<CDigiDollarAddress, CAmount>>& recipients, DDTransferPlan& plan, std::string& error, const std::vector<COutPoint>* preset_dd_inputs = nullptr) const;
+    bool SelectDDCoins(const CAmount& target_amount, const std::vector<COutPoint>& preset_inputs, std::vector<COutPoint>& selected_utxos, CAmount& selected_total, std::vector<CAmount>* amounts = nullptr, std::string* error = nullptr, bool allow_paymaster_pool_inputs = false) const;
+    /** Snapshot all confirmed ordinary DD inputs and require their sum to
+     * match a previously previewed send-all balance. Active Paymaster
+     * reservations and provider-pool DD are excluded. */
+    bool SelectAllSpendableDDCoins(CAmount expected_total,
+                                   std::vector<COutPoint>& selected_utxos,
+                                   CAmount& selected_total,
+                                   std::vector<CAmount>* amounts,
+                                   std::string& error) const;
+    /** Upstream DD input/change/capacity preflight; does not select DGB fee inputs. */
+    bool PlanDigiDollarTransfer(const std::vector<std::pair<CDigiDollarAddress, CAmount>>& recipients, DDTransferPlan& plan, std::string& error, const std::vector<COutPoint>* preset_dd_inputs = nullptr, bool allow_paymaster_pool_inputs = false) const;
+    /** Add exact DGB fee funding for direct execution and Paymaster fallback/maintenance. */
+    bool PlanFundedDigiDollarTransfer(const std::vector<std::pair<CDigiDollarAddress, CAmount>>& recipients, DDTransferPlan& plan, std::string& error, const std::vector<COutPoint>* preset_dd_inputs = nullptr, bool allow_paymaster_pool_inputs = false) const;
+    /** Project sub-minimum change for a fixed input set, without granting spendability. */
+    std::optional<CAmount> SmallDDChange(CAmount amount, const std::vector<COutPoint>& inputs) const;
+    /** Diagnose a failed direct plan. Return a sub-minimum DD remainder only
+     * when the inputs are otherwise spendable and the direct DGB fee is also
+     * unavailable. This never returns an executable transfer plan. */
+    std::optional<CAmount> UnfundedSmallDDChange(const DDTransferPlan& failed,
+        const std::vector<COutPoint>* preset_dd_inputs) const;
+    /** Build and sign a previously validated transfer plan without inserting
+     * it into the wallet or broadcasting it. */
+    bool BuildDigiDollarTransfer(const DDTransferPlan& plan,
+                                 CMutableTransaction& transaction,
+                                 std::string& error,
+                                 bool allow_paymaster_pool_inputs = false);
+    /** Recheck the exact inputs under the execution lock. A saved funding
+     * plan never grants permission to bypass a newer reservation or coin lock. */
+    bool ValidateDigiDollarTransferPlan(const DDTransferPlan& plan,
+                                       bool allow_paymaster_pool_inputs,
+                                       std::string& error) const;
     bool SelectFeeCoins(const CAmount& fee_amount, std::vector<COutPoint>& selected_utxos, CAmount& selected_total, std::vector<CAmount>* selected_amounts = nullptr, const std::vector<COutPoint>* exclude_utxos = nullptr) const;
     CAmount CalculateTransactionFee(const CMutableTransaction& tx) const;
 
@@ -1090,7 +1211,7 @@ public:
                                    const CKey& owner_key);
 
     // Phase 4.1: Mempool submission
-    bool CommitDDTransaction(const CTransactionRef& tx, std::string& error);
+    bool CommitDDTransaction(const CTransactionRef& tx, std::string& error, bool* submitted_out = nullptr);
 
     // Phase 4.3: Confirmation tracking
     /**
@@ -1119,6 +1240,8 @@ public:
      * @param txid Transaction ID
      */
     void ProcessIncomingTransaction(const CTransactionRef& tx, const uint256& txid);
+    /** Idempotent receive-history persistence; failure leaves memory unchanged. */
+    bool ProcessIncomingTransaction(const CTransactionRef& tx, const uint256& txid, std::string& error);
 
     // ====================================================================
     // PHASE 6: RECEIVE OPERATIONS (Tasks 6.1-6.3)
@@ -1171,6 +1294,11 @@ protected:
     bool ValidateRedeemParams(const uint256& dd_timelock_id, const CAmount& amount) const;
 
 private:
+    bool FundDDTransferPlan(DDTransferPlan& plan, std::string& error) const;
+    DDTransferPlanError SelectSpendableDDCoins(const CAmount& target_amount,
+        std::vector<COutPoint>& selected_utxos, CAmount& selected_total,
+        std::vector<CAmount>* amounts, std::string* error) const;
+
     /**
      * Helper: Load all positions from database
      */

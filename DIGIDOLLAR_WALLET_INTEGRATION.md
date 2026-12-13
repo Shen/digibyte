@@ -286,13 +286,28 @@ digibyte-cli senddigidollar "DDrecipientAddress..." 5000 "Payment for services"
 
 ### Important Notes
 
-- Transfers require **DD UTXOs** (for the value) AND **DGB UTXOs** (for the miner fee)
+- Direct wallet-funded transfers require **DD UTXOs** (for the value) AND
+  **DGB UTXOs** (for the miner fee). The optional Paymaster path supplies the
+  DGB from a separate provider; see the integration section below.
 - Minimum fee: **0.1 DGB** for transfer builders; mint and redeem builders enforce DGB fee floors in their txbuilder paths
 - DigiByte uses **DGB/kB** for fee rates (not DGB/vB). The default DD fee rate is 35,000,000 sat/kB (≈0.35 DGB/kB), which yields ≈0.1 DGB on a typical ~300-vB tx
 - Maximum single transfer: **$100,000** (10,000,000 cents)
 - DD change is automatically returned to your wallet
 - Transfers are **confirmed-only**: a DD UTXO must have at least one confirmation before it can be spent in a subsequent transfer or redeem. Consensus refuses to resolve DD amounts from `MEMPOOL_HEIGHT` inputs for transfer/redeem, and the wallet no longer chains unconfirmed DigiDollar outputs (commit `0b4959f563`). Plan throughput around the 15-second block time, or batch with `sendmanydigidollar`.
 - Advanced wallet coin control can pass `selected_inputs` matching `listdigidollarunspent` rows. The deprecated `fee_rate` argument on send/redeem RPCs is ignored by the fixed DD fee policy.
+
+### Optional Paymaster-funded transfers
+
+Paymaster supports one-recipient DD transfers with provider-funded DGB fees,
+using the existing transfer validation. Integrations must persist the request
+ID, prepare, explicitly accept the exact authorization commitment, and inspect
+that same session after response loss. `final=true` alone does not mean the
+recipient was paid. Never create replacement requests blindly.
+
+Use the version-1 [client contract](doc/digidollar-paymaster-integration.md)
+for units, readiness, fees, status and recovery. Protected wallet reserves are
+excluded from ordinary available balance. [PAYMASTER.md](PAYMASTER.md) links
+implementation, security boundaries and revision-specific verification.
 
 ### Which fee settings DigiDollar transactions actually use
 
@@ -306,7 +321,7 @@ failure. What the code does use:
 | Path | Fee rate | Where |
 |------|----------|-------|
 | `mintdigidollar` | 0.35 DGB/kB (`MIN_DD_FEE_RATE` = 35,000,000 sat/kB); the optional `fee_rate` argument is floored to it | `src/rpc/digidollar.cpp` (`MIN_DD_FEE_RATE`, the `fee_rate` floor) |
-| `senddigidollar`, `sendmanydigidollar`, Qt Send $DD | 0.35 DGB/kB, fixed (`MIN_DD_TRANSFER_FEE_RATE`); the `fee_rate` argument is ignored | `src/wallet/digidollarwallet.cpp` (`TransferDigiDollarMany`, `PreflightDDTransferCapacity`) |
+| Direct-DGB `senddigidollar`, `sendmanydigidollar`, direct-DGB Qt Send $DD | 0.35 DGB/kB, fixed (`MIN_DD_TRANSFER_FEE_RATE`); the `fee_rate` argument is ignored | `src/wallet/digidollarwallet.cpp` (`TransferDigiDollarMany`, `PreflightDDTransferCapacity`) |
 | `redeemdigidollar`, Qt Redeem (which calls the RPC) | 0.35 DGB/kB, fixed (`MIN_DD_FEE_RATE`); the `fee_rate` argument is ignored | `src/rpc/digidollar.cpp` (`redeemdigidollar`), `src/qt/walletmodel.cpp` (`executeRpc("redeemdigidollar")`) |
 | Qt Mint | requests 500,000 sat/kB, but the builder's floor below applies | `src/qt/walletmodel.cpp` (`params.feeRate = 500000`) |
 
@@ -438,8 +453,33 @@ command works with DigiDollar wallets:
 | `digibyted` stop / start | Same as above | `postInitProcess` re-runs `ScanForDDUTXOs()` to validate vault UTXO state against the active chain. |
 | `rescanblockchain` | Idempotent — no double counting | Triggers a post-rescan call to `ScanForDDUTXOs()` -> `ValidatePositionStates()` so any vault that was redeemed off-wallet is correctly marked inactive. |
 | `-reindex=1` | Same as restart | The node rebuilds its indexes from the block files and the wallet rescans; confirmed mints remain active until a real redeem/transfer spends the collateral on the active chain. |
-| `backupwallet path` / `restorewallet new_name path` | Full DD state including owner keys | Restored wallet is loaded under `new_name`; existing wallet is untouched. |
+| `backupwallet path` / `restorewallet new_name path` | Full DD state including owner keys; for a provider wallet, also the Paymaster identity key, policies, pool/session records, finance ledger and backup metadata | Restored wallet is loaded under `new_name`; existing wallet is untouched. Provider work remains guarded pending [reviewed recovery](doc/paymaster-capital-release.md#restoration); a backup reminder alone does not clear that guard. |
 | `importdescriptors` into a fresh wallet + `rescanblockchain` | Reconstructs DD positions from on-chain OP_RETURN metadata after proving ownership of the zero-value DD P2TR output | If the imported descriptors can provide the Taproot spending key, the wallet recovers and indexes that key for redemption. |
+
+DD history reads preserve the original ownership checks, including the
+`IsDDOutputMine()` descriptor recovery fallback when known DD address keys and
+ordinary script ownership do not suffice. With an unlocked wallet, this can
+recover and persist a missing DD address key. Locked wallets still recognize
+known encrypted address/owner keys; missing private-key recovery needs unlock.
+Persisted history rows remain available while live checks are pending. History
+completion is not a substitute for the independent ownership, input, fee and
+signature checks in the normal payment path. Paymaster integrations preserve
+this behavior; see the [boundary review](doc/design/paymaster-integration-boundaries.md).
+Qt Paymaster preparation observes existing history workers on the same node
+and waits before creating a new payment request. The GUI does not impose an
+additional full-history prerequisite on ordinary DD transfers or alter the
+history ownership algorithm. An observed history-read failure keeps new
+Paymaster preparation paused until an explicit retry completes successfully.
+
+Paymaster-provider state has stronger recovery requirements than ordinary
+on-chain DD ownership. A seed or descriptor import can recover keys and
+chain-visible outputs, but it does not reconstruct the wallet-local provider
+identity metadata, authorization records, pool lifecycle, safety policies or
+finance history. Use a complete `backupwallet` file (or an equivalent verified
+full-wallet database backup) for an instance-preserving Paymaster recovery.
+Creating a fresh wallet creates a new provider ID and a separate finance
+ledger. The Qt provider wizard and operator pages keep a non-blocking backup
+reminder visible after identity creation and material configuration changes.
 
 ### Operator wallet recovery (descriptor wallet)
 
@@ -509,6 +549,10 @@ position as `expired_mint`, and `listdigidollartxs` shows `wallet_state` as
 `abandoned_mint`. One pushed out by a conflicting transaction shows as
 `conflicted_mint`.
 
+The Qt overview and transaction history display `Expired mint`, including when
+history is loaded asynchronously. Expired local mint outputs are excluded from
+the pending DD balance; the retained records still allow reorg recovery.
+
 The owner key, the transaction and the position record are all kept. If a reorg
 or a late block does confirm the mint after all, the position becomes active
 again and its outputs are locked again as usual. A mint still sitting in the
@@ -527,6 +571,16 @@ tool, import them with
 `importdescriptors`, and `rescanblockchain` from genesis. Active and redeemed
 DD position state is reconstructed from chain data, and spend keys are cached
 only when the imported descriptors can prove ownership of the DD output.
+
+The ownership fallback examines the complete descriptor range. It uses public
+Taproot data to reject nonmatching candidates before deriving private HD keys;
+a matching candidate still needs private-key proof and final output verification
+before a recovered DD address key is cached. History reads retain that recovery
+path for ordinary and Paymaster transfers alike. This optimization changes no
+wallet format, import requirements or confirmation rules.
+When a descriptor matches but its private key is unavailable (for example while
+locked), the output is left unresolved, not cached as foreign. Unlocking allows
+the normal private-key recovery and persistence checks to run again.
 
 ### Encrypted wallets
 
@@ -731,7 +785,7 @@ Registered in `GetWalletRPCCommands()` at `src/wallet/rpc/wallet.cpp`:
 | `listdigidollaraddresses [include_watchonly] [min_balance] [include_empty] [amount_unit]` | List DD addresses; empty generated addresses are hidden unless `include_empty=true`; `min_balance` follows the amount-unit contract |
 | `getdigidollarbalance [addr] [minconf] [include_watchonly]` | Get DD balance (`confirmed`, `unconfirmed`, `total`) |
 | `mintdigidollar <cents> <tier> [fee_rate]` | Mint DD by locking DGB collateral; amount is integer cents |
-| `senddigidollar <addr> <amount> [comment] [fee_rate_ignored] [selected_inputs] [amount_unit]` | Send DD to a DD address; integer cents by default, `amount_unit` = `cents` or `dollars`, a decimal without a unit is rejected |
+| `senddigidollar <addr> <amount> [comment] [fee_rate_ignored] [selected_inputs] [amount_unit] [options]` | Send DD to a DD address; integer cents by default, `amount_unit` = `cents` or `dollars`, a decimal without a unit is rejected |
 | `sendmanydigidollar "" <amounts_obj> [comment] [selected_inputs] [amount_unit]` | Send DD to multiple DD addresses in one tx; one `amount_unit` for all recipients |
 | `listdigidollartxs [count] [skip] [addr] [category]` | List DD transaction history; categories include `mint`, `send`, `receive`, `redeem`, `redeem_change` |
 | `listdigidollarunspent [minconf] [maxconf] [addresses] [include_unsafe]` | List DD UTXOs with `spendable` and `safe` flags |
@@ -775,6 +829,25 @@ Registered in `RegisterDigiDollarRPCCommands()` at `src/rpc/digidollar.cpp`:
 See [payment links](doc/payment-links.md) for website links, receiving QR codes and importing payments in the active wallet.
 
 DigiByte Core ships a DD lifecycle tab plus Qt widgets/dialogs/helpers: `digidollartab`, `digidollaroverviewwidget`, `digidollarsendwidget`, `digidollarreceivewidget`, `digidollarmintwidget`, `digidollarredeemwidget`, `digidollarpositionswidget`, `digidollartransactionswidget`, `digidollarcoincontroldialog`, `digidollarreceiverequest`, `ddaddressbookpage`, and `digidollar_qt_translate`. `DigiDollarTab` exposes the tabs `$DD Overview`, `Send $DD`, `Receive $DD`, `Mint $DD`, `Redeem $DD`, `$DD Vault`, and `$DD Transactions`, with an activation overlay until the buried DigiDollar height is reached. The Qt mint flow uses an HD-derived owner key and the wallet capability checks described above. Key storage is requested before wallet commit; that sequence alone does not establish durable recovery. See `REPO_MAP_DIGIDOLLAR.md` (Qt GUI section) for individual widget responsibilities.
+
+Receive DD refreshes its saved requests in the background. A busy wallet may
+delay those requests, but tab navigation remains responsive and the last loaded
+list stays visible. Unchanged lists keep their selection; changing wallets clears
+the former wallet's request display immediately. Creating, editing and removing
+requests still use the existing wallet persistence interface. This GUI change
+adds no RPC or CLI behavior.
+
+Send DD also reads spendable balances in the background. Its last wallet-bound
+balance remains visible during refresh; changing wallets clears that snapshot.
+Before the first successful read, or after a read failure, new payment actions
+are disabled. Entered recipient, amount and note remain intact. This UI snapshot
+never replaces Core's authoritative balance, reservation or signing checks.
+
+DD Vault also refreshes in the background, with at most one running query per
+view. Opening it can show "Loading vaults..." while the wallet is busy without
+blocking navigation. Existing rows remain during refresh; wallet changes clear
+them immediately. Masking, hiding or closing the view prevents late results from
+restoring its display. Position reconciliation and redemption rules are unchanged.
 
 #### Qt mint reject-reason translation (`DD-FA-DOC-010`)
 

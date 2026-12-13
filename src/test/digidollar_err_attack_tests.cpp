@@ -7,6 +7,7 @@
 // TOCTOU races, and edge cases in the protection system.
 
 #include <consensus/digidollar.h>
+#include <util/int128.h>
 #include <consensus/dca.h>
 #include <consensus/err.h>
 #include <consensus/volatility.h>
@@ -124,7 +125,7 @@ BOOST_FIXTURE_TEST_CASE(rh27_dca_health_zero_supply_zero_collateral, ERRAttackTe
 BOOST_FIXTURE_TEST_CASE(rh27_dca_health_int64_max_values, ERRAttackTestSetup)
 {
     // ATTACK: MAX_MONEY collateral and MAX_MONEY DD supply
-    // This tests the __int128 overflow protection
+    // This tests the util::int128_t overflow protection
     CAmount maxMoney = MAX_MONEY;
     int health = DynamicCollateralAdjustment::CalculateSystemHealth(maxMoney, maxMoney, maxMoney);
 

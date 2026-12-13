@@ -558,8 +558,14 @@ void DigiDollarCoinControlDialog::updateView()
         return;
     }
 
-    // Get all DD UTXOs
-    std::vector<DDUtxo> dd_utxos = ddWallet->GetDDUTXOs();
+    // Get all DD UTXOs. An incomplete list must not look like the full one.
+    bool availability_known{true};
+    std::vector<DDUtxo> dd_utxos = ddWallet->GetDDUTXOs(/*include_unconfirmed=*/false, &availability_known);
+    if (!availability_known) {
+        ui->treeWidget->setToolTip(tr("DigiDollar coin availability is unknown: Paymaster reservation records cannot be read."));
+        return;
+    }
+    ui->treeWidget->setToolTip(QString());
 
     // Group UTXOs by address (for tree mode)
     std::map<QString, std::vector<DDUtxo>> utxos_by_address;

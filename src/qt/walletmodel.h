@@ -12,13 +12,19 @@
 #include <key.h>
 
 #include <qt/walletmodeltransaction.h>
+#include <qt/walletasync.h>
 
 #include <interfaces/wallet.h>
 #include <support/allocators/secure.h>
+#include <univalue.h>
 
+#include <functional>
+#include <memory>
+#include <optional>
 #include <vector>
 
 #include <QObject>
+#include <QElapsedTimer>
 
 enum class OutputType;
 
@@ -115,7 +121,7 @@ public:
     class UnlockContext
     {
     public:
-        UnlockContext(WalletModel *wallet, bool valid, bool relock);
+        UnlockContext(std::shared_ptr<interfaces::Wallet> wallet, bool valid, bool relock);
         ~UnlockContext();
 
         bool isValid() const { return valid; }
@@ -127,7 +133,10 @@ public:
         UnlockContext& operator=(UnlockContext&&) = delete;
 
     private:
-        WalletModel *wallet;
+        /** Keep the wallet interface alive until an asynchronous operation has
+         * released its unlock lease. The GUI model may be destroyed first when
+         * its wallet is closed. */
+        std::shared_ptr<interfaces::Wallet> wallet;
         const bool valid;
         const bool relock;
     };
@@ -141,6 +150,8 @@ public:
 
     interfaces::Node& node() const { return m_node; }
     interfaces::Wallet& wallet() const { return *m_wallet; }
+    /** Retain the interface while a bounded background operation completes. */
+    std::shared_ptr<interfaces::Wallet> walletShared() const { return m_wallet; }
     ClientModel& clientModel() const { return *m_client_model; }
     void setClientModel(ClientModel* client_model);
 
@@ -156,18 +167,19 @@ public:
     // Retrieve the cached wallet balance
     interfaces::WalletBalances getCachedBalance() const;
 
-    // If coin control has selected outputs, searches the total amount inside the wallet.
-    // Otherwise, uses the wallet's cached available balance.
+    // Query eligible wallet inputs using the supplied coin control, excluding
+    // unavailable reserves instead of using the cached ownership balance.
     CAmount getAvailableBalance(const wallet::CCoinControl* control);
 
     // DigiDollar specific methods
     struct DigiDollarSendResult
     {
-        DigiDollarSendResult(StatusCode _status = OK, QString _txid = "", QString _reasonFailed = "")
-            : status(_status), txid(_txid), reasonFailed(_reasonFailed) {}
+        DigiDollarSendResult(StatusCode _status = OK, QString _txid = "", QString _reasonFailed = "", bool submitted = false)
+            : status(_status), txid(_txid), reasonFailed(_reasonFailed), submittedForRelay(submitted) {}
         StatusCode status;
         QString txid;
         QString reasonFailed;
+        bool submittedForRelay;
     };
 
     struct DigiDollarMintResult
@@ -207,8 +219,28 @@ public:
     // Redeem DigiDollar position
     DigiDollarRedeemResult redeemDigiDollar(const QString& positionId, CAmount amount, const QString& redeemAddress = "");
 
-    // Get DigiDollar balance (confirmed only)
-    CAmount getDigiDollarBalance() const;
+    struct DigiDollarBalanceSummary
+    {
+        CAmount available{0};
+        CAmount confirmed_total{0};
+        CAmount paymaster_reserved{0};
+        CAmount pending{0};
+        bool availability_known{true};
+    };
+
+    /** Read spendable DD away from Qt's event thread, retaining the wallet
+     * until the read finishes. The callback runs on this model's thread. */
+    using DigiDollarBalanceCallback = std::function<void(CAmount balance, QString error)>;
+    void getDigiDollarBalanceAsync(DigiDollarBalanceCallback callback);
+
+    // Get a consistent balance breakdown for ordinary wallet actions and display.
+    // Availability must be known before comparing the available amount with a payment.
+    DigiDollarBalanceSummary getDigiDollarBalanceSummary() const;
+
+    /** Read the Paymaster-aware balance breakdown and collateral off the GUI
+     * thread. Errors do not represent a zero balance. */
+    using DigiDollarOverviewCallback = std::function<void(DigiDollarBalanceSummary balances, CAmount collateral, QString mint_error, QString error)>;
+    void getDigiDollarOverviewAsync(DigiDollarOverviewCallback callback);
 
     // Get pending (unconfirmed but trusted) DigiDollar balance
     CAmount getPendingDigiDollarBalance() const;
@@ -216,8 +248,11 @@ public:
     // Get locked collateral amount
     CAmount getLockedCollateral() const;
 
-    // Get available DGB balance for collateral
-    CAmount getAvailableDGBBalance() const;
+    //! Cached ordinary DGB availability; unknown is distinct from zero.
+    std::optional<CAmount> getSpendableDGBBalance() const;
+
+    //! Ordinary DGB ownership breakdown, using the shared display snapshot.
+    QString getDGBBalanceSummary(bool include_available = true) const;
 
     // Validate DigiDollar address
     bool validateDigiDollarAddress(const QString& address) const;
@@ -228,14 +263,68 @@ public:
     // Execute RPC command (for DigiDollar widgets)
     UniValue executeRpc(const std::string& command, const UniValue& params) const;
 
+    /**
+     * Execute a wallet-scoped RPC away from the GUI thread and deliver its
+     * result back on this object's thread. Paymaster workflows use this
+     * bridge so network waits and wallet synchronization never block Qt.
+     */
+    using RpcCallback = std::function<void(UniValue result, QString error)>;
+    using RpcError = WalletAsync::RpcError;
+    using DetailedRpcCallback = std::function<void(UniValue result, RpcError error)>;
+    void executeRpcAsync(std::string command, UniValue params, RpcCallback callback);
+    void executeRpcAsyncDetailed(std::string command, UniValue params, DetailedRpcCallback callback);
+    void executeRpcAsyncDetailed(std::string command, UniValue params, DetailedRpcCallback callback,
+                                 WalletAsync::TaskOptions options);
+    WalletAsync::WorkQueue& asyncWorkQueue();
+
+    /**
+     * Build the DigiDollar transaction-history view away from Qt's event
+     * thread. Unlike executeRpcAsync(), this local wallet query does not
+     * depend on the RPC server being started. Requests from multiple DD views
+     * are coalesced into one wallet scan so tab changes do not multiply the
+     * expensive ownership and confirmation reconstruction.
+     */
+    void getDigiDollarTransactionHistoryAsync(int count, int skip, RpcCallback callback);
+
+    /** GUI-thread observation only. Scans in another wallet on this node can
+     * also contend for chain locks. This is not transaction authorization. */
+    bool digiDollarHistoryRefreshInProgress() const;
+    QString digiDollarHistoryRefreshError() const { return m_digi_dollar_history_error; }
+
+    /** Read stored DD receive requests without waiting for cs_wallet on Qt's
+     * event thread. The shared wallet interface remains alive until the read
+     * finishes; the callback runs on this model's thread. */
+    using ReceiveRequestsCallback = std::function<void(std::vector<std::string> requests, QString error)>;
+    void getDigiDollarReceiveRequestsAsync(ReceiveRequestsCallback callback);
+
+    /**
+     * Return the latest model-owned history snapshot without waiting for
+     * cs_wallet. At startup this contains up to 50 persisted rows; a completed
+     * asynchronous refresh replaces it with the authoritative history.
+     */
+    UniValue getCachedDigiDollarTransactionHistory(int count, int skip);
+
     // Generate new DigiDollar receiving address
     QString getNewDigiDollarAddress(const QString& label = "");
 
     // Get DigiDollarWallet for coin control
     DigiDollarWallet* getDigiDollarWallet() const;
 
+    // WalletFrame keeps a separate, live view for each loaded wallet.
+    bool isWalletViewSelected() const { return m_view_selected; }
+    void setWalletViewSelected(bool selected)
+    {
+        if (m_view_selected == selected) return;
+        m_view_selected = selected;
+        Q_EMIT walletViewSelectionChanged(selected);
+    }
+
 private:
-    std::unique_ptr<interfaces::Wallet> m_wallet;
+    bool m_view_selected{true};
+    // Bounded Qt jobs retain the interface while reading snapshots or releasing
+    // temporary signing authority, even if this model closes first. The public
+    // constructor still accepts unique ownership.
+    std::shared_ptr<interfaces::Wallet> m_wallet;
     std::unique_ptr<interfaces::Handler> m_handler_unload;
     std::unique_ptr<interfaces::Handler> m_handler_status_changed;
     std::unique_ptr<interfaces::Handler> m_handler_address_book_changed;
@@ -259,19 +348,46 @@ private:
 
     // Cache some values to be able to detect changes
     interfaces::WalletBalances m_cached_balances;
+    QElapsedTimer m_balance_refresh_timer;
+    bool m_balance_refresh_in_flight{false};
+    uint64_t m_balance_revision{0};
     EncryptionStatus cachedEncryptionStatus{Unencrypted};
     QTimer* timer;
 
+    struct DigiDollarHistoryRequest {
+        int count{0};
+        int skip{0};
+        RpcCallback callback;
+    };
+
+    // A WalletModel belongs to exactly one wallet, making it the natural
+    // boundary for both the immediate persisted seed and the single-flight
+    // canonical refresh. Widgets never share history across wallet models.
+    UniValue m_digi_dollar_history_cache{UniValue::VARR};
+    std::vector<DigiDollarHistoryRequest> m_digi_dollar_history_requests;
+    bool m_digi_dollar_history_refresh_in_flight{false};
+    QString m_digi_dollar_history_error;
+
     // Block hash denoting when the last balance update was done.
     uint256 m_cached_last_update_tip{};
+    std::unique_ptr<WalletAsync::WorkQueue> m_async_work_queue;
 
     void subscribeToCoreSignals();
     void unsubscribeFromCoreSignals();
     void checkBalanceChanged(const interfaces::WalletBalances& new_balances);
 
 Q_SIGNALS:
+    void walletViewSelectionChanged(bool selected);
+    /** Emitted for every model on the node when a canonical DD history read
+     * starts or completes, including failure and completion after unload. */
+    void digiDollarHistoryRefreshStateChanged();
+
     // Signal that balance in wallet changed
     void balanceChanged(const interfaces::WalletBalances& balances);
+
+    //! Ordinary DGB display changed, including reservations without ownership changes.
+    //! Kept separate so reserve-only changes do not trigger DD history reads.
+    void dgbBalanceChanged(const interfaces::WalletBalances& balances);
 
     // Signal that DigiDollar wallet state changed and DD widgets should refresh.
     void digiDollarChanged();

@@ -1,0 +1,191 @@
+// Copyright (c) 2026 The DigiByte Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+/** \file Provider request, submit, result, and recovery message processing. */
+
+#include <wallet/rpc/paymaster.h>
+#include <wallet/rpc/paymaster_internal.h>
+
+#include <base58.h>
+#include <chainparams.h>
+#include <coins.h>
+#include <common/args.h>
+#include <digidollar/validation.h>
+#include <hash.h>
+#include <index/txindex.h>
+#include <interfaces/chain.h>
+#include <key.h>
+#include <key_io.h>
+#include <logging.h>
+#include <net.h>
+#include <netbase.h>
+#include <netmessagemaker.h>
+#include <node/context.h>
+#include <node/transaction.h>
+#include <oracle/bundle_manager.h>
+#include <paymaster/client.h>
+#include <paymaster/directory.h>
+#include <paymaster/manager.h>
+#include <paymaster/protocol.h>
+#include <paymaster/reservation.h>
+#include <paymaster/validation.h>
+#include <random.h>
+#include <rpc/request.h>
+#include <rpc/server.h>
+#include <rpc/util.h>
+#include <streams.h>
+#include <version.h>
+#include <wallet/coincontrol.h>
+#include <wallet/context.h>
+#include <wallet/digidollarwallet.h>
+#include <wallet/paymasteridentity.h>
+#include <wallet/paymasterprovider.h>
+#include <wallet/paymasterpsbt.h>
+#include <wallet/paymasterstore.h>
+#include <wallet/rpc/util.h>
+#include <wallet/spend.h>
+#include <wallet/walletdb.h>
+
+#include <univalue.h>
+#include <util/overflow.h>
+#include <util/strencodings.h>
+#include <util/time.h>
+#include <validation.h>
+
+#include <algorithm>
+#include <exception>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <optional>
+#include <set>
+#include <string_view>
+
+namespace wallet {
+using namespace DigiDollar::Paymaster;
+using namespace paymaster_rpc::internal;
+
+RPCHelpMan processpaymasterresult()
+{
+    return RPCHelpMan{
+        "processpaymasterresult",
+        "Validate and persist at most one PMRESULT for an existing client session, or reconcile "
+        "its exact locally observed payment after 240 confirmations without a provider result.\n",
+        {{"request_id", RPCArg::Type::STR, RPCArg::Optional::NO, "Canonical request UUID"}},
+        PaymasterClientSessionResult("", /*include_observed_at=*/false, {
+            {RPCResult::Type::BOOL, "processed", "Whether a matching result or newly reconciled confirmed payment was available"},
+            {RPCResult::Type::STR, "result_status", /*optional=*/true, "Signed provider status"},
+            {RPCResult::Type::NUM, "result_sequence", /*optional=*/true, "Monotonic sequence"},
+            {RPCResult::Type::BOOL, "broadcast", /*optional=*/true, "Whether the locally executed transaction was broadcast"},
+            {RPCResult::Type::STR, "broadcast_error", /*optional=*/true, "Broadcast error after durable acceptance"},
+            {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "Exact final transaction"},
+            PaymasterTransportResult(),
+        }),
+        RPCExamples{HelpExampleCli("processpaymasterresult", "\"550e8400-e29b-41d4-a716-446655440000\"")},
+        PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            using namespace DigiDollar::Paymaster;
+            WalletContext& context = EnsureWalletContext(request.context);
+            std::shared_ptr<CWallet> wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+            return ToJSON(ProcessPaymasterResult(context, *wallet, request.params[0].get_str()));
+        }),
+    };
+}
+
+RPCHelpMan processpaymastersubmits()
+{
+    return RPCHelpMan{
+        "processpaymastersubmits",
+        "Process at most one addressed PMSUBMIT, provider-first approval or cancellation, or PMRECOVERYSUBMIT through the durable provider commit path. "
+        "Permanently invalid peer submissions are discarded locally without a signed response; "
+        "local storage, readiness and signing failures retain the message.\n" +
+            HELP_REQUIRING_PASSPHRASE,
+        {},
+        RPCResult{RPCResult::Type::OBJ, "", "Provider submit processing result", {
+                                                                                     {RPCResult::Type::STR, "disposition", "Core processing outcome: no_message, processed, rejected or deferred"},
+                                                                                     {RPCResult::Type::BOOL, "processed", "Whether a submit was available"},
+                                                                                     {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether a provider reply was queued"},
+                                                                                     {RPCResult::Type::BOOL, "rejected", /*optional=*/true, "Whether only this permanently invalid peer submission was discarded"},
+                                                                                     {RPCResult::Type::STR, "rejection_reason", /*optional=*/true, "Reason for discarding only this submission"},
+                                                                                     {RPCResult::Type::STR, "message_type", /*optional=*/true, "submit, provider_first_signature, provider_first_cancel, or recovery_submit"},
+                                                                                     {RPCResult::Type::STR, "request_id", /*optional=*/true, "Canonical request UUID"},
+                                                                                     {RPCResult::Type::STR_HEX, "session_id", /*optional=*/true, "Client session"},
+                                                                                     {RPCResult::Type::STR_HEX, "provider_id", /*optional=*/true, "Provider identity"},
+                                                                                     {RPCResult::Type::STR_HEX, "quote_id", /*optional=*/true, "Quote bound by the provider-first approval or cancellation"},
+                                                                                     {RPCResult::Type::STR_HEX, "commit_key", /*optional=*/true, "Durable commit key"},
+                                                                                     {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Final transaction"},
+                                                                                     {RPCResult::Type::STR, "result_status", /*optional=*/true, "Signed provider result status"},
+                                                                                     {RPCResult::Type::STR, "attempt_state", /*optional=*/true, "Authoritative provider attempt state"},
+                                                                                     {RPCResult::Type::STR, "rejection_code", /*optional=*/true, "Stable local reason for a rejected stale submit"},
+                                                                                     {RPCResult::Type::BOOL, "broadcast", /*optional=*/true, "Whether an alternative-recovery transaction was broadcast"},
+                                                                                     {RPCResult::Type::STR, "broadcast_error", /*optional=*/true, "Stable alternative-recovery broadcast error"},
+                                                                                     PaymasterAlternativeRecoveryResult(/*nullable=*/false),
+                                                                                     {RPCResult::Type::OBJ, "commit", /*optional=*/true, "Durable provider commit and broadcast result", {
+                                                                                                                                                                                             {RPCResult::Type::STR, "psbt", /*optional=*/true, "Canonical fully signed PSBT when produced by this call"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "hex", "Exact durably committed final transaction"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "txid", "Final transaction identifier"},
+                                                                                                                                                                                             {RPCResult::Type::BOOL, "broadcast", "Whether the committed transaction is in a local pool or already confirmed"},
+                                                                                                                                                                                             {RPCResult::Type::STR, "broadcast_error", /*optional=*/true, "Stable recovery error when the durable commit could not yet be broadcast"},
+                                                                                                                                                                                             {RPCResult::Type::STR, "request_id", "Canonical request UUID"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "session_id", "Persistent session identifier"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "provider_id", "Provider identity"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "attempt_id", "Persistent provider attempt"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "quote_id", "Bound quote identifier"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "unsigned_txid", "Witness-free unsigned transaction identifier"},
+                                                                                                                                                                                             {RPCResult::Type::STR_HEX, "template_commitment", "Bound unsigned transaction commitment"},
+                                                                                                                                                                                             {RPCResult::Type::STR, "session_state", "Authoritative session state"},
+                                                                                                                                                                                             {RPCResult::Type::STR, "attempt_state", "Authoritative attempt state"},
+                                                                                                                                                                                             {RPCResult::Type::STR, "result_status", "Signed provider result status"},
+                                                                                                                                                                                             {RPCResult::Type::NUM, "result_sequence", "Monotonic result sequence"},
+                                                                                                                                                                                             {RPCResult::Type::NUM_TIME, "expires_at", "Exact retry deadline"},
+                                                                                                                                                                                         }},
+                                                                                 }},
+        RPCExamples{HelpExampleCli("processpaymastersubmits", "")},
+        PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            WalletContext& context = EnsureWalletContext(request.context);
+            std::shared_ptr<CWallet> wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+            return ToJSON(ProcessPaymasterSubmits(context, *wallet, ExecutionMode::MANUAL));
+        }),
+    };
+}
+
+RPCHelpMan processpaymasterrequests()
+{
+    return RPCHelpMan{
+        "processpaymasterrequests",
+        "Process at most one addressed PMCAPREQ or PMQUOTEREQ for this running provider wallet. "
+        "Capacity is proven before any payment intent is accepted. New proofs and quotes require "
+        "an unlocked wallet; exact durable retries do not.\n",
+        {},
+        RPCResult{RPCResult::Type::OBJ, "", "Provider quote processing result", {
+                                                                                    {RPCResult::Type::STR, "disposition", "Core processing outcome: no_message, processed, rejected or deferred"},
+                                                                                    {RPCResult::Type::BOOL, "processed", "Whether a request was available"},
+                                                                                    {RPCResult::Type::BOOL, "queued", /*optional=*/true, "Whether the signed response was queued"},
+                                                                                    {RPCResult::Type::BOOL, "deferred", /*optional=*/true, "Whether this request is waiting within its original expiry for admission limits to recover"},
+                                                                                    {RPCResult::Type::STR, "deferral_reason", /*optional=*/true, "Request admission limit; other eligible requests and submissions may continue"},
+                                                                                    {RPCResult::Type::BOOL, "rejected", /*optional=*/true, "Whether only this permanently invalid inbound request was discarded locally"},
+                                                                                    {RPCResult::Type::STR, "rejection_reason", /*optional=*/true, "Stable reason for discarding a permanently invalid continuation"},
+                                                                                    {RPCResult::Type::STR, "message_type", /*optional=*/true, "capacity, recovery_request, or quote"},
+                                                                                    {RPCResult::Type::STR_HEX, "client_nonce", /*optional=*/true, "Capacity-bound client nonce"},
+                                                                                    {RPCResult::Type::STR_HEX, "capacity_snapshot_id", /*optional=*/true, "Signed capacity snapshot"},
+                                                                                    {RPCResult::Type::STR, "request_id", /*optional=*/true, "Canonical request UUID"},
+                                                                                    {RPCResult::Type::STR_HEX, "session_id", /*optional=*/true, "Client session"},
+                                                                                    {RPCResult::Type::STR_HEX, "provider_id", /*optional=*/true, "Provider identity"},
+                                                                                    {RPCResult::Type::STR_HEX, "attempt_id", /*optional=*/true, "Durable provider attempt"},
+                                                                                    {RPCResult::Type::STR_HEX, "recovery_id", /*optional=*/true, "Stable alternative-recovery identifier"},
+                                                                                    {RPCResult::Type::STR_HEX, "quote_id", /*optional=*/true, "Signed quote"},
+                                                                                    {RPCResult::Type::STR_HEX, "template_commitment", /*optional=*/true, "Exact template"},
+                                                                                }},
+        RPCExamples{HelpExampleCli("processpaymasterrequests", "")},
+        PaymasterRpcAdapter([](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            WalletContext& context = EnsureWalletContext(request.context);
+            std::shared_ptr<CWallet> wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+            return ToJSON(ProcessPaymasterRequests(context, *wallet, ExecutionMode::MANUAL));
+        }),
+    };
+}
+
+} // namespace wallet

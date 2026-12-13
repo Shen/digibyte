@@ -30,11 +30,13 @@
 #include <key.h>
 #include <key_io.h>
 #include <logging.h>
+#include <net.h>
 #include <node/context.h>
 #include <node/chainstate.h>
 #include <validation.h>
 #include <oracle/node.h>
 #include <outputtype.h>
+#include <paymaster/manager.h>
 #include <policy/feerate.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -72,6 +74,12 @@
 #include <wallet/crypter.h>
 #include <wallet/db.h>
 #include <wallet/external_signer_scriptpubkeyman.h>
+#include <wallet/paymasteridentity.h>
+#include <wallet/paymasterprovider.h>
+#include <wallet/paymasterstore.h>
+#include <wallet/paymastersessionindex.h>
+#include <wallet/paymasterfinancecache.h>
+#include <wallet/paymastermaintenancecache.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/transaction.h>
 #include <wallet/types.h>
@@ -82,6 +90,7 @@
 #include <cassert>
 #include <condition_variable>
 #include <exception>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -98,13 +107,17 @@ namespace wallet {
 CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)
     : m_chain(chain),
       m_name(name),
-      m_database(std::move(database))
+      m_database(std::move(database)),
+      m_paymaster_transport_owner(GetRandHash())
 {
 }
 
 // CWallet destructor - defined here to support unique_ptr with incomplete type (DigiDollarWallet)
 CWallet::~CWallet()
 {
+    ForgetPaymasterSessionIndex(GetDatabase());
+    ForgetPaymasterFinanceCache(GetDatabase());
+    ForgetPaymasterMaintenanceCache(GetDatabase());
     // Should not have slots connected at this point.
     assert(NotifyUnload.empty());
 }
@@ -182,6 +195,15 @@ bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet
 
     interfaces::Chain& chain = wallet->chain();
     std::string name = wallet->GetName();
+
+    if (context.paymaster) {
+        context.paymaster->StopProvider(name);
+        // A reloaded wallet starts from its saved settings again.
+        context.paymaster->ReleaseProviderStopHold(name);
+    }
+    if (auto* node = chain.context(); node && node->connman) {
+        node->connman->CancelPaymasterWallet(wallet->m_paymaster_transport_owner.GetHex());
+    }
 
     // Unregister with the validation interface which also drops shared pointers.
     wallet->m_chain_notifications_handler.reset();
@@ -527,7 +549,24 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
 
         fs::copy_file(backup_file, wallet_file, fs::copy_options::none);
 
-        wallet = LoadWallet(context, wallet_name, load_on_start, options, status, error, warnings);
+        // Paymaster restore quarantine must be durable before wallet-load
+        // callbacks can start the provider or sign reserve maintenance.
+        auto database = MakeWalletDatabase(wallet_name, options, status, error);
+        if (database) {
+            bool guarded{false};
+            bool client_marked{false};
+            std::string restore_error;
+            if (MarkPaymasterProviderRestored(*database, guarded, restore_error) &&
+                MarkPaymasterClientRestored(*database, GetTime(), client_marked, restore_error)) {
+                database.reset();
+                if (guarded) warnings.push_back(_("This provider wallet was restored from a backup. New Paymaster payments and reserve spending are blocked because the backup may omit signed transactions and spent fee budgets. Already recorded exact transactions can still be recovered."));
+                if (client_marked) warnings.push_back(_("This wallet has Paymaster payments from before the backup. A payment you signed after the backup was made can still be completed by its provider, so these payments are no longer shown as safely closed. Check your transaction history before paying again."));
+                wallet = LoadWallet(context, wallet_name, load_on_start, options, status, error, warnings);
+            } else {
+                error = Untranslated(restore_error);
+                status = DatabaseStatus::FAILED_LOAD;
+            }
+        }
     } catch (const std::exception& e) {
         assert(!wallet);
         if (!error.empty()) error += Untranslated("\n");
@@ -772,19 +811,21 @@ void CWallet::SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator> ran
  */
 bool CWallet::IsSpent(const COutPoint& outpoint) const
 {
-    std::pair<TxSpends::const_iterator, TxSpends::const_iterator> range;
-    range = mapTxSpends.equal_range(outpoint);
+    return GetSpendingTx(outpoint, /*confirmed_only=*/false) != nullptr;
+}
 
-    for (TxSpends::const_iterator it = range.first; it != range.second; ++it) {
-        const uint256& wtxid = it->second;
-        const auto mit = mapWallet.find(wtxid);
-        if (mit != mapWallet.end()) {
-            int depth = GetTxDepthInMainChain(mit->second);
-            if (depth > 0  || (depth == 0 && !mit->second.isAbandoned()))
-                return true; // Spent
+const CWalletTx* CWallet::GetSpendingTx(const COutPoint& outpoint, bool confirmed_only) const
+{
+    const auto range = mapTxSpends.equal_range(outpoint);
+    for (auto it = range.first; it != range.second; ++it) {
+        const auto mit = mapWallet.find(it->second);
+        if (mit == mapWallet.end()) continue;
+        const int depth = GetTxDepthInMainChain(mit->second);
+        if (depth > 0 || (!confirmed_only && depth == 0 && !mit->second.isAbandoned())) {
+            return &mit->second;
         }
     }
-    return false;
+    return nullptr;
 }
 
 void CWallet::AddToSpends(const COutPoint& outpoint, const uint256& wtxid, WalletBatch* batch)
@@ -1193,7 +1234,7 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
     wtx.MarkDirty();
 
     // DigiDollar: Check if this is a DD transaction and track it
-    if (fInsertedNew && m_dd_wallet && DigiDollar::HasDigiDollarMarker(*tx)) {
+    if ((fInsertedNew || fUpdated) && m_dd_wallet && DigiDollar::HasDigiDollarMarker(*tx)) {
         if (LogAcceptCategory(BCLog::DIGIDOLLAR, BCLog::Level::Debug)) {
             WalletLogPrintf("DigiDollar: Calling ProcessIncomingTransaction for tx %s\n", hash.ToString());
         }
@@ -1284,7 +1325,8 @@ bool CWallet::LoadToWallet(const uint256& hash, const UpdateWalletTxFn& fill_wtx
     return true;
 }
 
-bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxState& state, bool fUpdate, bool rescanning_old_block)
+bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxState& state, bool fUpdate,
+                                        bool rescanning_old_block, bool spends_dd)
 {
     const CTransaction& tx = *ptx;
     {
@@ -1305,7 +1347,7 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
 
         bool fExisted = mapWallet.count(tx.GetHash()) != 0;
         if (fExisted && !fUpdate) return false;
-        if (fExisted || IsMine(tx) || IsFromMe(tx))
+        if (fExisted || IsMine(tx) || IsFromMe(tx) || spends_dd)
         {
             /* Check if any keys in the wallet keypool that were supposed to be unused
              * have appeared in a new transaction. If so, remove those keys from the keypool.
@@ -1642,10 +1684,14 @@ void CWallet::RestoreTxStatesInMemory(const std::vector<std::pair<uint256, TxSta
 
 void CWallet::SyncTransaction(const CTransactionRef& ptx, const SyncTxState& state, bool update_tx, bool rescanning_old_block, int64_t rescan_block_time)
 {
-    // FIX #4: Process incoming DigiDollar transactions FIRST
-    // DD transfer outputs have 0 DGB value, which causes IsMine() to return false
-    // We need to process DD transactions before AddToWalletIfInvolvingMe() so that
-    // DD UTXOs are detected and added regardless of IsMine() result
+    // A transfer can spend only our zero-DGB DD outputs and return
+    // nothing to us. GetDebit then sees no DGB. Remember ownership
+    // before a rescan removes the input from the DD wallet.
+    const bool spends_dd = GetDigiDollarTxType(*ptx) == DD_TX_TRANSFER &&
+        std::any_of(ptx->vin.begin(), ptx->vin.end(), [&](const CTxIn& input) {
+            return IsMine(input.prevout) || (m_dd_wallet && m_dd_wallet->HasDDUTXO(input.prevout));
+        });
+    // Process DD outputs first, including DD keys outside ordinary script ownership.
     if (m_dd_wallet && IsDigiDollarTransaction(*ptx)) {
         // During rescan, use ProcessDDTxForRescan EXCLUSIVELY
         // It handles chronological UTXO tracking properly (add from MINT, remove on spend, add change/receive)
@@ -1664,13 +1710,26 @@ void CWallet::SyncTransaction(const CTransactionRef& ptx, const SyncTxState& sta
         }
     }
 
-    if (!AddToWalletIfInvolvingMe(ptx, state, update_tx, rescanning_old_block))
+    if (!AddToWalletIfInvolvingMe(ptx, state, update_tx, rescanning_old_block, spends_dd))
         return; // Not one of ours
 
     // If a transaction changes 'conflicted' state, that changes the balance
     // available of the outputs it spends. So force those to be
     // recomputed, also:
     MarkInputsDirty(ptx);
+
+    if (GetDigiDollarTxType(*ptx) == DD_TX_TRANSFER) {
+        const auto it = mapWallet.find(ptx->GetHash());
+        if (it != mapWallet.end()) {
+            std::string paymaster_error;
+            if (!PaymasterStore{*this}.ReconcileFinalTransaction(
+                    *ptx, GetTxDepthInMainChain(it->second),
+                    it->second.InMempool(), GetTime(), paymaster_error)) {
+                WalletLogPrintf("Paymaster session reconciliation failed: %s\n",
+                                paymaster_error);
+            }
+        }
+    }
 }
 
 void CWallet::transactionAddedToMempool(const CTransactionRef& tx) {
@@ -1830,7 +1889,7 @@ void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
                 if (reactivated_position || dd_wallet->IsLockedByDD(txin.prevout)) {
                     // This input was DD collateral that got spent in a now-reorged block
                     // Re-lock it since the redemption is being undone
-                    LockCoin(txin.prevout);
+                    LockDigiDollarCoin(txin.prevout);
                     LogPrintf("DigiDollar: Re-locked collateral %s after reorg at height %d\n",
                               txin.prevout.ToString(), block.height);
                 }
@@ -1891,6 +1950,13 @@ void CWallet::updatedBlockTip()
             WalletLogPrintf("DigiDollar: Retried pending position validation after chain tip update - corrected %zu position(s)\n",
                             corrected);
         }
+    }
+
+    std::string paymaster_error;
+    if (!ReconcilePaymasterSessionsAtTip(*this,
+            GetTime(), paymaster_error)) {
+        WalletLogPrintf(
+            "Paymaster tip reconciliation failed: %s\n", paymaster_error);
     }
 }
 
@@ -2014,12 +2080,23 @@ void CWallet::EnsureDDWallet()
     }
 }
 
+//! Name the Paymaster replay fence instead of a generic write failure.
+[[noreturn]] static void ThrowWalletFlagsWriteFailure(WalletDatabase& database, const char* function)
+{
+    if (PaymasterCheckpointIntentMayBeCommitted(database)) {
+        throw std::runtime_error("Paymaster checkpoint recovery is pending; reload the wallet before changing wallet flags");
+    }
+    throw std::runtime_error(std::string(function) + ": writing wallet flags failed");
+}
+
 void CWallet::SetWalletFlag(uint64_t flags)
 {
     LOCK(cs_wallet);
-    m_wallet_flags |= flags;
-    if (!WalletBatch(GetDatabase()).WriteWalletFlags(m_wallet_flags))
-        throw std::runtime_error(std::string(__func__) + ": writing wallet flags failed");
+    // Publish only stored flags, so a refused write (for example while a
+    // Paymaster intent awaits replay) leaves memory and database in agreement.
+    const uint64_t updated{m_wallet_flags | flags};
+    if (!WalletBatch(GetDatabase()).WriteWalletFlags(updated)) ThrowWalletFlagsWriteFailure(GetDatabase(), __func__);
+    m_wallet_flags = updated;
 }
 
 void CWallet::UnsetWalletFlag(uint64_t flag)
@@ -2031,9 +2108,9 @@ void CWallet::UnsetWalletFlag(uint64_t flag)
 void CWallet::UnsetWalletFlagWithDB(WalletBatch& batch, uint64_t flag)
 {
     LOCK(cs_wallet);
-    m_wallet_flags &= ~flag;
-    if (!batch.WriteWalletFlags(m_wallet_flags))
-        throw std::runtime_error(std::string(__func__) + ": writing wallet flags failed");
+    const uint64_t updated{m_wallet_flags & ~flag};
+    if (!batch.WriteWalletFlags(updated)) ThrowWalletFlagsWriteFailure(GetDatabase(), __func__);
+    m_wallet_flags = updated;
 }
 
 void CWallet::UnsetBlankWalletFlag(WalletBatch& batch)
@@ -2466,10 +2543,16 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
     // even if forcing.
     if (!fBroadcastTransactions) return;
 
+    // Fully signed Paymaster provider commits must pass the dedicated
+    // manifest/final-witness firewall on every retry. Never let the generic
+    // wallet rebroadcaster bypass that validation. A database read failure is
+    // fail-closed for this maintenance pass.
     int submitted_tx_count = 0;
 
     { // cs_wallet scope
         LOCK(cs_wallet);
+        WalletBatch paymaster_records{GetDatabase()};
+        PaymasterInputReservations reservations{this};
 
         // First filter for the transactions we want to rebroadcast.
         // We use a set with WalletTxOrderComparator so that rebroadcasting occurs in insertion order
@@ -2477,6 +2560,15 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
         for (auto& [txid, wtx] : mapWallet) {
             // Only rebroadcast unconfirmed txs
             if (!wtx.isUnconfirmed()) continue;
+
+            if (wtx.mapValue.count("paymaster_durable_commit") != 0 ||
+                reservations.RequiresPaymasterResubmission(*wtx.tx)) continue;
+            std::vector<DigiDollar::Paymaster::ProviderCommitRecord> commits;
+            if (!ListPaymasterProviderCommitsForTransaction(paymaster_records, GetDatabase(), txid, commits)) {
+                WalletLogPrintf("%s: skipping generic rebroadcast because Paymaster commit state could not be read\n", __func__);
+                return;
+            }
+            if (!commits.empty()) continue;
 
             // Attempt to rebroadcast all txes more than 5 minutes older than
             // the last block, or all txs if forcing.
@@ -2500,9 +2592,36 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
 void MaybeResendWalletTxs(WalletContext& context)
 {
     for (const std::shared_ptr<CWallet>& pwallet : GetWallets(context)) {
-        if (!pwallet->ShouldResend()) continue;
-        pwallet->ResubmitWalletTransactions(/*relay=*/true, /*force=*/false);
-        pwallet->SetNextResend();
+        const bool resend_due = pwallet->ShouldResend();
+        const bool relay_ready = pwallet->GetBroadcastTransactions() && pwallet->chain().isReadyToBroadcast();
+        // Ordinary transactions retain their randomized cadence even if a
+        // Paymaster page cannot be read. Each new opportunity starts a fresh
+        // bounded round; later ticks drain it using independent relay cursors.
+        if (resend_due) {
+            ResetPaymasterRelayRound(pwallet->GetDatabase());
+            BeginPaymasterRelayRound(pwallet->GetDatabase());
+            pwallet->ResubmitWalletTransactions(/*relay=*/true, /*force=*/false);
+            pwallet->SetNextResend();
+        }
+        if (!relay_ready) ResetPaymasterRelayRound(pwallet->GetDatabase());
+        const bool relay = relay_ready && GetPaymasterRelayRound(pwallet->GetDatabase()).active;
+        // Durable provider commits are exact, fully signed transactions. A
+        // transient txindex/mempool condition must not prevent observation.
+        // Relay retains the ordinary wallet policy and randomized schedule.
+        const DurablePaymasterRecoveryReport paymaster_recovery =
+            RecoverDurablePaymasterCommits(*pwallet, GetTime(), /*bounded=*/true,
+                relay ? ExactFinalBroadcastMode::RELAY : ExactFinalBroadcastMode::OBSERVE_ONLY);
+        if (!paymaster_recovery.errors.empty()) {
+            pwallet->WalletLogPrintf(
+                "Paymaster durable-commit retry: %u candidate(s), %u "
+                "recovered, %u pending\n",
+                static_cast<unsigned int>(paymaster_recovery.candidates),
+                static_cast<unsigned int>(paymaster_recovery.recovered),
+                static_cast<unsigned int>(paymaster_recovery.errors.size()));
+        }
+        if (relay && GetPaymasterRelayRound(pwallet->GetDatabase()).Complete()) {
+            ResetPaymasterRelayRound(pwallet->GetDatabase());
+        }
     }
 }
 
@@ -3110,21 +3229,45 @@ bool CWallet::DisplayAddress(const CTxDestination& dest)
 bool CWallet::LockCoin(const COutPoint& output, WalletBatch* batch)
 {
     AssertLockHeld(cs_wallet);
+    if (batch && !batch->WriteLockedUTXO(output)) return false;
     setLockedCoins.insert(output);
-    if (batch) {
-        return batch->WriteLockedUTXO(output);
-    }
     return true;
 }
 
 bool CWallet::UnlockCoin(const COutPoint& output, WalletBatch* batch)
 {
     AssertLockHeld(cs_wallet);
-    bool was_locked = setLockedCoins.erase(output);
-    if (batch && was_locked) {
-        return batch->EraseLockedUTXO(output);
-    }
+    if (batch && setLockedCoins.count(output) && !batch->EraseLockedUTXO(output)) return false;
+    setLockedCoins.erase(output);
     return true;
+}
+
+bool CWallet::LockDigiDollarCoin(const COutPoint& output, WalletBatch* batch)
+{
+    AssertLockHeld(cs_wallet);
+    if (batch && !batch->WriteDigiDollarLockedUTXO(output)) return false;
+    m_digidollar_locked_coins.insert(output);
+    return true;
+}
+
+bool CWallet::UnlockDigiDollarCoin(const COutPoint& output, WalletBatch* batch)
+{
+    AssertLockHeld(cs_wallet);
+    if (batch && m_digidollar_locked_coins.count(output) && !batch->EraseDigiDollarLockedUTXO(output)) return false;
+    m_digidollar_locked_coins.erase(output);
+    return true;
+}
+
+void CWallet::LockPaymasterCoin(const COutPoint& output)
+{
+    AssertLockHeld(cs_wallet);
+    m_paymaster_locked_coins.insert(output);
+}
+
+void CWallet::UnlockPaymasterCoin(const COutPoint& output)
+{
+    AssertLockHeld(cs_wallet);
+    m_paymaster_locked_coins.erase(output);
 }
 
 bool CWallet::UnlockAllCoins()
@@ -3137,34 +3280,56 @@ bool CWallet::UnlockAllCoins()
     // These are security-critical — unlocking them allows spending collateral
     // while DigiDollars remain in circulation (unbacked stablecoins).
     DigiDollarWallet* dd_wallet = GetDDWallet();
-    std::set<COutPoint> ddLocks;
+    std::set<COutPoint> preserved_locks;
 
     for (const auto& outpoint : setLockedCoins) {
-        if (dd_wallet && dd_wallet->IsLockedByDD(outpoint)) {
-            ddLocks.insert(outpoint);
+        if (dd_wallet && dd_wallet->IsLockedByDD(outpoint) && !IsDigiDollarLockedCoin(outpoint)) {
+            // Legacy records cannot prove a separate DD safety owner. Preserve
+            // them until an explicit per-output unlock; never infer ownership.
+            preserved_locks.insert(outpoint);
             LogPrint(BCLog::DIGIDOLLAR, "UnlockAllCoins: Preserving DD lock on %s\n", outpoint.ToString());
         } else {
-            success &= batch.EraseLockedUTXO(outpoint);
+            if (!batch.EraseLockedUTXO(outpoint)) {
+                success = false;
+                preserved_locks.insert(outpoint);
+            }
         }
     }
-    setLockedCoins = std::move(ddLocks);
+    setLockedCoins = std::move(preserved_locks);
     return success;
 }
 
 bool CWallet::IsLockedCoin(const COutPoint& output) const
 {
     AssertLockHeld(cs_wallet);
+    return IsOrdinaryLockedCoin(output) || m_paymaster_locked_coins.count(output) > 0;
+}
+
+bool CWallet::IsOrdinaryLockedCoin(const COutPoint& output) const
+{
+    AssertLockHeld(cs_wallet);
+    return IsManuallyLockedCoin(output) || IsDigiDollarLockedCoin(output);
+}
+
+bool CWallet::IsManuallyLockedCoin(const COutPoint& output) const
+{
+    AssertLockHeld(cs_wallet);
     return setLockedCoins.count(output) > 0;
+}
+
+bool CWallet::IsDigiDollarLockedCoin(const COutPoint& output) const
+{
+    AssertLockHeld(cs_wallet);
+    return m_digidollar_locked_coins.count(output) > 0;
 }
 
 void CWallet::ListLockedCoins(std::vector<COutPoint>& vOutpts) const
 {
     AssertLockHeld(cs_wallet);
-    for (std::set<COutPoint>::iterator it = setLockedCoins.begin();
-         it != setLockedCoins.end(); it++) {
-        COutPoint outpt = (*it);
-        vOutpts.push_back(outpt);
-    }
+    std::set<COutPoint> locked{setLockedCoins};
+    locked.insert(m_digidollar_locked_coins.begin(), m_digidollar_locked_coins.end());
+    locked.insert(m_paymaster_locked_coins.begin(), m_paymaster_locked_coins.end());
+    vOutpts.insert(vOutpts.end(), locked.begin(), locked.end());
 }
 
 /** @} */ // end of Actions
@@ -3835,6 +4000,28 @@ void CWallet::postInitProcess()
     // Update wallet transactions with current mempool transactions.
     WITH_LOCK(cs_wallet, chain().requestMempoolTransactions(*this));
 
+    // Recover durable Paymaster transactions before rebuilding the DigiDollar
+    // UTXO view, so an already-confirmed exact transaction added during
+    // recovery participates in the same startup scan.
+    const DurablePaymasterRecoveryReport paymaster_recovery =
+        RecoverDurablePaymasterCommits(*this, GetTime());
+    if (paymaster_recovery.candidates != 0) {
+        WalletLogPrintf(
+            "Paymaster durable-commit recovery: %u candidate(s), %u recovered, "
+            "%u already confirmed, %u pending\n",
+            static_cast<unsigned int>(paymaster_recovery.candidates),
+            static_cast<unsigned int>(paymaster_recovery.recovered),
+            static_cast<unsigned int>(paymaster_recovery.already_confirmed),
+            static_cast<unsigned int>(paymaster_recovery.errors.size()));
+    }
+    std::string paymaster_reconcile_error;
+    if (!ReconcilePaymasterSessionsAtTip(*this,
+            GetTime(), paymaster_reconcile_error)) {
+        WalletLogPrintf(
+            "Paymaster startup reconciliation failed: %s\n",
+            paymaster_reconcile_error);
+    }
+
     // Scan for DigiDollar UTXOs
     if (m_dd_wallet) {
         const size_t abandoned_dd_redeems = AbandonStaleDigiDollarRedeems();
@@ -3852,11 +4039,29 @@ void CWallet::postInitProcess()
             LogPrintf("Wallet: Released %zu DigiDollar mint attempt(s) that can no longer confirm\n", released);
         }
     }
+
 }
 
 bool CWallet::BackupWallet(const std::string& strDest) const
 {
-    return GetDatabase().Backup(strDest);
+    // The completion marker must describe the configuration actually copied,
+    // including callers through the GUI interface rather than the locked RPC.
+    LOCK(cs_wallet);
+    // A restore installs its own guard before load-time journal replay. Never
+    // export a pending intent, even one still awaiting local discard.
+    if (!PaymasterCheckpointJournalIsAbsent(*GetDatabase().MakeBatch())) {
+        WalletLogPrintf("Paymaster checkpoint recovery pending or unreadable. Reload the wallet before backing up.\n");
+        return false;
+    }
+    if (!GetDatabase().Backup(strDest)) return false;
+    std::string backup_status_error;
+    if (!MarkPaymasterProviderBackupCompleted(
+            *this, GetTime(), backup_status_error)) {
+        LogPrintf("Wallet: backup created, but Paymaster backup status could not be updated: %s\n",
+                  backup_status_error);
+        return false;
+    }
+    return true;
 }
 
 CKeyPool::CKeyPool()
@@ -5031,15 +5236,21 @@ void CWallet::TryAutoStartOracles()
 {
     const std::string wallet_name = GetName().empty() ? "default wallet" : GetName();
 
-    if (HaveChain()) {
-        node::NodeContext* node_ctx = chain().context();
-        if (node_ctx && node_ctx->chainman) {
-            ChainstateManager& chainman = *node_ctx->chainman;
-            const CBlockIndex* tip = WITH_LOCK(cs_main, return chainman.ActiveChain().Tip());
-            if (!DigiDollar::IsDigiDollarEnabled(tip, chainman)) {
-                LogPrint(BCLog::DIGIDOLLAR, "Oracle: DigiDollar inactive, skipping oracle auto-start for wallet '%s'\n", wallet_name);
-                return;
-            }
+    // Detached wallets are used by offline wallet tools and migration helpers.
+    // They have no node lifecycle to own an OracleNode and must not load wallet
+    // keys into the process-global oracle service.
+    if (!HaveChain()) {
+        LogPrint(BCLog::DIGIDOLLAR, "Oracle: Detached wallet '%s' has no chain; skipping oracle auto-start\n", wallet_name);
+        return;
+    }
+
+    node::NodeContext* node_ctx = chain().context();
+    if (node_ctx && node_ctx->chainman) {
+        ChainstateManager& chainman = *node_ctx->chainman;
+        const CBlockIndex* tip = WITH_LOCK(cs_main, return chainman.ActiveChain().Tip());
+        if (!DigiDollar::IsDigiDollarEnabled(tip, chainman)) {
+            LogPrint(BCLog::DIGIDOLLAR, "Oracle: DigiDollar inactive, skipping oracle auto-start for wallet '%s'\n", wallet_name);
+            return;
         }
     }
 

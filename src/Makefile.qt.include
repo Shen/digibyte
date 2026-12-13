@@ -100,6 +100,7 @@ QT_MOC_CPP = \
   qt/moc_digidollarreceivewidget.cpp \
   qt/moc_digidollarredeemwidget.cpp \
   qt/moc_digidollarsendwidget.cpp \
+  qt/moc_paymastersendwidget.cpp \
   qt/moc_digidollartransactionswidget.cpp
 
 DIGIBYTE_MM = \
@@ -183,7 +184,19 @@ DIGIBYTE_QT_H = \
   qt/walletview.h \
   qt/winshutdownmonitor.h \
   qt/digidollartab.h \
+  qt/paymasteramount.h \
+  qt/paymasterconfirmation.h \
+  qt/paymasterprovider_internal.h \
+  qt/paymasterproviderviewhelpers.h \
+  qt/paymasterproviderview.h \
+  qt/paymasterwidget.h \
+  qt/paymasterwallet.h \
+  qt/paymasterasync.h \
+  qt/walletasync.h \
+  qt/paymastersendcontroller.h \
+  qt/paymasteroperation.h \
   qt/digidollar_qt_translate.h \
+  qt/digidollarstatus.h \
   qt/digidollarmintwidget.h \
   qt/ddaddressbookpage.h \
   qt/digidollaroverviewwidget.h \
@@ -192,6 +205,8 @@ DIGIBYTE_QT_H = \
   qt/digidollarreceivewidget.h \
   qt/digidollarredeemwidget.h \
   qt/digidollarsendwidget.h \
+  qt/paymastersendwidget.h \
+  qt/paymasterinvoice.h \
   qt/digidollartransactionswidget.h
 
 QT_RES_FONTS = \
@@ -271,7 +286,8 @@ DIGIBYTE_QT_BASE_CPP = \
   qt/rpcconsole.cpp \
   qt/splashscreen.cpp \
   qt/trafficgraphwidget.cpp \
-  qt/utilitydialog.cpp
+  qt/utilitydialog.cpp \
+  qt/walletasync.cpp
 
 DIGIBYTE_QT_WINDOWS_CPP = qt/winshutdownmonitor.cpp
 
@@ -309,6 +325,17 @@ DIGIBYTE_QT_WALLET_CPP = \
   qt/walletview.cpp \
   qt/ddaddressbookpage.cpp \
   qt/digidollartab.cpp \
+  qt/paymasterproviderviewhelpers.cpp \
+  qt/paymasterprovider_overview.cpp \
+  qt/paymasterprovider_setup.cpp \
+  qt/paymasterprovider_configuration.cpp \
+  qt/paymasterprovider_liquidity.cpp \
+  qt/paymasterprovider_finance.cpp \
+  qt/paymasterprovider_recovery.cpp \
+  qt/paymasterwidget.cpp \
+  qt/paymasterwallet.cpp \
+  qt/paymasterasync.cpp \
+  qt/paymastersendcontroller.cpp \
   qt/digidollarmintwidget.cpp \
   qt/digidollaroverviewwidget.cpp \
   qt/digidollarpositionswidget.cpp \
@@ -316,6 +343,7 @@ DIGIBYTE_QT_WALLET_CPP = \
   qt/digidollarreceivewidget.cpp \
   qt/digidollarredeemwidget.cpp \
   qt/digidollarsendwidget.cpp \
+  qt/paymastersendwidget.cpp \
   qt/digidollartransactionswidget.cpp
 
 DIGIBYTE_QT_CPP = $(DIGIBYTE_QT_BASE_CPP)

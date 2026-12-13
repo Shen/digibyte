@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qt/test/digidollarwidgettests.h>
+#include <qt/test/digidollartestutil.h>
 #include <qt/test/util.h>
 
 #include <consensus/digidollar.h>
@@ -18,11 +19,17 @@
 #include <node/interface_ui.h>
 #include <oracle/bundle_manager.h>
 #include <oracle/mock_oracle.h>
+#include <paymaster/provider.h>
 #include <pow.h>
 #include <primitives/transaction.h>
+#include <rpc/server.h>
 #include <script/interpreter.h>
 #include <qt/clientmodel.h>
+#include <qt/modaloverlay.h>
 #include <qt/optionsmodel.h>
+#include <qt/paymasterconfirmation.h>
+#include <qt/paymasterinvoice.h>
+#include <qt/qrimagewidget.h>
 #include <qt/platformstyle.h>
 #include <qt/paymentserver.h>
 #include <qt/sendcoinsentry.h>
@@ -31,6 +38,8 @@
 #include <qt/digidollaroverviewwidget.h>
 #include <qt/digidollarmintwidget.h>
 #include <qt/digidollarsendwidget.h>
+#include <qt/paymastersendwidget.h>
+#include <qt/digidollarstatus.h>
 #include <qt/digidollarcoincontroldialog.h>
 #include <qt/digidollarreceivewidget.h>
 #include <qt/digidollarreceiverequest.h>
@@ -41,6 +50,7 @@
 #include <qt/ddaddressbookpage.h>
 #include <qt/guiutil.h>
 #include <qt/walletview.h>
+#include <script/standard.h>
 #include <support/allocators/secure.h>
 #include <test/util/setup_common.h>
 #include <timedata.h>
@@ -50,54 +60,82 @@
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
+#include <wallet/walletdb.h>
+
+#include <univalue.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <future>
 #include <memory>
 #include <map>
 #include <optional>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
 
 #include <QApplication>
-#include <QClipboard>
-#include <QFileOpenEvent>
+#include <QAccessible>
+#include <QAbstractButton>
 #include <QColor>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileOpenEvent>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGuiApplication>
+#include <QGridLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHelpEvent>
+#include <QHeaderView>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollArea>
 #include <QRegularExpression>
 #include <QComboBox>
 #include <QProgressBar>
-#include <QListWidget>
+#include <QRadioButton>
 #include <QTableWidget>
+#include <QTranslator>
 #include <QStyleOptionViewItem>
 #include <QTreeWidget>
 #include <QTextDocumentFragment>
 #include <QTextEdit>
-#include <QTemporaryDir>
 #include <QDialogButtonBox>
+#include <QDateTime>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QSignalSpy>
-#include <QStackedWidget>
+#include <QSpinBox>
 #include <QStringList>
 #include <QTabWidget>
+#include <QStackedWidget>
+#include <QListWidget>
+#include <QWheelEvent>
+#include <QWizard>
 #include <QTimer>
+#include <QThread>
+#include <QTemporaryDir>
 #include <QToolTip>
+#include <QtTest/QtTestWidgets>
+#include <QtWidgets/qtestsupport_widgets.h>
 
 using wallet::AddWallet;
 using wallet::CreateMockableWalletDatabase;
@@ -107,42 +145,12 @@ using wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS;
 using wallet::WalletContext;
 using wallet::WalletRescanReserver;
 
+using DigiDollarTest::DigiDollarMiniGUI;
+using DigiDollarTest::SetupDescriptorsWallet;
+using DigiDollarTest::SyncUpWallet;
+
 namespace
 {
-
-void SyncUpWallet(const std::shared_ptr<wallet::CWallet>& wallet, interfaces::Node& node)
-{
-    WalletRescanReserver reserver(*wallet);
-    reserver.reserve();
-    wallet::CWallet::ScanResult result = wallet->ScanForWalletTransactions(
-        Params().GetConsensus().hashGenesisBlock, 0, {}, reserver, true, false);
-    QCOMPARE(result.status, wallet::CWallet::ScanResult::SUCCESS);
-}
-
-std::shared_ptr<wallet::CWallet> SetupDescriptorsWallet(interfaces::Node& node, TestChain100Setup& test, const std::string& wallet_name = "")
-{
-    std::shared_ptr<wallet::CWallet> wallet = std::make_shared<wallet::CWallet>(
-        node.context()->chain.get(), wallet_name, CreateMockableWalletDatabase());
-    wallet->LoadWallet();
-    LOCK(wallet->cs_wallet);
-    wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-    wallet->SetupDescriptorScriptPubKeyMans();
-
-    FlatSigningProvider provider;
-    std::string error;
-    std::unique_ptr<Descriptor> desc = Parse(
-        "combo(" + EncodeSecret(test.coinbaseKey) + ")", provider, error, false);
-    assert(desc);
-    wallet::WalletDescriptor w_desc(std::move(desc), 0, 0, 1, 1);
-    if (!wallet->AddWalletDescriptor(w_desc, provider, "", false)) assert(false);
-    CTxDestination dest = GetDestinationForKey(test.coinbaseKey.GetPubKey(), wallet->m_default_address_type);
-    wallet->SetAddressBook(dest, "", wallet::AddressPurpose::RECEIVE);
-    wallet->SetLastBlockProcessed(105, WITH_LOCK(node.context()->chainman->GetMutex(), 
-        return node.context()->chainman->ActiveChain().Tip()->GetBlockHash()));
-    SyncUpWallet(wallet, node);
-    wallet->SetBroadcastTransactions(true);
-    return wallet;
-}
 
 QString EncodeDigiDollarAddressForNetwork(int network_type)
 {
@@ -231,30 +239,6 @@ void CreateAndProcessOracleQuoteBlock(TestChain100Setup& test, CAmount price_mic
     QVERIFY(Assert(test.m_node.chainman)->ProcessNewBlock(shared_block, true, true, nullptr));
 }
 
-struct DigiDollarMiniGUI {
-public:
-    OptionsModel optionsModel;
-    std::unique_ptr<ClientModel> clientModel;
-    std::unique_ptr<WalletModel> walletModel;
-    std::unique_ptr<const PlatformStyle> platformStyle;
-
-    DigiDollarMiniGUI(interfaces::Node& node) : optionsModel(node) {
-        bilingual_str error;
-        QVERIFY(optionsModel.Init(error));
-        clientModel = std::make_unique<ClientModel>(node, &optionsModel);
-        platformStyle.reset(PlatformStyle::instantiate("other"));
-    }
-
-    void initModelForWallet(interfaces::Node& node, const std::shared_ptr<wallet::CWallet>& wallet)
-    {
-        WalletContext& context = *node.walletLoader().context();
-        AddWallet(context, wallet);
-        walletModel = std::make_unique<WalletModel>(
-            interfaces::MakeWallet(context, wallet), *clientModel, platformStyle.get());
-        RemoveWallet(context, wallet, std::nullopt);
-    }
-};
-
 std::map<uint256, int64_t> MintDescriptorNextIndexes(const wallet::CWallet& wallet)
 {
     LOCK(wallet.cs_wallet);
@@ -266,24 +250,6 @@ std::map<uint256, int64_t> MintDescriptorNextIndexes(const wallet::CWallet& wall
         }
     }
     return indexes;
-}
-
-void TestOverviewWidget(interfaces::Node& node, const std::shared_ptr<wallet::CWallet>& wallet)
-{
-    std::unique_ptr<const PlatformStyle> platformStyle(PlatformStyle::instantiate("other"));
-    DigiDollarMiniGUI mini_gui(node);
-    mini_gui.initModelForWallet(node, wallet);
-
-    DigiDollarOverviewWidget overviewWidget;
-    overviewWidget.setWalletModel(mini_gui.walletModel.get());
-    overviewWidget.setClientModel(mini_gui.clientModel.get());
-
-    QVERIFY(&overviewWidget != nullptr);
-
-    overviewWidget.updateView();
-    overviewWidget.updateBalance();
-    overviewWidget.updateOraclePrice();
-    overviewWidget.updateSystemHealth();
 }
 
 void TestMintWidget(interfaces::Node& node, const std::shared_ptr<wallet::CWallet>& wallet)
@@ -526,6 +492,7 @@ bool SelectCoinControlDialogInput(const COutPoint& outpoint, QString& error)
     return true;
 }
 
+
 } // namespace
 
 void DigiDollarWidgetTests::overviewWidgetTests()
@@ -545,7 +512,277 @@ void DigiDollarWidgetTests::overviewWidgetTests()
     m_node.setContext(&test.m_node);
 
     const std::shared_ptr<wallet::CWallet>& wallet = SetupDescriptorsWallet(m_node, test);
-    TestOverviewWidget(m_node, wallet);
+    // Exercise real status reads even when AppTests was excluded by a filter.
+    // A warmup rejection would not exercise the chainstate-flush lifetime.
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+    DigiDollarOverviewWidget overview;
+    overview.setWalletModel(mini_gui.walletModel.get());
+    overview.setClientModel(mini_gui.clientModel.get());
+    overview.updateView();
+    overview.updateBalance();
+    overview.updateOraclePrice();
+    overview.updateSystemHealth();
+
+    // These reads run on workers that use this fixture's NodeContext. Keep
+    // the widget/models and validation scheduler alive until their callbacks
+    // arrive; discarding a guarded callback does not cancel an in-flight RPC.
+    QTRY_VERIFY(!overview.m_balanceRefreshInFlight &&
+                !overview.m_recentRefreshInFlight &&
+                !overview.m_oracleRefreshInFlight &&
+                !overview.m_healthRefreshInFlight);
+}
+
+void DigiDollarWidgetTests::overviewPaymasterReservationUsesConditionalBalanceBreakdown()
+{
+#ifdef Q_OS_MACOS
+    if (QApplication::platformName() == "minimal") {
+        QWARN("Skipping DigiDollarWidgetTests on mac build with 'minimal' platform set due to Qt bugs.");
+        return;
+    }
+#endif
+    TestChain100Setup test;
+    for (int i = 0; i < 5; ++i) {
+        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    }
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+
+    const std::shared_ptr<wallet::CWallet>& wallet =
+        SetupDescriptorsWallet(m_node, test, "qt-dd-paymaster-balance-breakdown");
+    wallet->EnsureDDWallet();
+    DigiDollarWallet* const dd_wallet = wallet->GetDDWallet();
+    QVERIFY(dd_wallet != nullptr);
+    const COutPoint available{uint256::ONE, 0};
+    const COutPoint carrier{uint256S("02"), 0};
+    dd_wallet->AddDDUTXO(available, 9600);
+    dd_wallet->AddDDUTXO(carrier, 400);
+
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+    DigiDollarOverviewWidget overview;
+    overview.setWalletModel(mini_gui.walletModel.get());
+    overview.show();
+    overview.updateBalance();
+
+    QLabel* available_value = overview.findChild<QLabel*>("ddBalanceValue");
+    QLabel* reserved_label = overview.findChild<QLabel*>("ddPaymasterReservedLabel");
+    QLabel* reserved_value = overview.findChild<QLabel*>("ddPaymasterReservedValue");
+    QLabel* total_label = overview.findChild<QLabel*>("ddWalletTotalLabel");
+    QLabel* total_value = overview.findChild<QLabel*>("ddWalletTotalValue");
+    QVERIFY(available_value != nullptr);
+    QVERIFY(reserved_label != nullptr);
+    QVERIFY(reserved_value != nullptr);
+    QVERIFY(total_label != nullptr);
+    QVERIFY(total_value != nullptr);
+
+    // No reservation means the legacy overview remains byte-for-byte in
+    // structure: no additional balance rows are exposed.
+    QTRY_COMPARE(available_value->text(), QStringLiteral("100.00 $DD"));
+    QVERIFY(reserved_label->isHidden());
+    QVERIFY(reserved_value->isHidden());
+    QVERIFY(total_label->isHidden());
+    QVERIFY(total_value->isHidden());
+
+    DigiDollar::Paymaster::ProviderPoolEntry pool_entry;
+    pool_entry.outpoint = carrier;
+    pool_entry.purpose = DigiDollar::Paymaster::PoolPurpose::OPERATIONAL;
+    pool_entry.asset = DigiDollar::Paymaster::PoolAsset::DD_CARRIER;
+    pool_entry.state = DigiDollar::Paymaster::PoolEntryState::AVAILABLE;
+    pool_entry.carrier_value = DigiDollar::Paymaster::DDCents{400};
+    CKey carrier_key;
+    carrier_key.MakeNewKey(true);
+    TaprootBuilder carrier_builder;
+    carrier_builder.Finalize(XOnlyPubKey{carrier_key.GetPubKey()});
+    pool_entry.script_pub_key =
+        GetScriptForDestination(carrier_builder.GetOutput());
+    pool_entry.confirmation_height = 1;
+    pool_entry.updated_at = 1;
+    wallet::WalletBatch batch{wallet->GetDatabase()};
+    QVERIFY(batch.WritePaymasterProviderPool({pool_entry}));
+
+    // Use a fresh widget so the production five-second refresh throttle does
+    // not mask the state transition under test.
+    DigiDollarOverviewWidget reserved_overview;
+    reserved_overview.setWalletModel(mini_gui.walletModel.get());
+    reserved_overview.show();
+    reserved_overview.updateBalance();
+    available_value = reserved_overview.findChild<QLabel*>("ddBalanceValue");
+    reserved_label = reserved_overview.findChild<QLabel*>("ddPaymasterReservedLabel");
+    reserved_value = reserved_overview.findChild<QLabel*>("ddPaymasterReservedValue");
+    total_label = reserved_overview.findChild<QLabel*>("ddWalletTotalLabel");
+    total_value = reserved_overview.findChild<QLabel*>("ddWalletTotalValue");
+    QVERIFY(available_value != nullptr);
+    QVERIFY(reserved_label != nullptr);
+    QVERIFY(reserved_value != nullptr);
+    QVERIFY(total_label != nullptr);
+    QVERIFY(total_value != nullptr);
+    QTRY_COMPARE(available_value->text(), QStringLiteral("96.00 $DD"));
+    QCOMPARE(reserved_value->text(), QStringLiteral("4.00 $DD"));
+    QCOMPARE(total_value->text(), QStringLiteral("100.00 $DD"));
+    QVERIFY(!reserved_label->isHidden());
+    QVERIFY(!reserved_value->isHidden());
+    QVERIFY(!total_label->isHidden());
+    QVERIFY(!total_value->isHidden());
+
+    // Unknown safety data cannot classify owned funds as a known reservation
+    // or a known zero spendable balance. Keep the independently known total.
+    pool_entry.version = DigiDollar::Paymaster::ProviderPoolEntry::CURRENT_VERSION + 1;
+    QVERIFY(wallet->GetDatabase().MakeBatch()->Write(
+        wallet::DBKeys::PAYMASTER_PROVIDER_POOL,
+        std::vector<DigiDollar::Paymaster::ProviderPoolEntry>{pool_entry}));
+    const auto unavailable = mini_gui.walletModel->getDigiDollarBalanceSummary();
+    QVERIFY(!unavailable.availability_known);
+    QCOMPARE(unavailable.confirmed_total, CAmount{10000});
+    DigiDollarOverviewWidget unavailable_overview;
+    unavailable_overview.setWalletModel(mini_gui.walletModel.get());
+    unavailable_overview.show();
+    unavailable_overview.updateBalance();
+    QTRY_COMPARE(unavailable_overview.findChild<QLabel*>("ddBalanceValue")->text(), QStringLiteral("Unavailable"));
+    QCOMPARE(unavailable_overview.findChild<QLabel*>("ddPaymasterReservedValue")->text(), QStringLiteral("Unavailable"));
+    QCOMPARE(unavailable_overview.findChild<QLabel*>("ddWalletTotalValue")->text(), QStringLiteral("100.00 $DD"));
+    bool balance_returned{false};
+    QString balance_error;
+    mini_gui.walletModel->getDigiDollarBalanceAsync([&](CAmount, QString error) {
+        balance_error = std::move(error);
+        balance_returned = true;
+    });
+    QTRY_VERIFY(balance_returned);
+    QVERIFY(!balance_error.isEmpty());
+}
+
+void DigiDollarWidgetTests::ordinaryDigiDollarActionsPreserveAvailability()
+{
+    TestChain100Setup test;
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+    const auto wallet = SetupDescriptorsWallet(m_node, test, "qt-dd-ordinary-availability");
+    wallet->EnsureDDWallet();
+    auto* const dd_wallet = wallet->GetDDWallet();
+    QVERIFY(dd_wallet != nullptr);
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+    ScopedWalletRegistration registration(*m_node.walletLoader().context(), wallet);
+    const QString recipient = mini_gui.walletModel->getNewDigiDollarAddress("availability-test");
+    QVERIFY(!recipient.isEmpty());
+
+    DigiDollarRedeemWidget redeem;
+    redeem.setWalletModel(mini_gui.walletModel.get());
+    redeem.setClientModel(mini_gui.clientModel.get());
+    redeem.m_positionIdEdit->setText(QString::fromStdString(uint256::ONE.GetHex()));
+    redeem.m_positionFound = true;
+    redeem.m_positionBlocksRemaining = 0;
+    redeem.m_positionDDMinted = 100.0;
+    redeem.m_redeemableAmount = 100.0;
+    redeem.m_amountEdit->setText("100.00");
+
+    // A known zero still means insufficient funds. The same result applies
+    // when owned DD is excluded by a manual lock or the protected pool.
+    const auto check_insufficient = [&] {
+        const auto balances = mini_gui.walletModel->getDigiDollarBalanceSummary();
+        QVERIFY(balances.availability_known);
+        QCOMPARE(balances.available, CAmount{0});
+        const auto sent = mini_gui.walletModel->sendDigiDollar(recipient, 10000);
+        QCOMPARE(sent.status, WalletModel::AmountExceedsBalance);
+        QVERIFY(sent.reasonFailed.contains("Insufficient", Qt::CaseInsensitive));
+        QString error;
+        QVERIFY(!redeem.validateDDBalance(&error));
+        QVERIFY(error.contains("Insufficient", Qt::CaseInsensitive));
+        QVERIFY(redeem.redeemDisabledReason().contains("Insufficient", Qt::CaseInsensitive));
+    };
+    check_insufficient();
+
+    const COutPoint input{uint256::ONE, 1};
+    constexpr CAmount owned{100000};
+    dd_wallet->AddDDUTXO(input, owned);
+    QVERIFY(redeem.validateDDBalance());
+    {
+        LOCK(wallet->cs_wallet);
+        QVERIFY(wallet->LockCoin(input));
+    }
+    check_insufficient();
+    {
+        LOCK(wallet->cs_wallet);
+        QVERIFY(wallet->UnlockCoin(input));
+    }
+
+    DigiDollar::Paymaster::ProviderPoolEntry entry;
+    entry.outpoint = input;
+    entry.purpose = DigiDollar::Paymaster::PoolPurpose::OPERATIONAL;
+    entry.asset = DigiDollar::Paymaster::PoolAsset::DD_CARRIER;
+    entry.state = DigiDollar::Paymaster::PoolEntryState::AVAILABLE;
+    entry.carrier_value = DigiDollar::Paymaster::DDCents{owned};
+    TaprootBuilder builder;
+    builder.Finalize(XOnlyPubKey{test.coinbaseKey.GetPubKey()});
+    entry.script_pub_key = GetScriptForDestination(builder.GetOutput());
+    entry.confirmation_height = 1;
+    entry.updated_at = 1;
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({entry}));
+    check_insufficient();
+    const auto reserved = mini_gui.walletModel->getDigiDollarBalanceSummary();
+    QCOMPARE(reserved.confirmed_total, owned);
+    QCOMPARE(reserved.paymaster_reserved, owned);
+
+    // Corrupt safety classification preserves ownership without claiming a
+    // zero balance, prompting funding, opening confirmation or requesting keys.
+    entry.version = DigiDollar::Paymaster::ProviderPoolEntry::CURRENT_VERSION + 1;
+    QVERIFY(wallet->GetDatabase().MakeBatch()->Write(
+        wallet::DBKeys::PAYMASTER_PROVIDER_POOL,
+        std::vector<DigiDollar::Paymaster::ProviderPoolEntry>{entry}));
+    const auto unavailable = mini_gui.walletModel->getDigiDollarBalanceSummary();
+    QVERIFY(!unavailable.availability_known);
+    QCOMPARE(unavailable.confirmed_total, owned);
+    const auto transaction_count = WITH_LOCK(wallet->cs_wallet, return wallet->mapWallet.size());
+    const auto sent = mini_gui.walletModel->sendDigiDollar(recipient, 10000);
+    QCOMPARE(sent.status, WalletModel::TransactionCreationFailed);
+    QVERIFY(sent.reasonFailed.contains("unavailable", Qt::CaseInsensitive));
+    QVERIFY(!sent.reasonFailed.contains("Insufficient", Qt::CaseInsensitive));
+    QString error;
+    QVERIFY(!redeem.validateDDBalance(&error));
+    QVERIFY(error.contains("unavailable", Qt::CaseInsensitive));
+    QVERIFY(!redeem.redeemDisabledReason().contains("Insufficient", Qt::CaseInsensitive));
+    SecureString passphrase{"qt-dd-unavailable-redemption"};
+    QVERIFY(wallet->EncryptWallet(passphrase));
+    QVERIFY(wallet->IsLocked());
+    mini_gui.walletModel->updateStatus();
+    QSignalSpy unlocks(mini_gui.walletModel.get(), &WalletModel::requireUnlock);
+    QSignalSpy messages(&redeem, &DigiDollarRedeemWidget::message);
+    QSignalSpy completions(&redeem, &DigiDollarRedeemWidget::redemptionCompleted);
+    redeem.m_redeemButton->setEnabled(true); // Simulate an older available observation.
+    redeem.m_redeemButton->click();
+    QCOMPARE(messages.count(), 1);
+    QCOMPARE(messages.at(0).at(0).toString(), QString("Redemption unavailable"));
+    QVERIFY(messages.at(0).at(1).toString().contains("unavailable", Qt::CaseInsensitive));
+    QCOMPARE(unlocks.count(), 0);
+    QVERIFY(wallet->IsLocked());
+    QCOMPARE(completions.count(), 0);
+    QCOMPARE(WITH_LOCK(wallet->cs_wallet, return wallet->mapWallet.size()), transaction_count);
+    redeem.updateRedeemButtons();
+    QVERIFY(!redeem.m_redeemButton->isEnabled());
+    QVERIFY(redeem.m_redeemButton->toolTip().contains("unavailable", Qt::CaseInsensitive));
+    QVERIFY(mini_gui.walletModel->setWalletLocked(false, passphrase));
+    mini_gui.walletModel->updateStatus();
+    QVERIFY(!wallet->IsLocked());
+
+    // A fresh read after repair distinguishes reserved zero from spendable DD
+    // again; the UI does not retain an unavailable observation indefinitely.
+    entry.version = DigiDollar::Paymaster::ProviderPoolEntry::CURRENT_VERSION;
+    QVERIFY(wallet->GetDatabase().MakeBatch()->Write(
+        wallet::DBKeys::PAYMASTER_PROVIDER_POOL,
+        std::vector<DigiDollar::Paymaster::ProviderPoolEntry>{entry}));
+    check_insufficient();
+    QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({}));
+    const auto available = mini_gui.walletModel->getDigiDollarBalanceSummary();
+    QVERIFY(available.availability_known);
+    QCOMPARE(available.available, owned);
+    QVERIFY(redeem.validateDDBalance());
+    redeem.updateRedeemButtons();
+    QVERIFY(redeem.m_redeemButton->isEnabled());
 }
 
 void DigiDollarWidgetTests::watchOnlyDigiDollarBalanceHiddenInWalletModel()
@@ -583,7 +820,9 @@ void DigiDollarWidgetTests::watchOnlyDigiDollarBalanceHiddenInWalletModel()
 
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
-    QCOMPARE(mini_gui.walletModel->getDigiDollarBalance(), 0);
+    const auto balances = mini_gui.walletModel->getDigiDollarBalanceSummary();
+    QVERIFY(balances.availability_known);
+    QCOMPARE(balances.available, CAmount{0});
     QCOMPARE(mini_gui.walletModel->getPendingDigiDollarBalance(), 0);
 }
 
@@ -784,7 +1023,7 @@ void DigiDollarWidgetTests::qtMintStoresDescriptorRecoverableOwnerKey()
     wallet->EnsureDDWallet();
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
-    mini_gui.walletModel->pollBalanceChanged();
+    DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
 
     WalletModel::DigiDollarMintResult result = mini_gui.walletModel->mintDigiDollar(10000, 0);
     QVERIFY2(result.status == WalletModel::OK, result.reasonFailed.toUtf8().constData());
@@ -848,7 +1087,7 @@ void DigiDollarWidgetTests::staleMintUnlockHeightCacheRepairsFromOpReturn()
 
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
-    mini_gui.walletModel->pollBalanceChanged();
+    DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
 
     WalletModel::DigiDollarMintResult result = mini_gui.walletModel->mintDigiDollar(10000, 0);
     QVERIFY2(result.status == WalletModel::OK, result.reasonFailed.toUtf8().constData());
@@ -943,7 +1182,7 @@ void DigiDollarWidgetTests::qtFailedMintAbandonsRejectedDraft()
 
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
-    mini_gui.walletModel->pollBalanceChanged();
+    DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
 
     WalletModel::DigiDollarMintResult result = mini_gui.walletModel->mintDigiDollar(10000, 0);
 
@@ -1012,12 +1251,33 @@ void DigiDollarWidgetTests::sendSuccessDialogDoesNotPromiseNextBlockConfirmation
         12.34);
     const QString plain = QTextDocumentFragment::fromHtml(message).toPlainText();
 
-    QVERIFY2(plain.contains(QStringLiteral("broadcast to the network"), Qt::CaseInsensitive),
+    QVERIFY2(plain.contains(QStringLiteral("submitted for relay"), Qt::CaseInsensitive),
              qPrintable(plain));
+    QVERIFY(!plain.contains(QStringLiteral("broadcast to the network"), Qt::CaseInsensitive));
     QVERIFY2(plain.contains(QStringLiteral("pending"), Qt::CaseInsensitive),
              qPrintable(plain));
     QVERIFY2(!plain.contains(QStringLiteral("will be confirmed in the next block"), Qt::CaseInsensitive),
              qPrintable(plain));
+
+    const QString txid(64, QLatin1Char('a'));
+    const QString saved = sendWidget.savedTransferMessageForTesting(txid);
+    QVERIFY(saved.contains(txid));
+    QVERIFY(saved.contains(QStringLiteral("saved the signed transfer locally")));
+    QVERIFY(!saved.contains(QStringLiteral("broadcast to the network")));
+    const QString confirmed = sendWidget.successMessageForTesting(txid, 12.34, true);
+    QVERIFY(confirmed.contains(QStringLiteral("payment confirmed")));
+    QVERIFY(!confirmed.contains(QStringLiteral("pending")));
+    QVERIFY(confirmed.contains(txid));
+    sendWidget.setPrivacy(true);
+    QVERIFY(!sendWidget.savedTransferMessageForTesting(txid).contains(txid));
+    const auto submitted = sendWidget.successMessageForTesting(txid, 12.34, false);
+    QVERIFY(submitted.contains(QStringLiteral("submitted for relay")));
+    QVERIFY(!submitted.contains(txid));
+    QVERIFY(!submitted.contains(QStringLiteral("12")));
+    const QString hidden = sendWidget.successMessageForTesting(txid, 12.34, true);
+    QVERIFY(hidden.contains(QStringLiteral("payment confirmed")));
+    QVERIFY(!hidden.contains(txid));
+    QVERIFY(!hidden.contains(QStringLiteral("12")));
 }
 
 void DigiDollarWidgetTests::sendWidgetCoinControlLabelsMirrorDgb()
@@ -1136,6 +1396,17 @@ void DigiDollarWidgetTests::sendWidgetCoinControlDialogSelectionFeedsSend()
 
     const QString recipient = mini_gui.walletModel->getNewDigiDollarAddress(QStringLiteral("qt-selected-input-send"));
     QVERIFY(!recipient.isEmpty());
+
+    // Exercise upstream's ordinary-send preflight explicitly; the fork also
+    // offers Paymaster modes and waits for the first cached DGB balance.
+    auto* fee_mode = sendWidget.findChild<QComboBox*>("paymasterFeeMode");
+    QVERIFY(fee_mode != nullptr);
+    const int direct_mode = fee_mode->findData(QStringLiteral("dgb"));
+    QVERIFY(direct_mode >= 0);
+    fee_mode->setCurrentIndex(direct_mode);
+    DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
+    QVERIFY(mini_gui.walletModel->getSpendableDGBBalance() && *mini_gui.walletModel->getSpendableDGBBalance() > 0);
+    sendWidget.setAvailableDigiDollarBalanceForTesting(12500);
 
     // Reject unusable selected inputs before offering confirmation or unlock.
     auto* address_edit = sendWidget.findChild<QLineEdit*>("addressEdit");
@@ -1320,7 +1591,118 @@ void DigiDollarWidgetTests::positionsWidgetHiddenDoesNotPollWallet()
     positionsWidget.show();
     QCoreApplication::processEvents();
     positionsWidget.updateView();
-    QCOMPARE(table->rowCount(), 1);
+    // History reconstruction is intentionally asynchronous so that a busy
+    // wallet can never freeze navigation or painting on Qt's event thread.
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
+}
+
+void DigiDollarWidgetTests::positionsWidgetRefreshLifecycle_data()
+{
+    QTest::addColumn<QString>("action");
+    for (const auto* action : {"refresh", "privacy", "hide", "rebind", "detach", "destroy", "chain"}) {
+        QTest::newRow(action) << QString::fromLatin1(action);
+    }
+}
+
+void DigiDollarWidgetTests::positionsWidgetRefreshLifecycle()
+{
+    QFETCH(QString, action);
+    TestChain100Setup test;
+    for (int i = 0; i < 5; ++i) {
+        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    }
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+    const auto wallet = SetupDescriptorsWallet(m_node, test, "vault-old");
+    AddMockDigiDollarPosition(wallet, uint256::ONE, 10000, 300 * COIN, 1, 100);
+    const auto other_wallet = SetupDescriptorsWallet(m_node, test, "vault-new");
+    const uint256 other_id = uint256S("02");
+    AddMockDigiDollarPosition(other_wallet, other_id, 20000, 600 * COIN, 1, 100);
+    DigiDollarMiniGUI gui(m_node), other_gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    other_gui.initModelForWallet(m_node, other_wallet);
+    auto vault = std::make_unique<DigiDollarPositionsWidget>();
+    vault->setWalletModel(gui.walletModel.get());
+    vault->setClientModel(gui.clientModel.get());
+    auto* table = vault->findChild<QTableWidget*>("positionsTable");
+    QVERIFY(table);
+
+    // Hold a real Core lock across first show, repeated refreshes and the
+    // lifecycle change. A watchdog bounds a regression without hanging CI.
+    std::promise<void> acquired, release;
+    auto released = release.get_future();
+    bool timed_out{false};
+    std::thread holder([&] {
+        LOCK(action == "chain" ? cs_main : wallet->cs_wallet);
+        acquired.set_value();
+        timed_out = released.wait_for(std::chrono::milliseconds{1000}) != std::future_status::ready;
+    });
+    acquired.get_future().wait();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    vault->show();
+    vault->updateView();
+    QPointer<QThread> worker = vault->m_refresh_thread;
+    // No assertions until the held Core lock has been released and joined.
+    auto finished = worker ? std::make_unique<QSignalSpy>(worker, &QThread::finished) : nullptr;
+    for (int i = 0; i < 20; ++i) vault->invalidatePositions();
+    const bool same_worker = worker && vault->m_refresh_thread == worker;
+    bool heartbeat{false};
+    QTimer::singleShot(0, [&] { heartbeat = true; });
+    QCoreApplication::processEvents();
+    if (action == "privacy") vault->setPrivacy(true);
+    if (action == "hide") vault->hide();
+    if (action == "rebind") vault->setWalletModel(other_gui.walletModel.get());
+    if (action == "detach" || action == "destroy") {
+        vault->setWalletModel(nullptr);
+        gui.walletModel.reset();
+    }
+    if (action == "destroy") vault.reset();
+    const qint64 duration = elapsed.elapsed();
+    release.set_value();
+    holder.join();
+    QVERIFY2(!timed_out, qPrintable(QStringLiteral("Vault %1 blocked Qt for %2 ms").arg(action).arg(duration)));
+    QVERIFY(heartbeat);
+    QVERIFY(same_worker);
+    QVERIFY(finished);
+    QTRY_COMPARE_WITH_TIMEOUT(finished->count(), 1, 5000);
+    qInfo("Vault %s remained responsive with Core locked (%lld ms)", qPrintable(action), duration);
+    if (action == "destroy") return;
+    QTRY_VERIFY_WITH_TIMEOUT(!vault->m_refresh_thread, 5000);
+    if (action == "detach") {
+        QCOMPARE(table->rowCount(), 0);
+        return;
+    }
+    if (action == "privacy" || action == "hide") {
+        QCOMPARE(table->rowCount(), 0);
+        if (action == "privacy") {
+            QVERIFY(!table->isVisible());
+            QVERIFY(vault->m_statusLabel->text().contains("Privacy mode"));
+            vault->setPrivacy(false);
+        } else {
+            vault->show();
+            vault->updateView();
+        }
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
+    QCOMPARE(table->item(0, DigiDollarPositionsWidget::COL_POSITION_ID)->text(),
+             QString::fromStdString((action == "rebind" ? other_id : uint256::ONE).GetHex()));
+    QTRY_VERIFY_WITH_TIMEOUT(!vault->m_refresh_thread, 5000);
+
+    // Rendering an existing snapshot must not re-read signing state per row.
+    std::promise<void> paint_acquired, paint_release;
+    auto paint_released = paint_release.get_future();
+    std::thread paint_holder([&] {
+        LOCK(action == "rebind" ? other_wallet->cs_wallet : wallet->cs_wallet);
+        paint_acquired.set_value();
+        timed_out = paint_released.wait_for(std::chrono::milliseconds{1000}) != std::future_status::ready;
+    });
+    paint_acquired.get_future().wait();
+    vault->populatePositionsTable();
+    paint_release.set_value();
+    paint_holder.join();
+    QVERIFY2(!timed_out, "Vault row rendering re-entered the wallet");
 }
 
 void DigiDollarWidgetTests::positionsWidgetInitialLoadNotThrottled()
@@ -1354,7 +1736,7 @@ void DigiDollarWidgetTests::positionsWidgetInitialLoadNotThrottled()
 
     QTableWidget* table = positionsWidget.findChild<QTableWidget*>("positionsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
 }
 
 void DigiDollarWidgetTests::positionsWidgetHealthUsesMicroUsdOraclePrice()
@@ -1391,7 +1773,7 @@ void DigiDollarWidgetTests::positionsWidgetHealthUsesMicroUsdOraclePrice()
 
     QTableWidget* table = positionsWidget.findChild<QTableWidget*>("positionsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
 
     QWidget* healthWidget = table->cellWidget(0, DigiDollarPositionsWidget::COL_HEALTH);
     QVERIFY(healthWidget != nullptr);
@@ -1434,7 +1816,7 @@ void DigiDollarWidgetTests::positionsWidgetDisablesRedeemForPrivateKeyDisabledWa
 
     QTableWidget* table = positionsWidget.findChild<QTableWidget*>("positionsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
 
     QPushButton* redeemButton = qobject_cast<QPushButton*>(
         table->cellWidget(0, DigiDollarPositionsWidget::COL_ACTIONS));
@@ -1485,7 +1867,7 @@ void DigiDollarWidgetTests::positionsWidgetEnablesRedeemForLockedEncryptedWallet
 
     QTableWidget* table = positionsWidget.findChild<QTableWidget*>("positionsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
 
     QPushButton* redeemButton = qobject_cast<QPushButton*>(
         table->cellWidget(0, DigiDollarPositionsWidget::COL_ACTIONS));
@@ -1633,6 +2015,12 @@ void DigiDollarWidgetTests::redeemWidgetButtonStateInsufficientDDBalance()
 
     const std::shared_ptr<wallet::CWallet>& wallet = SetupDescriptorsWallet(m_node, test, "qt-dd-redeem-insufficient");
     AddMockDigiDollarPosition(wallet, uint256::ONE, 10000, 300 * COIN, 1, 100);
+    DigiDollarWallet* dd_wallet = wallet->GetDDWallet();
+    QVERIFY(dd_wallet != nullptr);
+    // The position helper also creates its DD token UTXO. Simulate that token
+    // having been transferred away while the collateral position remains.
+    dd_wallet->RemoveDDUTXO(COutPoint(uint256::ONE, 1));
+    QCOMPARE(dd_wallet->GetTotalDDBalance(), 0);
 
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
@@ -1940,7 +2328,9 @@ void DigiDollarWidgetTests::redeemWidgetRefreshesWhenWalletUnlocks()
     QCoreApplication::processEvents();
 
     QCOMPARE(redeemWidget.m_positionBlocksRemaining, int64_t{0});
-    QCOMPARE(mini_gui.walletModel->getDigiDollarBalance(), CAmount{100000000});
+    const auto balances = mini_gui.walletModel->getDigiDollarBalanceSummary();
+    QVERIFY(balances.availability_known);
+    QCOMPARE(balances.available, CAmount{100000000});
     QVERIFY2(redeemWidget.validateAmount(), "unlock-refresh amount should validate");
     QVERIFY2(redeemWidget.validateRedeemable(), "unlock-refresh position should be redeemable");
     QVERIFY2(redeemWidget.validateDDBalance(), "unlock-refresh DD balance should cover redemption");
@@ -2198,14 +2588,18 @@ void DigiDollarWidgetTests::redeemWidgetCanonicalHealthDoesNotRequireCirculating
         ~RemoveTestWallet() { RemoveWallet(context, wallet, std::nullopt); }
     } remove_wallet{context, wallet};
 
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
     const UniValue params(UniValue::VARR);
     bool supply_unavailable{false};
+    std::string supply_diagnostic{"Legacy token change must leave circulating supply unavailable; "};
     try {
-        mini_gui.walletModel->executeRpc("getdigidollarstats", params);
+        const UniValue stats = mini_gui.walletModel->executeRpc("getdigidollarstats", params);
+        supply_diagnostic += "RPC result: " + stats.write();
     } catch (const UniValue& error) {
         supply_unavailable = error["message"].get_str().find("invalid creating token metadata") != std::string::npos;
+        supply_diagnostic += "RPC error: " + error.write();
     }
-    QVERIFY2(supply_unavailable, "Legacy token change must leave circulating supply unavailable");
+    QVERIFY2(supply_unavailable, supply_diagnostic.c_str());
     const auto protection = mini_gui.walletModel->executeRpc("getprotectionstatus", params);
     QVERIFY(protection["next_block_health"]["ready"].get_bool());
     QVERIFY(protection["next_block_health"]["health_percentage"].getInt<int>() >= 100);
@@ -2514,9 +2908,11 @@ void DigiDollarWidgetTests::mintWidgetPreservesEncryptedWalletUnlockFlow()
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
     mini_gui.walletModel->startPollBalance();
+    DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
     const CAmount funded_balance = mini_gui.walletModel->wallet().getBalances().balance;
     QVERIFY(funded_balance > 0);
-    QCOMPARE(mini_gui.walletModel->getAvailableDGBBalance(), funded_balance);
+    QVERIFY(mini_gui.walletModel->getSpendableDGBBalance().has_value());
+    QCOMPARE(*mini_gui.walletModel->getSpendableDGBBalance(), funded_balance);
     const CAmount required_collateral = mini_gui.walletModel->calculateRequiredCollateral(10000, 0);
     QVERIFY(required_collateral > 0);
     QVERIFY(funded_balance >= required_collateral);
@@ -2571,6 +2967,54 @@ void DigiDollarWidgetTests::mintWidgetPreservesEncryptedWalletUnlockFlow()
     QVERIFY(wallet->IsLocked());
     QCOMPARE(unlocks.count(), 2);
     QVERIFY(MintDescriptorNextIndexes(*wallet) == before);
+    // Availability can become unknown during an accepted unlock, after both
+    // confirmations. Revalidate before asking WalletModel to construct a mint.
+    auto& database = wallet::GetMockableDatabase(*wallet);
+    const std::string pool_key{wallet::DBKeys::PAYMASTER_PROVIDER_POOL};
+    const bool pool_existed = database.MakeBatch()->Exists(pool_key);
+    std::vector<DigiDollar::Paymaster::ProviderPoolEntry> intact_pool;
+    if (pool_existed) QVERIFY(wallet::WalletBatch{database}.ReadPaymasterProviderPool(intact_pool));
+    const auto before_corruption = database.m_records;
+    wallet::MockableData after_corruption;
+    bool injected{false};
+    const auto lose_availability = connect(mini_gui.walletModel.get(), &WalletModel::requireUnlock, [&] {
+        injected = database.MakeBatch()->Write(pool_key, std::string{"corrupt"});
+        if (!injected) {
+            widget.setWalletModel(nullptr);
+            QFAIL("Could not inject unknown availability during unlock");
+        }
+        mini_gui.walletModel->updateTransaction();
+        DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
+        if (mini_gui.walletModel->getSpendableDGBBalance()) {
+            widget.setWalletModel(nullptr);
+            QFAIL("Availability snapshot did not become unknown during unlock");
+        }
+        after_corruption = database.m_records;
+    });
+    confirmation_titles.clear();
+    confirm.start(0);
+    QVERIFY(QMetaObject::invokeMethod(&widget, "onMintClicked", Qt::DirectConnection));
+    confirm.stop();
+    disconnect(lose_availability);
+    QVERIFY(injected);
+    QCOMPARE(confirmation_titles.size(), 2);
+    QCOMPARE(unlocks.count(), 3);
+    QCOMPARE(messages.count(), 1);
+    QVERIFY(messages.at(0).at(1).toString().contains("unknown"));
+    QVERIFY(wallet->IsLocked());
+    QVERIFY(database.m_records == after_corruption);
+    QVERIFY(MintDescriptorNextIndexes(*wallet) == before);
+    QCOMPARE(wallet->mapWallet.size(), transaction_count);
+    QVERIFY(!wallet::WalletBatch{database}.WritePaymasterProviderPool({}));
+    if (pool_existed) {
+        QVERIFY(database.MakeBatch()->Write(pool_key, intact_pool));
+    } else {
+        QVERIFY(database.MakeBatch()->Erase(pool_key));
+    }
+    QVERIFY(database.m_records == before_corruption);
+    mini_gui.walletModel->updateTransaction();
+    DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
+    QVERIFY(mint_button->isEnabled());
 }
 
 void DigiDollarWidgetTests::transactionsWidgetTests()
@@ -2742,7 +3186,7 @@ void DigiDollarWidgetTests::transactionsWidgetExportTests()
     QVERIFY2(!timed_out, "The export dialogs did not finish");
 
     QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
     const QString csv = QString::fromUtf8(file.readAll());
     QVERIFY2(!csv.contains("$DD"), qPrintable(csv));
     QVERIFY(csv.contains("\"123.45\""));
@@ -2801,7 +3245,7 @@ void DigiDollarWidgetTests::datesFollowComputerLocale()
     history.updateView();
     auto* history_table = history.findChild<QTableWidget*>();
     QVERIFY(history_table);
-    QCOMPARE(history_table->rowCount(), 3);
+    QTRY_COMPARE_WITH_TIMEOUT(history_table->rowCount(), 3, 5000);
     QCoreApplication::processEvents();
     dateFits(history_table, 0);
     for (int row = 0; row < 3; ++row) {
@@ -2816,7 +3260,7 @@ void DigiDollarWidgetTests::datesFollowComputerLocale()
     overview.updateView();
     auto* recent = overview.findChild<QListWidget*>("transactionsList");
     QVERIFY(recent);
-    QCOMPARE(recent->count(), 3);
+    QTRY_COMPARE_WITH_TIMEOUT(recent->count(), 3, 5000);
     for (int row = 0; row < 3; ++row) {
         const auto labels = recent->itemWidget(recent->item(row))->findChildren<QLabel*>();
         QCOMPARE(labels.at(4)->text(), locale.toString(QDateTime::fromSecsSinceEpoch(timestamps[2 - row]).date(), QLocale::ShortFormat));
@@ -2841,7 +3285,7 @@ void DigiDollarWidgetTests::datesFollowComputerLocale()
     receive.updateRecentRequests();
     auto* requests = receive.findChild<QTableWidget*>("requestsTable");
     QVERIFY(requests);
-    QCOMPARE(requests->rowCount(), 3);
+    QTRY_COMPARE(requests->rowCount(), 3);
     for (const auto order : {Qt::AscendingOrder, Qt::DescendingOrder}) {
         requests->sortItems(0, order);
         receive.updateRecentRequests();
@@ -2928,64 +3372,137 @@ void DigiDollarWidgetTests::mintValidationUpdatesOnBalanceChange()
         return;
     }
 #endif
+    using namespace DigiDollar::Paymaster;
     TestChain100Setup test;
-    for (int i = 0; i < 5; ++i) {
-        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
-    }
-    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
-    test.m_node.wallet_loader = wallet_loader.get();
+    for (int i = 0; i < 5; ++i) test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    auto loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = loader.get();
     m_node.setContext(&test.m_node);
-
-    const std::shared_ptr<wallet::CWallet>& wallet = SetupDescriptorsWallet(m_node, test);
-
-    DigiDollarMiniGUI mini_gui(m_node);
-    mini_gui.initModelForWallet(m_node, wallet);
-
-    DigiDollarMintWidget mintWidget;
-    mintWidget.setWalletModel(mini_gui.walletModel.get());
-    mintWidget.setClientModel(mini_gui.clientModel.get());
-    mintWidget.show();
-
-    // Set an amount in the mint field to trigger validation
-    QLineEdit* amountEdit = mintWidget.findChild<QLineEdit*>("amountEdit");
-    QVERIFY(amountEdit != nullptr);
-    amountEdit->setText("1.00");
-
-    // Get the warning label
-    QLabel* warningLabel = mintWidget.findChild<QLabel*>("amountWarningLabel");
-    QVERIFY(warningLabel != nullptr);
-
-    // Force a collateral calculation and validation cycle
-    mintWidget.updateView();
-
-    // Capture the current validation state (stylesheet) before balance update
-    QString styleBefore = amountEdit->styleSheet();
-
-    // Now simulate a balance change (as if DGB arrived) by calling updateBalance()
-    // This is the exact path that fires when the wallet receives new DGB
-    mintWidget.updateBalance();
-
-    // After updateBalance(), the validation state should have been re-evaluated.
-    // The key assertion: updateBalance() must trigger updateAmountValidation().
-    // We verify this by checking that the warning label visibility or amount edit
-    // stylesheet was re-evaluated (not stale).
-    //
-    // Since updateBalance() now calls updateAmountValidation() + updateMintButton(),
-    // the validation state should reflect the current balance, not a cached state.
-    QString styleAfter = amountEdit->styleSheet();
-
-    // In a test environment with no oracle price, both states may show the same
-    // warning. The critical test is that updateBalance() doesn't crash and does
-    // call through to updateAmountValidation(). We verify the label exists and
-    // the stylesheet was set (non-empty means validation ran).
-    QVERIFY2(!styleAfter.isEmpty() || amountEdit->text().isEmpty(),
-             "Amount validation should run after updateBalance() — stylesheet should be set when amount is entered");
-
-    // Verify the warning label is in a consistent state (visible with text, or hidden)
-    if (warningLabel->isVisible()) {
-        QVERIFY2(!warningLabel->text().isEmpty(),
-                 "If warning label is visible after balance update, it should have text");
+    const auto wallet = SetupDescriptorsWallet(m_node, test, "mint-availability");
+    CMutableTransaction funding;
+    {
+        // Isolated display fixture: a protected-capable taproot output and a
+        // small free output. No transaction is funded or signed by this test.
+        LOCK(wallet->cs_wallet);
+        wallet->mapWallet.clear();
+        wallet->MarkDirty();
+        const auto address = wallet->GetNewDestination(OutputType::BECH32M, "mint availability");
+        QVERIFY(address);
+        funding.vin.emplace_back(COutPoint{uint256::ONE, 0});
+        funding.vout.emplace_back(10000 * COIN, GetScriptForDestination(*address));
+        funding.vout.emplace_back(10 * COIN, GetScriptForDestination(*address));
+        QVERIFY(wallet->AddToWallet(MakeTransactionRef(funding),
+            wallet::TxStateConfirmed{wallet->GetLastBlockHash(), wallet->GetLastBlockHeight(), 0}));
     }
+    struct MockPriceGuard {
+        MockOracleManager& mock{MockOracleManager::GetInstance()};
+        CAmount price{mock.GetCurrentPrice()};
+        bool enabled{mock.IsEnabled()};
+        ~MockPriceGuard() { mock.SetMockPrice(price); mock.SetEnabled(enabled); }
+    } price_guard;
+    price_guard.mock.SetEnabled(true);
+    price_guard.mock.SetMockPrice(500000);
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    auto& model = *gui.walletModel;
+    DigiDollarMintWidget mint;
+    auto* available = mint.findChild<QLabel*>("availableDGBValue");
+    QVERIFY(available);
+    QCOMPARE(available->text(), QStringLiteral("Unavailable"));
+    mint.setWalletModel(&model);
+    mint.setClientModel(gui.clientModel.get());
+    mint.show();
+    mint.updateView();
+    auto* amount = mint.findChild<QLineEdit*>("amountEdit");
+    auto* warning = mint.findChild<QLabel*>("amountWarningLabel");
+    auto* button = mint.findChild<QPushButton*>("mintButton");
+    QVERIFY(amount && available && warning && button);
+    amount->setText("100.00");
+    QVERIFY(!model.getSpendableDGBBalance());
+    QCOMPARE(available->text(), QStringLiteral("Unavailable"));
+    QVERIFY(!button->isEnabled());
+    QVERIFY(warning->text().contains("unknown"));
+    const auto poll = [&] {
+        model.updateTransaction();
+        DigiDollarTest::SyncDGBBalance(model);
+    };
+    poll();
+    const CAmount ownership = model.getCachedBalance().balance;
+    QCOMPARE(ownership, 10010 * COIN);
+    QCOMPARE(available->text(), QStringLiteral("10010.00000000 DGB"));
+    QVERIFY(button->isEnabled());
+    QVERIFY(warning->isHidden());
+    ProviderPoolEntry entry;
+    entry.outpoint = COutPoint{funding.GetHash(), 0};
+    entry.purpose = PoolPurpose::OPERATIONAL;
+    entry.script_pub_key = funding.vout[0].scriptPubKey;
+    entry.dgb_value = DGBSatoshis{funding.vout[0].nValue};
+    entry.updated_at = 1;
+    const COutPoint other{funding.GetHash(), 1};
+    for (bool manual : {false, true}) {
+        if (manual) QVERIFY(model.wallet().lockCoin(entry.outpoint, false));
+        else QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({entry}));
+        poll();
+        QCOMPARE(model.getCachedBalance().balance, ownership);
+        QCOMPARE(available->text(), QStringLiteral("10.00000000 DGB"));
+        QVERIFY(!button->isEnabled());
+        QVERIFY(warning->text().contains("Insufficient DGB"));
+        QVERIFY(!amount->styleSheet().isEmpty());
+        QVERIFY(model.wallet().lockCoin(other, false));
+        poll();
+        QVERIFY(model.getSpendableDGBBalance().has_value());
+        QCOMPARE(*model.getSpendableDGBBalance(), CAmount{0});
+        QCOMPARE(available->text(), QStringLiteral("0.00000000 DGB"));
+        QVERIFY(!button->isEnabled());
+        QVERIFY(model.wallet().unlockCoin(other));
+        if (manual) QVERIFY(model.wallet().unlockCoin(entry.outpoint));
+        else QVERIFY(wallet::WalletBatch{wallet->GetDatabase()}.WritePaymasterProviderPool({}));
+        poll();
+        QVERIFY(button->isEnabled());
+    }
+    QSignalSpy messages(&mint, &DigiDollarMintWidget::message);
+    auto& database = dynamic_cast<wallet::MockableDatabase&>(wallet->GetDatabase());
+    std::vector<ProviderPoolEntry> intact_pool;
+    QVERIFY(wallet::WalletBatch{database}.ReadPaymasterProviderPool(intact_pool));
+    QVERIFY(database.MakeBatch()->Write(std::string{wallet::DBKeys::PAYMASTER_PROVIDER_POOL}, std::string{"corrupt"}));
+    poll();
+    QCOMPARE(model.getCachedBalance().balance, ownership);
+    QCOMPARE(available->text(), QStringLiteral("Unavailable"));
+    QVERIFY(warning->text().contains("unknown"));
+    QVERIFY(!button->isEnabled());
+    mint.setPrivacy(true);
+    QCOMPARE(available->text(), QStringLiteral("Unavailable"));
+    mint.setPrivacy(false);
+    const auto before = database.m_records;
+    const auto descriptors = MintDescriptorNextIndexes(*wallet);
+    QVERIFY(QMetaObject::invokeMethod(&mint, "onMintClicked", Qt::DirectConnection));
+    QCOMPARE(messages.count(), 1);
+    QVERIFY(messages.at(0).at(1).toString().contains("unknown"));
+    QVERIFY(database.m_records == before);
+    QVERIFY(MintDescriptorNextIndexes(*wallet) == descriptors);
+    QVERIFY(!wallet::WalletBatch{database}.WritePaymasterProviderPool({}));
+    QVERIFY(database.MakeBatch()->Write(std::string{wallet::DBKeys::PAYMASTER_PROVIDER_POOL}, intact_pool));
+    poll();
+    QVERIFY(button->isEnabled());
+    {
+        const auto other_wallet = SetupDescriptorsWallet(m_node, test, "mint-availability-other");
+        DigiDollarMiniGUI other_gui(m_node);
+        other_gui.initModelForWallet(m_node, other_wallet);
+        DigiDollarTest::SyncDGBBalance(*other_gui.walletModel);
+        mint.setWalletModel(other_gui.walletModel.get());
+        const QString expected = available->text();
+        QVERIFY(expected != QStringLiteral("Unavailable"));
+        available->setText("old-wallet-signal");
+        Q_EMIT model.dgbBalanceChanged(model.getCachedBalance());
+        QCOMPARE(available->text(), QStringLiteral("old-wallet-signal"));
+        Q_EMIT other_gui.walletModel->dgbBalanceChanged(other_gui.walletModel->getCachedBalance());
+        QCOMPARE(available->text(), expected);
+    }
+    // Destruction of the selected model clears availability and the Mint gate.
+    QCOMPARE(available->text(), QStringLiteral("Unavailable"));
+    QVERIFY(!button->isEnabled());
+    mint.setWalletModel(&model);
+    QVERIFY(button->isEnabled());
 }
 
 // Regression test for the RC30/RC31 DD balance-refresh bug class: while the
@@ -3030,6 +3547,640 @@ void DigiDollarWidgetTests::ddTabRefreshesBalancesOnWalletSignal()
     QCOMPARE(availableDGBValue->text(), expected);
 }
 
+// A DD history request runs outside the GUI thread, but it can legitimately
+// hold cs_wallet while it builds its wallet-owned transaction snapshot. Hidden
+// DigiDollar pages must therefore not perform synchronous wallet reads when a
+// generic refresh or balance signal arrives. Before this regression fix both
+// paths below waited for the lock and froze all navigation after a Paymaster
+// transfer until history processing finished.
+void DigiDollarWidgetTests::ddTabRefreshDoesNotWaitForBusyWallet()
+{
+#ifdef Q_OS_MACOS
+    if (QApplication::platformName() == "minimal") {
+        QWARN("Skipping DigiDollarWidgetTests on mac build with 'minimal' platform set due to Qt bugs.");
+        return;
+    }
+#endif
+    TestChain100Setup test;
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    for (int i = 0; i < 5; ++i) {
+        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    }
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+
+    const std::shared_ptr<wallet::CWallet>& wallet = SetupDescriptorsWallet(m_node, test);
+    // Without this backend Send DD's balance getter returns before taking
+    // cs_wallet, so a navigation-only fixture misses the reported freeze.
+    wallet->EnsureDDWallet();
+    QVERIFY(wallet->GetDDWallet() != nullptr);
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+
+    DigiDollarTab tab(mini_gui.platformStyle.get());
+    tab.setWalletModel(mini_gui.walletModel.get());
+    tab.setClientModel(mini_gui.clientModel.get());
+    tab.show();
+
+    QTabWidget* tabs = tab.findChild<QTabWidget*>("digiDollarSubTabs");
+    QVERIFY(tabs != nullptr);
+    tabs->setCurrentIndex(6); // Transactions uses the asynchronous history path.
+    QCoreApplication::processEvents();
+
+    bool watchdog_fired{false};
+    const auto whileWalletBusy = [&](const std::function<void()>& gui_action, RecursiveMutex* mutex = nullptr) {
+        watchdog_fired = false;
+        std::promise<void> lock_acquired;
+        std::future<void> ready = lock_acquired.get_future();
+        std::mutex gate_mutex;
+        std::condition_variable gate;
+        bool release_lock{false};
+
+        std::thread lock_holder([&] {
+            LOCK(mutex ? *mutex : wallet->cs_wallet);
+            lock_acquired.set_value();
+            std::unique_lock<std::mutex> lock{gate_mutex};
+            gate.wait(lock, [&] { return release_lock; });
+        });
+        ready.wait();
+
+        // The watchdog makes the pre-fix failure finite: a blocking GUI action
+        // is released after 500 ms instead of deadlocking the test process.
+        std::thread watchdog([&] {
+            std::unique_lock<std::mutex> lock{gate_mutex};
+            if (!gate.wait_for(lock, std::chrono::milliseconds{500}, [&] { return release_lock; })) {
+                watchdog_fired = true;
+                release_lock = true;
+                lock.unlock();
+                gate.notify_all();
+            }
+        });
+
+        QElapsedTimer elapsed;
+        elapsed.start();
+        gui_action();
+        const qint64 duration_ms = elapsed.elapsed();
+
+        {
+            std::lock_guard<std::mutex> lock{gate_mutex};
+            release_lock = true;
+        }
+        gate.notify_all();
+        lock_holder.join();
+        watchdog.join();
+        return duration_ms;
+    };
+
+    const qint64 view_refresh_ms = whileWalletBusy([&] { tab.updateView(); });
+    QVERIFY2(view_refresh_ms < 200,
+             qPrintable(QStringLiteral("Refreshing the visible DD tab waited %1 ms for cs_wallet")
+                            .arg(view_refresh_ms)));
+
+    // Reproduce the reported interaction rather than only calling the target
+    // widget directly: move away from Transactions, hold cs_wallet as a
+    // just-completed Paymaster operation may do, then click Transactions.
+    tabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    const qint64 transaction_switch_ms = whileWalletBusy([&] {
+        tabs->setCurrentIndex(6);
+    });
+    QVERIFY2(transaction_switch_ms < 200,
+             qPrintable(QStringLiteral("Switching from Send DD to DD Transactions waited %1 ms for cs_wallet")
+                            .arg(transaction_switch_ms)));
+
+    // Receive DD also refreshes after currentChanged, on a queued GUI event.
+    // Process that event while the wallet remains busy so the test covers the
+    // actual read rather than only measuring how quickly Qt selects the tab.
+    tabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    const qint64 receive_switch_ms = whileWalletBusy([&] {
+        tabs->setCurrentIndex(2);
+        QCoreApplication::processEvents();
+    });
+    QVERIFY2(receive_switch_ms < 200,
+             qPrintable(QStringLiteral("Opening Receive DD blocked the GUI for %1 ms")
+                            .arg(receive_switch_ms)));
+    qInfo("Opening Receive DD with cs_wallet held returned in %lld ms", receive_switch_ms);
+
+    const qint64 send_switch_ms = whileWalletBusy([&] {
+        tabs->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+    });
+    QVERIFY2(!watchdog_fired,
+             qPrintable(QStringLiteral("Opening Send DD waited for cs_wallet (%1 ms)").arg(send_switch_ms)));
+    qInfo("Opening Send DD with cs_wallet held returned in %lld ms", send_switch_ms);
+
+    bool cold_balance_pending{false};
+    const qint64 cold_send_ms = whileWalletBusy([&] {
+        DigiDollarSendWidget cold_send(mini_gui.platformStyle.get());
+        cold_send.setWalletModel(mini_gui.walletModel.get());
+        cold_send.updateView();
+        cold_send.updateBalance(); // Coalesce refreshes while the first read waits.
+        cold_balance_pending = cold_send.findChild<QLabel*>("availableBalanceValue")->text() == QStringLiteral("Loading…") &&
+            !cold_send.findChild<QPushButton*>("useAvailableBalanceButton")->isEnabled();
+    });
+    QVERIFY2(!watchdog_fired,
+             qPrintable(QStringLiteral("Binding Send DD waited for cs_wallet (%1 ms)").arg(cold_send_ms)));
+    QVERIFY(cold_balance_pending);
+
+    const qint64 vault_switch_ms = whileWalletBusy([&] {
+        tabs->setCurrentIndex(5);
+        QCoreApplication::processEvents();
+    });
+    qInfo("Opening DD Vault with cs_wallet held returned in %lld ms", vault_switch_ms);
+    QVERIFY2(!watchdog_fired,
+             qPrintable(QStringLiteral("Opening DD Vault waited for cs_wallet (%1 ms)").arg(vault_switch_ms)));
+
+    // Overview still receives balance invalidations after Paymaster actions.
+    // Exercise the visible refresh, not just the queued tab-selection signal.
+    const qint64 overview_switch_ms = whileWalletBusy([&] {
+        tabs->setCurrentIndex(0);
+        Q_EMIT mini_gui.walletModel->digiDollarChanged();
+        QCoreApplication::processEvents();
+    });
+    QVERIFY2(!watchdog_fired,
+             qPrintable(QStringLiteral("Refreshing DD Overview waited for cs_wallet (%1 ms)").arg(overview_switch_ms)));
+    qInfo("Refreshing DD Overview with cs_wallet held returned in %lld ms", overview_switch_ms);
+
+    // A freshly started node has no cached tips. None of these GUI reads may
+    // wait for a header batch holding cs_main, even before IBD has finished.
+    ClientModel cold_client(m_node, nullptr);
+    interfaces::GuiSyncState sync_snapshot;
+    QVERIFY(m_node.tryGetGuiSyncState(sync_snapshot));
+    QCOMPARE(sync_snapshot.block_height, m_node.getNumBlocks());
+    QCOMPARE(sync_snapshot.initial_download, m_node.isInitialBlockDownload());
+    bool cold_reads_pending{false};
+    const qint64 cold_sync_ms = whileWalletBusy([&] {
+        const bool snapshot_busy = !m_node.tryGetGuiSyncState(sync_snapshot);
+        cold_reads_pending = snapshot_busy && cold_client.isInitialBlockDownload() &&
+            cold_client.getNumBlocks() == -1 && cold_client.getHeaderTipHeight() == -1 &&
+            cold_client.getHeaderTipTime() == -1 && cold_client.getBestBlockHash().IsNull();
+    }, &cs_main);
+    QVERIFY2(!watchdog_fired, "Cold GUI synchronization reads waited for cs_main");
+    QVERIFY(cold_reads_pending);
+    QVERIFY(sync_snapshot.block_height >= 100); // Busy reads leave the output intact.
+    QCOMPARE(cold_client.getNumBlocks(), m_node.getNumBlocks());
+    QCOMPARE(cold_client.getBestBlockHash(), m_node.getBestBlockHash());
+    qInfo("Cold GUI synchronization reads returned in %lld ms", cold_sync_ms);
+
+    ModalOverlay overlay(true, nullptr);
+    const auto old_header = QDateTime::currentDateTime().addDays(-30);
+    const auto progress = overlay.findChild<QLabel*>("percentageProgress");
+    const auto remaining = overlay.findChild<QLabel*>("numberOfBlocksLeft");
+    const auto speed = overlay.findChild<QLabel*>("progressIncreasePerH");
+    const auto eta = overlay.findChild<QLabel*>("expectedTimeLeft");
+    QCOMPARE(progress->text(), QStringLiteral("Waiting for header information…"));
+    // Reproduce the screenshot exactly: startup reports only genesis, then a
+    // saturated transaction estimate arrives before any usable header update.
+    overlay.setKnownBestHeight(0, old_header, false);
+    overlay.tipUpdate(0, old_header, 1.0);
+    QCOMPARE(progress->text(), QStringLiteral("Waiting for header information…"));
+    QCOMPARE(remaining->text(), QStringLiteral("Not known yet"));
+    QCOMPARE(overlay.findChild<QLabel*>("newestBlockDate")->text(), QStringLiteral("No blocks processed yet"));
+    QCOMPARE(speed->text(), QStringLiteral("—"));
+    QCOMPARE(eta->text(), QStringLiteral("Not enough information yet"));
+    overlay.setKnownBestHeight(20000, old_header, false);
+    overlay.tipUpdate(0, old_header.addDays(-1), 1.0);
+    QCOMPARE(progress->text(), QStringLiteral("Synchronizing headers: 20000 processed"));
+    overlay.setKnownBestHeight(21000, old_header, false);
+    QCOMPARE(progress->text(), QStringLiteral("Synchronizing headers: 21000 processed"));
+    overlay.setKnownBestHeight(22000, QDateTime::currentDateTime(), false);
+    overlay.tipUpdate(20000, QDateTime::currentDateTime(), 1.0);
+    QCOMPARE(progress->text(), QStringLiteral("Blocks processed: 20000 of 22000"));
+    QCOMPARE(remaining->text(), QStringLiteral("2000"));
+    QCOMPARE(eta->text(), QStringLiteral("Not enough information yet"));
+    overlay.tipUpdate(20000, QDateTime::currentDateTime(), 0.5);
+    QCOMPARE(progress->text(), QStringLiteral("50.00%"));
+    QCOMPARE(eta->text(), QStringLiteral("Calculating…"));
+    overlay.setKnownBestHeight(22001, QDateTime::currentDateTime(), false);
+    overlay.tipUpdate(21000, QDateTime::currentDateTime(), 0.6);
+    QVERIFY(speed->text().endsWith("%")); // Header updates retain the sampling history.
+    overlay.setKnownBestHeight(23000, old_header, true);
+    QCOMPARE(progress->text(), QStringLiteral("Pre-synchronizing headers: 23000 processed"));
+    QCOMPARE(speed->text(), QStringLiteral("—"));
+    overlay.tipUpdate(22001, QDateTime::currentDateTime(), 1.0);
+    QCOMPARE(progress->text(), QStringLiteral("100.00%"));
+    QCOMPARE(remaining->text(), QStringLiteral("0"));
+    // A block notification can precede its corresponding header notification.
+    overlay.tipUpdate(22002, QDateTime::currentDateTime(), 1.0);
+    QCOMPARE(progress->text(), QStringLiteral("Waiting for header information…"));
+
+    if (qEnvironmentVariableIsSet("DIGIBYTE_QT_SYNC_QA_DIR")) {
+        QTranslator translator;
+        const QString directory = qEnvironmentVariable("DIGIBYTE_QT_SYNC_QA_DIR");
+        QVERIFY(translator.load(directory + "/digibyte_de.qm"));
+        struct TranslationGuard {
+            QTranslator& translator;
+            explicit TranslationGuard(QTranslator& value) : translator(value) { QCoreApplication::installTranslator(&translator); }
+            ~TranslationGuard() { QCoreApplication::removeTranslator(&translator); }
+        } translation_guard{translator};
+        ModalOverlay startup(true, nullptr);
+        startup.resize(1000, 480);
+        startup.tipUpdate(0, old_header, 1.0);
+        QCOMPARE(startup.findChild<QLabel*>("percentageProgress")->text(), QStringLiteral("Warte auf Header-Informationen…"));
+        QVERIFY(startup.grab().save(directory + "/startup.png"));
+        startup.setKnownBestHeight(20000, old_header, false);
+        QVERIFY(startup.grab().save(directory + "/headers.png"));
+        startup.resize(640, 480);
+        QVERIFY(startup.grab().save(directory + "/headers-narrow.png"));
+        for (const auto* label : {startup.findChild<QLabel*>("percentageProgress"), startup.findChild<QLabel*>("expectedTimeLeft")}) {
+            QVERIFY(label->width() >= label->fontMetrics().horizontalAdvance(label->text()));
+        }
+    }
+
+    const qint64 health_refresh_ms = whileWalletBusy([&] {
+        auto* overview = tab.findChild<DigiDollarOverviewWidget*>();
+        overview->updateSystemHealth();
+        overview->updateOraclePrice();
+        QCoreApplication::processEvents();
+    }, &cs_main);
+    QVERIFY2(!watchdog_fired,
+             qPrintable(QStringLiteral("Refreshing DD network status waited for cs_main (%1 ms)").arg(health_refresh_ms)));
+
+    // An incoming-transaction timer can target the overview after navigating
+    // to Paymaster Network. A hidden overview must not block that page either.
+    tab.setPaymasterOperatorVisible(true);
+    tabs->setCurrentIndex(tabs->count() - 1);
+    QCoreApplication::processEvents();
+    const qint64 hidden_overview_ms = whileWalletBusy([&] {
+        Q_EMIT mini_gui.walletModel->digiDollarChanged();
+        tab.findChild<DigiDollarOverviewWidget*>()->updateBalance();
+    });
+    QVERIFY2(!watchdog_fired,
+             qPrintable(QStringLiteral("An overview callback blocked Paymaster Network (%1 ms)").arg(hidden_overview_ms)));
+    qInfo("The hidden overview callback on Paymaster Network returned in %lld ms", hidden_overview_ms);
+    tabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+
+    // Top-level wallet navigation may still issue a generic refresh after the
+    // DigiDollar page has been hidden. It must not refresh the last selected
+    // child page or contend with an in-flight wallet operation.
+    tab.hide();
+    QCoreApplication::processEvents();
+    const qint64 hidden_refresh_ms = whileWalletBusy([&] { tab.updateView(); });
+    QVERIFY2(hidden_refresh_ms < 200,
+             qPrintable(QStringLiteral("Refreshing a hidden DD page waited %1 ms for cs_wallet")
+                            .arg(hidden_refresh_ms)));
+    tab.show();
+    QCoreApplication::processEvents();
+
+    // Let the asynchronous transaction refresh triggered above complete before
+    // taking the lock again for the independent wallet-signal path.
+    QTest::qWait(100);
+    const qint64 balance_signal_ms = whileWalletBusy([&] {
+        Q_EMIT mini_gui.walletModel->balanceChanged(interfaces::WalletBalances{});
+    });
+    QVERIFY2(balance_signal_ms < 200,
+             qPrintable(QStringLiteral("A DD balance signal blocked the GUI for %1 ms")
+                            .arg(balance_signal_ms)));
+}
+
+void DigiDollarWidgetTests::ddSendBalanceRefreshPreservesWalletBinding()
+{
+    TestChain100Setup test;
+    for (int i = 0; i < 5; ++i) {
+        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    }
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+    const auto old_wallet = SetupDescriptorsWallet(m_node, test, "old-send");
+    const auto new_wallet = SetupDescriptorsWallet(m_node, test, "new-send");
+    old_wallet->EnsureDDWallet();
+    new_wallet->EnsureDDWallet();
+    old_wallet->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 1), 1250);
+    new_wallet->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 2), 8765);
+    DigiDollarMiniGUI old_gui(m_node), new_gui(m_node);
+    old_gui.initModelForWallet(m_node, old_wallet);
+    new_gui.initModelForWallet(m_node, new_wallet);
+    DigiDollarSendWidget send(old_gui.platformStyle.get());
+    send.setWalletModel(old_gui.walletModel.get());
+    auto* balance = send.findChild<QLabel*>("availableBalanceValue");
+    auto* use_balance = send.findChild<QPushButton*>("useAvailableBalanceButton");
+    auto* address = send.findChild<QLineEdit*>("addressEdit");
+    auto* amount = send.findChild<QLineEdit*>("amountEdit");
+    QVERIFY(balance && use_balance && address && amount);
+    QTRY_COMPARE_WITH_TIMEOUT(balance->text(), QStringLiteral("12.50 $DD"), 5000);
+    address->setText(QStringLiteral("recipient-draft"));
+    amount->setText(QStringLiteral("2.00"));
+    {
+        // The GUI owns this lock only to hold the old background read pending.
+        // The independently bound new wallet must still finish its own read.
+        LOCK(old_wallet->cs_wallet);
+        send.updateBalance();
+        QCOMPARE(balance->text(), QStringLiteral("12.50 $DD"));
+        send.setWalletModel(new_gui.walletModel.get());
+        QCOMPARE(balance->text(), QStringLiteral("Loading…"));
+        QVERIFY(!use_balance->isEnabled());
+        QTRY_COMPARE_WITH_TIMEOUT(balance->text(), QStringLiteral("87.65 $DD"), 5000);
+    }
+    bool old_read_finished{false};
+    old_gui.walletModel->getDigiDollarBalanceAsync([&](CAmount, QString) { old_read_finished = true; });
+    QTRY_VERIFY_WITH_TIMEOUT(old_read_finished, 5000);
+    QTest::qWait(50); // Drain the detached widget's old queued completion too.
+    QCOMPARE(balance->text(), QStringLiteral("87.65 $DD"));
+    QCOMPARE(address->text(), QStringLiteral("recipient-draft"));
+    QCOMPARE(amount->text(), QStringLiteral("2.00"));
+
+    const auto uninitialized = SetupDescriptorsWallet(m_node, test, "uninitialized-send");
+    DigiDollarMiniGUI empty_gui(m_node);
+    empty_gui.initModelForWallet(m_node, uninitialized);
+    send.setWalletModel(empty_gui.walletModel.get());
+    QTRY_COMPARE_WITH_TIMEOUT(balance->text(), QStringLiteral("Balance unavailable"), 5000);
+    QVERIFY(!use_balance->isEnabled());
+    uninitialized->EnsureDDWallet();
+    uninitialized->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 3), 999);
+    send.updateBalance();
+    QTRY_COMPARE_WITH_TIMEOUT(balance->text(), QStringLiteral("9.99 $DD"), 5000);
+    QVERIFY(use_balance->isEnabled());
+    send.setPrivacy(true);
+    QVERIFY(!balance->text().contains(QStringLiteral("9.99")));
+    send.setWalletModel(nullptr);
+    QTest::qWait(50);
+    QVERIFY(!use_balance->isEnabled());
+    QVERIFY(!balance->text().contains(QStringLiteral("9.99")));
+}
+
+void DigiDollarWidgetTests::ddOverviewRefreshPreservesWalletBinding()
+{
+    TestChain100Setup test;
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+    const auto old_wallet = SetupDescriptorsWallet(m_node, test, "old-overview");
+    const auto new_wallet = SetupDescriptorsWallet(m_node, test, "new-overview");
+    old_wallet->EnsureDDWallet();
+    new_wallet->EnsureDDWallet();
+    old_wallet->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 1), 1250);
+    new_wallet->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 2), 8765);
+    DigiDollarMiniGUI old_gui(m_node), new_gui(m_node);
+    old_gui.initModelForWallet(m_node, old_wallet);
+    new_gui.initModelForWallet(m_node, new_wallet);
+    DigiDollarOverviewWidget overview;
+    overview.show();
+    overview.setWalletModel(old_gui.walletModel.get());
+    auto* balance = overview.findChild<QLabel*>("ddBalanceValue");
+    QVERIFY(balance);
+    QTRY_COMPARE(balance->text(), QStringLiteral("12.50 $DD"));
+    {
+        LOCK(old_wallet->cs_wallet);
+        for (int i = 0; i < 20; ++i) Q_EMIT old_gui.walletModel->digiDollarChanged();
+        QCOMPARE(balance->text(), QStringLiteral("12.50 $DD"));
+        overview.setWalletModel(new_gui.walletModel.get());
+        QCOMPARE(balance->text(), QStringLiteral("Loading…"));
+        QTRY_COMPARE(balance->text(), QStringLiteral("87.65 $DD"));
+    }
+    QTest::qWait(100); // Deliver the old generation's queued completion.
+    QCOMPARE(balance->text(), QStringLiteral("87.65 $DD"));
+    {
+        LOCK(new_wallet->cs_wallet);
+        overview.setPrivacy(true);
+        new_wallet->GetDDWallet()->AddDDUTXO(COutPoint(uint256::ONE, 3), 100);
+        Q_EMIT new_gui.walletModel->digiDollarChanged();
+        QVERIFY(balance->text().contains('#'));
+    }
+    // Wait for the asynchronous balance, then unmask without a synchronous read.
+    bool completed{false};
+    new_gui.walletModel->getDigiDollarOverviewAsync([&](WalletModel::DigiDollarBalanceSummary, CAmount, QString, QString) { completed = true; });
+    QTRY_VERIFY(completed);
+    QTest::qWait(100);
+    QVERIFY(balance->text().contains('#'));
+    overview.setPrivacy(false);
+    QTRY_COMPARE(balance->text(), QStringLiteral("88.65 $DD"));
+    overview.setWalletModel(nullptr);
+    QCOMPARE(balance->text(), QStringLiteral("0.00 $DD"));
+    {
+        LOCK(old_wallet->cs_wallet);
+        auto closing = std::make_unique<DigiDollarOverviewWidget>();
+        closing->show();
+        closing->setWalletModel(old_gui.walletModel.get());
+        closing.reset(); // No wait or callback into the destroyed widget.
+    }
+    QTest::qWait(100);
+}
+
+// A tab may receive its wallet and client models while its WalletView page is
+// still hidden. Qt also emits QTabWidget::currentChanged before the selected
+// child necessarily reports isVisible(). The first refresh must survive both
+// lifecycle boundaries instead of relying on the five-second polling timers.
+void DigiDollarWidgetTests::ddTabLoadsSelectedPageOnFirstShow()
+{
+#ifdef Q_OS_MACOS
+    if (QApplication::platformName() == "minimal") {
+        QWARN("Skipping DigiDollarWidgetTests on mac build with 'minimal' platform set due to Qt bugs.");
+        return;
+    }
+#endif
+    TestChain100Setup test;
+    for (int i = 0; i < 5; ++i) {
+        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    }
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+
+    const std::shared_ptr<wallet::CWallet>& wallet = SetupDescriptorsWallet(m_node, test);
+    wallet->EnsureDDWallet();
+    DigiDollarWallet* const dd_wallet = wallet->GetDDWallet();
+    QVERIFY(dd_wallet != nullptr);
+
+    DDTransaction transaction;
+    transaction.txid = "d000000000000000000000000000000000000000000000000000000000000004";
+    transaction.amount = 125;
+    transaction.timestamp = GetTime();
+    transaction.confirmations = 1;
+    transaction.incoming = true;
+    transaction.address = "TDfirstshow";
+    transaction.category = "receive";
+    transaction.lock_tier = -1;
+    dd_wallet->AddMockTransaction(transaction);
+
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+
+    DigiDollarTab tab(mini_gui.platformStyle.get());
+    tab.setWalletModel(mini_gui.walletModel.get());
+    tab.setClientModel(mini_gui.clientModel.get());
+
+    QStackedWidget* stack = tab.findChild<QStackedWidget*>("digiDollarStack");
+    QTabWidget* tabs = tab.findChild<QTabWidget*>("digiDollarSubTabs");
+    DigiDollarTransactionsWidget* transactions =
+        tab.findChild<DigiDollarTransactionsWidget*>("transactionsWidget");
+    QVERIFY(stack != nullptr);
+    QVERIFY(tabs != nullptr);
+    QVERIFY(transactions != nullptr);
+
+    // Select the history page before the parent is shown, as happens when a
+    // wallet restores its last selected subpage during startup.
+    tabs->setCurrentWidget(transactions);
+    tab.show();
+
+    QTRY_COMPARE_WITH_TIMEOUT(stack->currentWidget(), static_cast<QWidget*>(tabs), 1000);
+    QTableWidget* table = transactions->findChild<QTableWidget*>();
+    QVERIFY(table != nullptr);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 3000);
+}
+
+// WalletDB history is already available when WalletModel is constructed. The
+// first visible page must use that bounded snapshot immediately rather than
+// looking empty until descriptor ownership and live confirmations have been
+// reconstructed under cs_wallet on a worker thread.
+void DigiDollarWidgetTests::transactionsWidgetShowsStoredHistoryWhileWalletBusy()
+{
+#ifdef Q_OS_MACOS
+    if (QApplication::platformName() == "minimal") {
+        QWARN("Skipping DigiDollarWidgetTests on mac build with 'minimal' platform set due to Qt bugs.");
+        return;
+    }
+#endif
+    TestChain100Setup test;
+    for (int i = 0; i < 5; ++i) {
+        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    }
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+
+    const std::shared_ptr<wallet::CWallet>& wallet = SetupDescriptorsWallet(m_node, test);
+    wallet->EnsureDDWallet();
+    DigiDollarWallet* const dd_wallet = wallet->GetDDWallet();
+    QVERIFY(dd_wallet != nullptr);
+
+    // Persisted history may still say zero even though the wallet has already
+    // confirmed this transaction. Only the live worker may present its status.
+    CMutableTransaction confirmed;
+    confirmed.vin.emplace_back(COutPoint(uint256::ONE, 0));
+    confirmed.vout.emplace_back(COIN, CScript() << OP_TRUE);
+    const auto confirmed_tx = MakeTransactionRef(confirmed);
+    const std::string confirmed_id = confirmed_tx->GetHash().GetHex();
+    const auto tip_hash = WITH_LOCK(cs_main, return test.m_node.chainman->ActiveChain().Tip()->GetBlockHash());
+    {
+        LOCK(wallet->cs_wallet);
+        QVERIFY(wallet->AddToWallet(confirmed_tx, wallet::TxStateConfirmed{tip_hash, 105, 1}));
+    }
+
+    constexpr int STORED_ROWS{75};
+    for (int index = 0; index < STORED_ROWS; ++index) {
+        DDTransaction transaction;
+        transaction.txid = index == STORED_ROWS - 1 ? confirmed_id : strprintf("%064x", index + 1);
+        transaction.amount = index + 1;
+        transaction.timestamp = GetTime() + index;
+        transaction.confirmations = 0;
+        transaction.incoming = true;
+        transaction.address = "TDstored";
+        transaction.category = "receive";
+        transaction.lock_tier = -1;
+        dd_wallet->AddMockTransaction(transaction);
+    }
+
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+
+    DigiDollarTransactionsWidget transactions;
+    transactions.setWalletModel(mini_gui.walletModel.get());
+    transactions.setClientModel(mini_gui.clientModel.get());
+
+    QTableWidget* const table = transactions.findChild<QTableWidget*>();
+    QVERIFY(table != nullptr);
+    QLabel* const status = transactions.findChild<QLabel*>("transactionsStatusLabel");
+    QVERIFY(status != nullptr);
+    DigiDollarOverviewWidget overview;
+    overview.setWalletModel(mini_gui.walletModel.get());
+    overview.setClientModel(mini_gui.clientModel.get());
+
+    std::promise<void> lock_acquired;
+    std::future<void> ready = lock_acquired.get_future();
+    std::mutex gate_mutex;
+    std::condition_variable gate;
+    bool release_lock{false};
+    std::thread lock_holder([&] {
+        LOCK(wallet->cs_wallet);
+        lock_acquired.set_value();
+        std::unique_lock<std::mutex> lock{gate_mutex};
+        gate.wait(lock, [&] { return release_lock; });
+    });
+    ready.wait();
+
+    // Make the page visible only after cs_wallet is held. Otherwise processing
+    // the show event can legitimately start the canonical background refresh
+    // before this test has established its controlled lock contention.
+    transactions.show();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    transactions.updateView();
+    const qint64 initial_render_ms = elapsed.elapsed();
+    const int initial_row_count = table->rowCount();
+    constexpr int TX_ID_COLUMN{5};
+    constexpr int CONFIRMATIONS_COLUMN{6};
+    bool initial_status_checking = initial_row_count > 0;
+    for (int row = 0; row < initial_row_count; ++row) {
+        const auto* item = table->item(row, CONFIRMATIONS_COLUMN);
+        initial_status_checking &= item && item->text() == QStringLiteral("Checking…");
+    }
+    const bool initial_banner_visible = status->isVisible() && status->text().contains("confirmation status");
+    overview.show();
+    const bool overview_refreshed = QMetaObject::invokeMethod(&overview, "updateRecentTransactions", Qt::DirectConnection);
+    const auto initial_overview_statuses = overview.findChildren<QLabel*>("recentTxStatusLabel");
+    bool initial_overview_checking = initial_overview_statuses.size() == 20;
+    for (const auto* label : initial_overview_statuses) {
+        initial_overview_checking &= label->text() == QStringLiteral("Checking…");
+    }
+
+    {
+        std::lock_guard<std::mutex> lock{gate_mutex};
+        release_lock = true;
+    }
+    gate.notify_all();
+    lock_holder.join();
+
+    // Release the lock-holding thread before assertions so a failed check
+    // cannot strand a joinable std::thread inside the Qt test process. Do not
+    // pump the complete Qt event queue while cs_wallet is intentionally held:
+    // unrelated WalletModel timers are allowed to inspect the same wallet.
+    QCOMPARE(initial_row_count, 50);
+    QVERIFY(initial_status_checking);
+    QVERIFY(initial_banner_visible);
+    QVERIFY(overview_refreshed);
+    QVERIFY(initial_overview_checking);
+    QVERIFY2(initial_render_ms < 200,
+             qPrintable(QStringLiteral("Rendering stored DD history waited %1 ms for cs_wallet")
+                            .arg(initial_render_ms)));
+
+    // The canonical worker replaces the bounded startup seed after it can read
+    // live wallet state; the temporary 50-row view is not a permanent limit.
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), STORED_ROWS, 5000);
+    QVERIFY(!status->isVisible());
+    int confirmed_rows{0};
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const QString id = table->item(row, TX_ID_COLUMN)->data(Qt::UserRole).toString();
+        const QString live_status = table->item(row, CONFIRMATIONS_COLUMN)->text();
+        if (id == QString::fromStdString(confirmed_id)) {
+            QCOMPARE(live_status, QStringLiteral("1"));
+            ++confirmed_rows;
+        } else {
+            QCOMPARE(live_status, QStringLiteral("Pending"));
+        }
+    }
+    QCOMPARE(confirmed_rows, 1);
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        int confirmed_count{0};
+        const auto labels = overview.findChildren<QLabel*>("recentTxStatusLabel");
+        for (const auto* label : labels) {
+            if (label->text() == QStringLiteral("Checking…")) return false;
+            if (label->text() == QStringLiteral("1 conf")) ++confirmed_count;
+        }
+        return confirmed_count == 1;
+    }(), 5000);
+
+    // A later view reuses the verified cache, not the persisted startup seed.
+    const UniValue cached = mini_gui.walletModel->getCachedDigiDollarTransactionHistory(1000, 0);
+    QCOMPARE(cached.size(), size_t{STORED_ROWS});
+    for (const UniValue& row : cached.getValues()) {
+        QVERIFY(row.find_value("wallet_state").get_str() != "checking");
+    }
+}
+
 void DigiDollarWidgetTests::transactionsWidgetRefreshesOnDigiDollarSignal()
 {
 #ifdef Q_OS_MACOS
@@ -3069,12 +4220,15 @@ void DigiDollarWidgetTests::transactionsWidgetRefreshesOnDigiDollarSignal()
     transactionsWidget.setWalletModel(mini_gui.walletModel.get());
     transactionsWidget.setClientModel(mini_gui.clientModel.get());
     transactionsWidget.show();
-    transactionsWidget.updateView();
+    // The widget deliberately suppresses background history work while it is
+    // hidden. Let Qt deliver the show event before requesting the first
+    // asynchronous snapshot, matching the real tab-switch lifecycle.
     QCoreApplication::processEvents();
+    transactionsWidget.updateView();
 
     QTableWidget* table = transactionsWidget.findChild<QTableWidget*>();
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
 
     DDTransaction sendTx;
     sendTx.txid = "d000000000000000000000000000000000000000000000000000000000000002";
@@ -3103,9 +4257,7 @@ void DigiDollarWidgetTests::transactionsWidgetRefreshesOnDigiDollarSignal()
 
     const bool invoked = QMetaObject::invokeMethod(mini_gui.walletModel.get(), "digiDollarChanged", Qt::DirectConnection);
     QVERIFY2(invoked, "WalletModel must expose a DigiDollar-specific refresh signal");
-    QCoreApplication::processEvents();
-
-    QCOMPARE(table->rowCount(), 3);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 3, 5000);
     bool foundSend = false;
     bool foundLocal = false;
     for (int row = 0; row < table->rowCount(); ++row) {
@@ -3134,9 +4286,10 @@ void DigiDollarWidgetTests::transactionsWidgetRefreshesOnDigiDollarSignal()
     QVERIFY2(foundLocal, "DD Transactions must show a distinct local/not-relayed bucket");
 }
 
-// Regression test for au_epic's report: reopening the main DigiDollar page
-// after a redeem/unlock must refresh the Mint tab's Available DGB label instead
-// of leaving a stale cached value until full wallet restart.
+// Regression test for au_epic's report: opening the Mint subpage after a
+// redeem/unlock must refresh its Available DGB label instead of leaving a stale
+// cached value until full wallet restart. Hidden pages are intentionally lazy,
+// so the assertion follows the same top-level and subpage navigation as a user.
 void DigiDollarWidgetTests::walletViewRefreshesDigiDollarPageOnOpen()
 {
 #ifdef Q_OS_MACOS
@@ -3171,6 +4324,11 @@ void DigiDollarWidgetTests::walletViewRefreshesDigiDollarPageOnOpen()
 
     availableDGBValue->setText("stale-on-open");
     view.gotoDigiDollarPage();
+    QCoreApplication::processEvents();
+
+    QTabWidget* tabs = view.findChild<QTabWidget*>("digiDollarSubTabs");
+    QVERIFY(tabs != nullptr);
+    tabs->setCurrentIndex(3); // Mint
     QCoreApplication::processEvents();
 
     QCOMPARE(availableDGBValue->text(), expected);
@@ -3280,6 +4438,48 @@ void DigiDollarWidgetTests::overviewUsdValueShowsUsdSuffixWhenPrivacyOff()
                             .arg(usdValueValue->text())));
 }
 
+void DigiDollarWidgetTests::digiDollarPersistentStatusesUseSharedSemantics()
+{
+    // Persistent status messages must expose a semantic state to both themes.
+    // Symbols and readable copy provide a second channel, so meaning never
+    // depends on colour alone.
+    QFrame banner;
+    QLabel bannerText(&banner);
+    DigiDollarStatus::SetBanner(&banner, DigiDollarStatus::Kind::ACTION);
+    QCOMPARE(banner.property("digidollarRole").toString(), QStringLiteral("statusBanner"));
+    QCOMPARE(banner.property("statusKind").toString(), QStringLiteral("action"));
+
+    DigiDollarStatus::SetBanner(&banner, DigiDollarStatus::Kind::ERR);
+    QCOMPARE(banner.property("statusKind").toString(), QStringLiteral("error"));
+
+    DigiDollarStatus::SetText(&bannerText, DigiDollarStatus::Kind::SUCCESS);
+    QCOMPARE(bannerText.property("digidollarRole").toString(), QStringLiteral("statusText"));
+    QCOMPARE(bannerText.property("statusKind").toString(), QStringLiteral("ready"));
+
+    std::unique_ptr<const PlatformStyle> platformStyle(PlatformStyle::instantiate("other"));
+    DigiDollarSendWidget sendWidget(platformStyle.get());
+    QLabel* addressStatus = sendWidget.findChild<QLabel*>("addressValidationLabel");
+    QFrame* clientSafety = sendWidget.findChild<QFrame*>("paymasterClientSafetyFrame");
+    QVERIFY(addressStatus != nullptr);
+    QVERIFY(clientSafety != nullptr);
+    QCOMPARE(addressStatus->property("digidollarRole").toString(), QStringLiteral("statusText"));
+    QCOMPARE(clientSafety->property("digidollarRole").toString(), QStringLiteral("statusBanner"));
+
+    DigiDollarTransactionsWidget transactionsWidget;
+    QLabel* transactionsStatus =
+        transactionsWidget.findChild<QLabel*>("transactionsStatusLabel");
+    QVERIFY(transactionsStatus != nullptr);
+    QCOMPARE(transactionsStatus->property("digidollarRole").toString(), QStringLiteral("statusBanner"));
+
+    DigiDollarOverviewWidget overviewWidget;
+    QLabel* overviewOracle = overviewWidget.findChild<QLabel*>("oraclePriceValue");
+    QLabel* overviewHealth = overviewWidget.findChild<QLabel*>("systemHealthValue");
+    QVERIFY(overviewOracle != nullptr);
+    QVERIFY(overviewHealth != nullptr);
+    QCOMPARE(overviewOracle->property("statusKind").toString(), QStringLiteral("waiting"));
+    QCOMPARE(overviewHealth->property("statusKind").toString(), QStringLiteral("waiting"));
+}
+
 void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
 {
     DigiDollarOverviewWidget overviewWidget;
@@ -3310,6 +4510,680 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
     for (int i = 0; i < expectedTabLabels.size(); ++i) {
         QCOMPARE(tabWidget->tabText(i), expectedTabLabels.at(i));
     }
+    QVERIFY(tab.findChild<QWidget*>("paymasterWidget") != nullptr);
+    QStackedWidget* paymasterTabs = tab.findChild<QStackedWidget*>("paymasterOperatorPages");
+    QVERIFY(paymasterTabs != nullptr);
+    const QStringList expectedPaymasterTabs{
+        QStringLiteral("Overview"),
+        QStringLiteral("Activity"),
+        QStringLiteral("Income & costs"),
+        QStringLiteral("Settings"),
+    };
+    QCOMPARE(paymasterTabs->count(), expectedPaymasterTabs.size());
+    for (int i = 0; i < expectedPaymasterTabs.size(); ++i) {
+        QCOMPARE(paymasterTabs->widget(i)->property("paymasterPageTitle").toString(), expectedPaymasterTabs.at(i));
+    }
+    QWidget* setupChoice = tab.findChild<QWidget*>("paymasterSetupChoice");
+    QWidget* configuredOverview = tab.findChild<QWidget*>("paymasterConfiguredOverview");
+    QPushButton* guidedSetup = tab.findChild<QPushButton*>("paymasterChooseGuidedSetup");
+    QPushButton* expertSetup = tab.findChild<QPushButton*>("paymasterChooseExpertSetup");
+    QScrollArea* overviewPage =
+        tab.findChild<QScrollArea*>("paymasterOverviewPage");
+    QWidget* overviewContents =
+        tab.findChild<QWidget*>("paymasterOverviewContents");
+    auto* settingsTabs = tab.findChild<QStackedWidget*>("paymasterSettingsPages");
+    QVERIFY(settingsTabs != nullptr);
+    QCOMPARE(settingsTabs->count(), 9);
+    QWidget* configurationPage = tab.findChild<QWidget*>("paymasterConfigurationPage");
+    QWidget* safetyPage = tab.findChild<QWidget*>("paymasterSafetyPolicyPage");
+    QWidget* liquidityPage = tab.findChild<QWidget*>("paymasterLiquidityPage");
+    QScrollArea* financesPage =
+        tab.findChild<QScrollArea*>("paymasterFinancesPage");
+    QWidget* financesContents =
+        tab.findChild<QWidget*>("paymasterFinancesContents");
+    QWidget* activityPage = tab.findChild<QWidget*>("paymasterActivityPage");
+    QWidget* advancedSafety =
+        tab.findChild<QWidget*>("paymasterAdvancedSafetyPanel");
+    QWidget* advancedLiquidity =
+        tab.findChild<QWidget*>("paymasterAdvancedLiquidityPanel");
+    QWidget* overviewDashboard =
+        tab.findChild<QWidget*>("paymasterOverviewDashboard");
+    QWidget* operatorHeader =
+        tab.findChild<QWidget*>("paymasterOperatorHeader");
+    QWidget* overviewOfferCard =
+        tab.findChild<QWidget*>("paymasterOverviewOfferCard");
+    QWidget* overviewSafetyCard =
+        tab.findChild<QWidget*>("paymasterOverviewSafetyCard");
+    QWidget* overviewLiquidityCard =
+        tab.findChild<QWidget*>("paymasterOverviewLiquidityCard");
+    QWidget* overviewOperationCard =
+        tab.findChild<QWidget*>("paymasterOverviewOperationCard");
+    QWidget* overviewFinanceCard =
+        tab.findChild<QWidget*>("paymasterOverviewFinanceCard");
+    QWidget* userPaidOfferCard =
+        tab.findChild<QWidget*>("paymasterUserPaidOfferCard");
+    QWidget* sponsoredOfferCard =
+        tab.findChild<QWidget*>("paymasterSponsoredOfferCard");
+    QLabel* liquidityCapacityExplanation =
+        tab.findChild<QLabel*>("paymasterLiquidityCapacityExplanation");
+    QWidget* liquidityCounts =
+        tab.findChild<QWidget*>("paymasterFundsReserveCounts");
+    QPushButton* liquiditySettings =
+        tab.findChild<QPushButton*>("paymasterAdvancedLiquidityToggle");
+    QVERIFY(setupChoice != nullptr);
+    QVERIFY(configuredOverview != nullptr);
+    QVERIFY(guidedSetup != nullptr);
+    QVERIFY(expertSetup != nullptr);
+    QVERIFY(overviewPage != nullptr);
+    QVERIFY(overviewContents != nullptr);
+    QVERIFY(configurationPage != nullptr);
+    QVERIFY(safetyPage != nullptr);
+    QVERIFY(liquidityPage != nullptr);
+    QVERIFY(financesPage != nullptr);
+    QVERIFY(financesContents != nullptr);
+    QVERIFY(activityPage != nullptr);
+    QVERIFY(advancedSafety != nullptr);
+    QVERIFY(advancedLiquidity != nullptr);
+    QVERIFY(overviewDashboard != nullptr);
+    QVERIFY(operatorHeader != nullptr);
+    QCOMPARE(overviewPage->frameShape(), QFrame::NoFrame);
+    QVERIFY(overviewPage->viewport()->testAttribute(Qt::WA_StyledBackground));
+    QVERIFY(overviewContents->testAttribute(Qt::WA_StyledBackground));
+    QVERIFY(!overviewPage->viewport()->autoFillBackground());
+    QVERIFY(!overviewContents->autoFillBackground());
+    QCOMPARE(financesPage->frameShape(), QFrame::NoFrame);
+    QVERIFY(financesPage->viewport()->testAttribute(Qt::WA_StyledBackground));
+    QVERIFY(financesContents->testAttribute(Qt::WA_StyledBackground));
+    QVERIFY(!financesPage->viewport()->autoFillBackground());
+    QVERIFY(!financesContents->autoFillBackground());
+    QCOMPARE(operatorHeader->property("paymasterRole").toString(),
+             QStringLiteral("operatorHeader"));
+    const QList<QWidget*> overviewCards{
+        overviewOfferCard,
+        overviewSafetyCard,
+        overviewLiquidityCard,
+        overviewOperationCard,
+        overviewFinanceCard,
+    };
+    for (QWidget* card : overviewCards) {
+        QVERIFY(card != nullptr);
+        QCOMPARE(card->property("paymasterRole").toString(),
+                 QStringLiteral("statusCard"));
+        QVERIFY(card->minimumHeight() >= 140);
+    }
+    // Three summary cards publish enough height for the two-column layout.
+    QVERIFY(overviewDashboard->minimumHeight() >= (2 * 140) + 12);
+    QVERIFY(userPaidOfferCard != nullptr);
+    QVERIFY(sponsoredOfferCard != nullptr);
+    QCOMPARE(userPaidOfferCard->property("paymasterRole").toString(),
+             QStringLiteral("choicePanel"));
+    QCOMPARE(sponsoredOfferCard->property("paymasterRole").toString(),
+             QStringLiteral("choicePanel"));
+    QCOMPARE(userPaidOfferCard->property("selected").toBool(), true);
+    QCOMPARE(sponsoredOfferCard->property("selected").toBool(), false);
+    QVERIFY(liquidityCapacityExplanation != nullptr);
+    QVERIFY(liquidityCapacityExplanation->text().contains(
+        QStringLiteral("client"), Qt::CaseInsensitive));
+    QVERIFY(liquidityCapacityExplanation->text().contains(
+        QStringLiteral("payment capacity"), Qt::CaseInsensitive));
+    QVERIFY(liquidityCounts != nullptr);
+    QVERIFY(liquidityCounts->findChildren<QPushButton*>().isEmpty());
+    QVERIFY(liquiditySettings != nullptr);
+    QCOMPARE(liquiditySettings->text(), QStringLiteral("Advanced reserve management"));
+    const QList<QWidget*> pageColumns =
+        tab.findChildren<QWidget*>("paymasterPageColumn");
+    QCOMPARE(pageColumns.size(), 12);
+    for (QWidget* column : pageColumns) {
+        QCOMPARE(column->maximumWidth(), 1100);
+    }
+    QVERIFY(advancedSafety->isHidden());
+    QVERIFY(advancedLiquidity->isHidden());
+    QVERIFY(!setupChoice->isHidden());
+    QVERIFY(configuredOverview->isHidden());
+    QVERIFY(!settingsTabs->isEnabled());
+    QCOMPARE(settingsTabs->indexOf(configurationPage), 3);
+    QCOMPARE(settingsTabs->indexOf(safetyPage), 4);
+    QCOMPARE(settingsTabs->indexOf(liquidityPage), 5);
+    QVERIFY(!liquidityPage->isEnabled());
+    QVERIFY(!financesPage->isEnabled());
+    QVERIFY(activityPage->isEnabled());
+    QLabel* paymasterIntroduction = tab.findChild<QLabel*>("paymasterIntroduction");
+    QLabel* paymasterNextStep = tab.findChild<QLabel*>("paymasterNextStep");
+    QWidget* paymasterDetails = tab.findChild<QWidget*>("paymasterTechnicalDetails");
+    QPushButton* paymasterWizard = guidedSetup;
+    QVERIFY(paymasterIntroduction != nullptr);
+    QVERIFY(paymasterIntroduction->text().contains(QStringLiteral("do not hold DGB")));
+    QVERIFY(paymasterNextStep != nullptr);
+    QVERIFY(paymasterDetails != nullptr);
+    QVERIFY(paymasterDetails->isHidden());
+    QVERIFY(paymasterWizard != nullptr);
+    bool setupWizardOpened{false};
+    bool setupWizardUsesClassicStyle{false};
+    bool setupWizardHasLocalTheme{false};
+    bool setupWizardUsesGreenCheckboxes{false};
+    bool setupWizardHasVisibleContent{false};
+    bool setupWizardUsesRecommendedNetworkFee{false};
+    bool setupWizardInvalidatesMaintenanceApproval{false};
+    QTimer::singleShot(0, [&] {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            auto* setupWizard = qobject_cast<QWizard*>(widget);
+            if (!setupWizard ||
+                setupWizard->objectName() != QLatin1String("PaymasterSetupWizard")) {
+                continue;
+            }
+            setupWizardOpened = true;
+            setupWizardUsesClassicStyle =
+                setupWizard->wizardStyle() == QWizard::ClassicStyle;
+            setupWizardHasLocalTheme =
+                setupWizard->styleSheet().contains(
+                    QStringLiteral("QWizard#PaymasterSetupWizard")) &&
+                (setupWizard->styleSheet().contains(QStringLiteral("#0b2419")) ||
+                 setupWizard->styleSheet().contains(QStringLiteral("#eef9f2")));
+            setupWizardUsesGreenCheckboxes =
+                setupWizard->styleSheet().contains(
+                    QStringLiteral("QWizard#PaymasterSetupWizard QCheckBox::indicator:checked")) &&
+                !setupWizard->styleSheet().contains(QStringLiteral("#0066cc"),
+                                                     Qt::CaseInsensitive);
+            QLabel* introduction = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupIntroduction"));
+            QScrollArea* requirementsScroll = setupWizard->findChild<QScrollArea*>(
+                QStringLiteral("paymasterSetupRequirementsScroll"));
+            QLabel* requirements = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupRequirements"));
+            QLabel* providerWallet = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupWalletName"));
+            QLabel* providerWalletStatus = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupWalletStatus"));
+            QLabel* walletRecommendation = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupWalletRecommendation"));
+            QLabel* walletConsequence = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupWalletConsequence"));
+            QLabel* walletScope = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupWalletScopeNote"));
+            QCheckBox* walletConfirmation = setupWizard->findChild<QCheckBox*>(
+                QStringLiteral("paymasterSetupWalletConfirmation"));
+            QPushButton* chooseWallet = setupWizard->findChild<QPushButton*>(
+                QStringLiteral("paymasterSetupChooseAnotherWallet"));
+            QCheckBox* userPaid = setupWizard->findChild<QCheckBox*>(
+                QStringLiteral("paymasterSetupUserPaid"));
+            QComboBox* safetyProfile = setupWizard->findChild<QComboBox*>(
+                QStringLiteral("paymasterSetupSafetyProfile"));
+            QSpinBox* setupNetworkFee = setupWizard->findChild<QSpinBox*>(
+                QStringLiteral("paymasterSetupNetworkFee"));
+            QCheckBox* maintenanceApproval = setupWizard->findChild<QCheckBox*>(
+                QStringLiteral("paymasterSetupMaintenanceApproval"));
+            QLabel* review = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupReview"));
+            QLabel* nextActions = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupNextActions"));
+            QLabel* liquidityPreview = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupLiquidityPreviewDetails"));
+            QWidget* progressPage = setupWizard->findChild<QWidget*>(
+                QStringLiteral("paymasterSetupProgressPage"));
+            QLabel* progressResult = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupProgressResult"));
+            QPushButton* setupRetry = setupWizard->findChild<QPushButton*>(
+                QStringLiteral("paymasterSetupRetry"));
+            QLabel* firstProgressStep = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupProgressStep0"));
+            QLabel* transitionProgressStep = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupProgressStep4"));
+            QLabel* liquidityProgressStep = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupProgressStep7"));
+            QLabel* runtimeProgressStep = setupWizard->findChild<QLabel*>(
+                QStringLiteral("paymasterSetupProgressStep9"));
+            if (maintenanceApproval && setupNetworkFee) {
+                setupWizardUsesRecommendedNetworkFee =
+                    setupNetworkFee->value() == 20000000;
+                maintenanceApproval->setChecked(true);
+                setupNetworkFee->setValue(setupNetworkFee->value() + 1);
+                setupWizardInvalidatesMaintenanceApproval =
+                    !maintenanceApproval->isChecked();
+            }
+            setupWizardHasVisibleContent = introduction && requirementsScroll && requirements &&
+                                           providerWallet && providerWalletStatus && walletRecommendation &&
+                                           walletConsequence && walletScope && walletConfirmation && chooseWallet &&
+                                           userPaid && safetyProfile && setupNetworkFee && maintenanceApproval &&
+                                           review && nextActions &&
+                                           liquidityPreview && progressPage && progressResult &&
+                                           setupRetry && firstProgressStep && transitionProgressStep &&
+                                           liquidityProgressStep &&
+                                           runtimeProgressStep &&
+                                           requirementsScroll->widgetResizable() &&
+                                           requirementsScroll->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff &&
+                                           introduction->wordWrap() && requirements->wordWrap() &&
+                                           introduction->text().contains(QStringLiteral("saves the identity")) &&
+                                           providerWallet->text().contains(QStringLiteral("No wallet selected")) &&
+                                           providerWalletStatus->text().contains(QStringLiteral("No wallet is selected")) &&
+                                           walletRecommendation->text().contains(QStringLiteral("dedicated provider wallet")) &&
+                                           walletConsequence->text().contains(QStringLiteral("does not create another wallet")) &&
+                                           walletConsequence->text().contains(QStringLiteral("shown as reserved")) &&
+                                           walletScope->text().contains(QStringLiteral("cannot switch wallets")) &&
+                                           !walletConfirmation->isChecked() &&
+                                           !walletConfirmation->isEnabled() &&
+                                           !setupWizard->button(QWizard::NextButton)->isEnabled() &&
+                                           safetyProfile->currentData().toString() == QLatin1String("recommended") &&
+                                           setupWizardUsesRecommendedNetworkFee &&
+                                           !maintenanceApproval->isChecked() &&
+                                           requirements->text().contains(QStringLiteral("txindex=1")) &&
+                                           requirements->text().contains(QStringLiteral("BIP324")) &&
+                                           nextActions->text().contains(QStringLiteral("selected autostart choice and the requested enabled state are saved last")) &&
+                                           introduction->text().contains(QStringLiteral("The saved autostart choice is retained")) &&
+                                           nextActions->text().contains(QStringLiteral("one-time start")) &&
+                                           progressResult->text().contains(QStringLiteral("not started")) &&
+                                           firstProgressStep->text().contains(QStringLiteral("Pending")) &&
+                                           transitionProgressStep->text().contains(QStringLiteral("safety transition")) &&
+                                           liquidityProgressStep->text().contains(QStringLiteral("automatic liquidity policy")) &&
+                                           runtimeProgressStep->text().contains(QStringLiteral("runtime settings"));
+            setupWizard->reject();
+            break;
+        }
+    });
+    paymasterWizard->click();
+    QVERIFY(setupWizardOpened);
+    QVERIFY(setupWizardUsesClassicStyle);
+    QVERIFY(setupWizardHasLocalTheme);
+    QVERIFY(setupWizardUsesGreenCheckboxes);
+    QVERIFY(setupWizardHasVisibleContent);
+    QVERIFY(setupWizardInvalidatesMaintenanceApproval);
+    const bool nativeDialogsAvailable = QApplication::platformName() != QLatin1String("minimal") &&
+        QApplication::platformName() != QLatin1String("offscreen");
+    if (nativeDialogsAvailable) {
+        bool expertSetupConfirmed{false};
+        QTimer::singleShot(0, [&] {
+            for (QWidget* widget : QApplication::topLevelWidgets()) {
+                auto* confirmation = qobject_cast<QMessageBox*>(widget);
+                if (!confirmation || confirmation->windowTitle() != QLatin1String("Manual Paymaster setup")) {
+                    continue;
+                }
+                expertSetupConfirmed = true;
+                // Static QMessageBox helpers return clickedButton(), so done(Yes)
+                // alone does not authorize the action.
+                QAbstractButton* yes = confirmation->button(QMessageBox::Yes);
+                QVERIFY(yes != nullptr);
+                yes->click();
+                break;
+            }
+        });
+        expertSetup->click();
+        QVERIFY(expertSetupConfirmed);
+    } else {
+        // The Qt 5.15 minimal/offscreen plugins cannot reliably show the native
+        // QMessageBox used by the expert warning. Its real interaction is
+        // covered by the native-platform run; unlock these pages here so the
+        // remaining widget contracts still run in the headless suite.
+        setupChoice->hide();
+        configuredOverview->show();
+        // Setup unlocks the two top-level pages. Reserves live inside
+        // Settings and processing controls initially remain collapsed.
+        settingsTabs->setEnabled(true);
+        financesPage->setEnabled(true);
+    }
+    QVERIFY(setupChoice->isHidden());
+    QVERIFY(!configuredOverview->isHidden());
+    QVERIFY(settingsTabs->isEnabled());
+    QVERIFY(configurationPage->isEnabled());
+    QVERIFY(safetyPage->isEnabled());
+    QVERIFY(liquidityPage->isEnabled());
+    QVERIFY(financesPage->isEnabled());
+    QLabel* configurationIntroduction =
+        tab.findChild<QLabel*>("paymasterConfigurationIntroduction");
+    QLabel* policySummary = tab.findChild<QLabel*>("paymasterPolicySummary");
+    QLabel* fundingModelExplanation =
+        tab.findChild<QLabel*>("paymasterFundingModelExplanation");
+    QLabel* policyLimitsExplanation =
+        tab.findChild<QLabel*>("paymasterPolicyLimitsExplanation");
+    QPushButton* restorePolicyDefaults =
+        tab.findChild<QPushButton*>("paymasterRestorePolicyDefaults");
+    QCheckBox* sponsoredPolicy = tab.findChild<QCheckBox*>("paymasterPolicySponsored");
+    QCheckBox* userPaidPolicy = tab.findChild<QCheckBox*>("paymasterPolicyUserPaid");
+    QSpinBox* feePolicy = tab.findChild<QSpinBox*>("paymasterPolicyFeeBps");
+    QVERIFY(configurationIntroduction != nullptr);
+    QVERIFY(configurationIntroduction->text().contains(QStringLiteral("network-fee ceiling")));
+    QVERIFY(configurationIntroduction->text().contains(QStringLiteral("Reserve capital and refill costs")));
+    QVERIFY(policySummary != nullptr);
+    QVERIFY(policySummary->text().contains(QStringLiteral("User paid only")));
+    QVERIFY(fundingModelExplanation != nullptr);
+    QVERIFY(policyLimitsExplanation != nullptr);
+    QVERIFY(policyLimitsExplanation->text().contains(QStringLiteral("absolute per-transfer guard")));
+    QVERIFY(restorePolicyDefaults != nullptr);
+    QVERIFY(sponsoredPolicy != nullptr);
+    QVERIFY(userPaidPolicy != nullptr);
+    QVERIFY(feePolicy != nullptr);
+    sponsoredPolicy->setChecked(true);
+    QVERIFY(userPaidPolicy->isChecked());
+    QVERIFY(fundingModelExplanation->text().contains(QStringLiteral("Both models may be active together")));
+    sponsoredPolicy->setChecked(true);
+    userPaidPolicy->setChecked(false);
+    feePolicy->setValue(0);
+    restorePolicyDefaults->click();
+    QVERIFY(!sponsoredPolicy->isChecked());
+    QVERIFY(userPaidPolicy->isChecked());
+    QCOMPARE(feePolicy->value(), 50);
+    QWheelEvent policyWheel(
+        QPointF(1, 1), QPointF(1, 1), QPoint(), QPoint(0, 120),
+        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(feePolicy, &policyWheel);
+    QCOMPARE(feePolicy->value(), 50);
+
+    QLabel* safetyInstructions =
+        tab.findChild<QLabel*>("paymasterSafetyPolicyInstructions");
+    QVERIFY(safetyInstructions != nullptr);
+    QVERIFY(safetyInstructions->text().contains(QStringLiteral("zero never means unlimited")));
+    QScrollArea* safetyScrollPage =
+        tab.findChild<QScrollArea*>("paymasterSafetyPolicyPage");
+    QVERIFY(safetyScrollPage != nullptr);
+    QVERIFY(safetyScrollPage->viewport()->testAttribute(Qt::WA_StyledBackground));
+    QVERIFY(!safetyScrollPage->viewport()->autoFillBackground());
+
+    QLineEdit* userPaidPerTransaction =
+        tab.findChild<QLineEdit*>("paymasterSafetyUserPaidMaxNetworkFeePerTransaction");
+    QPushButton* restoreUserPaidSafety =
+        tab.findChild<QPushButton*>("paymasterSafetyUserPaidRestoreDefaults");
+    QVERIFY(userPaidPerTransaction != nullptr);
+    QVERIFY(restoreUserPaidSafety != nullptr);
+    userPaidPerTransaction->setText(QStringLiteral("42"));
+    restoreUserPaidSafety->click();
+    QCOMPARE(userPaidPerTransaction->text(), QStringLiteral("0.20000000"));
+
+    QLineEdit* publicSponsoredPerTransaction =
+        tab.findChild<QLineEdit*>("paymasterSafetyPublicSponsoredMaxNetworkFeePerTransaction");
+    QPushButton* restorePublicSponsoredSafety =
+        tab.findChild<QPushButton*>("paymasterSafetyPublicSponsoredRestoreDefaults");
+    QVERIFY(publicSponsoredPerTransaction != nullptr);
+    QVERIFY(restorePublicSponsoredSafety != nullptr);
+    publicSponsoredPerTransaction->setText(QStringLiteral("42"));
+    restorePublicSponsoredSafety->click();
+    QCOMPARE(publicSponsoredPerTransaction->text(), QStringLiteral("0.00000000"));
+
+    QSpinBox* activeQuotes =
+        tab.findChild<QSpinBox*>("paymasterSafetyMaxActiveQuotesTotal");
+    QPushButton* restoreQuoteSafety =
+        tab.findChild<QPushButton*>("paymasterRestoreQuoteSafetyDefaults");
+    QVERIFY(activeQuotes != nullptr);
+    QVERIFY(restoreQuoteSafety != nullptr);
+    activeQuotes->setValue(99);
+    restoreQuoteSafety->click();
+    QCOMPARE(activeQuotes->value(), 16);
+
+    QSpinBox* clientFeeLimit =
+        tab.findChild<QSpinBox*>("paymasterClientSafetyMaxFeePerTransaction");
+    QPushButton* restoreClientSafety =
+        tab.findChild<QPushButton*>("paymasterRestoreClientSafetyDefaults");
+    QVERIFY(clientFeeLimit != nullptr);
+    QVERIFY(restoreClientSafety != nullptr);
+    QWidget* clientSafetyGroup =
+        tab.findChild<QWidget*>("paymasterClientSafetyGroup");
+    QVERIFY(clientSafetyGroup != nullptr);
+    QVERIFY(clientSafetyGroup->isHidden());
+    clientFeeLimit->setValue(99);
+    restoreClientSafety->click();
+    QCOMPARE(clientFeeLimit->value(), 100);
+
+    QLabel* liquidityIntroduction =
+        tab.findChild<QLabel*>("paymasterLiquidityIntroduction");
+    QLabel* liquiditySteps =
+        tab.findChild<QLabel*>("paymasterLiquiditySetupSteps");
+    QLabel* liquiditySummary =
+        tab.findChild<QLabel*>("paymasterLiquidityTargetSummary");
+    QLabel* liquidityCurrentStatus =
+        tab.findChild<QLabel*>("paymasterLiquidityCurrentStatus");
+    QPushButton* restoreLiquidity =
+        tab.findChild<QPushButton*>("paymasterRestoreLiquidityDefaults");
+    QPushButton* executePreparation =
+        tab.findChild<QPushButton*>("paymasterExecutePoolPreparation");
+    QSpinBox* admissionDgb =
+        tab.findChild<QSpinBox*>("paymasterAdmissionDgbSlots");
+    QSpinBox* admissionCarriers =
+        tab.findChild<QSpinBox*>("paymasterAdmissionCarrierSlots");
+    QVERIFY(liquidityIntroduction != nullptr);
+    QVERIFY(liquidityIntroduction->text().contains(QStringLiteral("reserves remain your wallet's capital")));
+    QVERIFY(liquidityIntroduction->text().contains(QStringLiteral("payment capacity ready")));
+    QVERIFY(liquidityIntroduction->text().contains(QStringLiteral("separate DGB network fee")));
+    QVERIFY(liquiditySteps != nullptr);
+    QVERIFY(liquiditySteps->text().contains(QStringLiteral("review the exact amounts and fees")));
+    QVERIFY(liquiditySummary != nullptr);
+    QVERIFY(liquidityCurrentStatus != nullptr);
+    QVERIFY(liquidityCurrentStatus->text().contains(QStringLiteral("status not loaded")));
+    QVERIFY(restoreLiquidity != nullptr);
+    QVERIFY(executePreparation != nullptr);
+    QVERIFY(!executePreparation->isEnabled());
+    QVERIFY(admissionDgb != nullptr);
+    QVERIFY(admissionCarriers != nullptr);
+    admissionDgb->setValue(8);
+    admissionCarriers->setValue(8);
+    restoreLiquidity->click();
+    QCOMPARE(admissionDgb->value(), 3);
+    QCOMPARE(admissionCarriers->value(), 3);
+    QVERIFY(liquiditySummary->text().contains(QStringLiteral("1 payment(s)")));
+    QVERIFY(liquiditySummary->text().contains(QStringLiteral("4.00 DD")));
+    QVERIFY(liquiditySummary->text().contains(QStringLiteral("DGB target unavailable")));
+    sponsoredPolicy->setChecked(true);
+    userPaidPolicy->setChecked(false);
+    restoreLiquidity->click();
+    // An unsaved offer draft is not authority to remove DD reserve targets.
+    // Without a confirmed provider policy the editor retains user-paid capacity.
+    QCOMPARE(admissionCarriers->value(), 3);
+    QVERIFY(liquiditySummary->text().contains(QStringLiteral("1 payment(s)")));
+    QVERIFY(liquiditySummary->text().contains(QStringLiteral("4.00 DD")));
+    userPaidPolicy->setChecked(true);
+    sponsoredPolicy->setChecked(false);
+    restoreLiquidity->click();
+
+    QScrollArea* activityScrollPage =
+        tab.findChild<QScrollArea*>("paymasterActivityPage");
+    QLabel* activityIntroduction =
+        tab.findChild<QLabel*>("paymasterActivityIntroduction");
+    QLabel* activityResponsibility =
+        tab.findChild<QLabel*>("paymasterActivityResponsibility");
+    QLabel* activityRuntimeStatus =
+        tab.findChild<QLabel*>("paymasterActivityRuntimeStatus");
+    QLabel* requestExplanation =
+        tab.findChild<QLabel*>("paymasterRequestProcessingExplanation");
+    QLabel* submitExplanation =
+        tab.findChild<QLabel*>("paymasterSubmitProcessingExplanation");
+    QLabel* reservationsExplanation =
+        tab.findChild<QLabel*>("paymasterReservationsExplanation");
+    QLabel* recoveryExplanation =
+        tab.findChild<QLabel*>("paymasterRecoveryExplanation");
+    QPushButton* processRequest =
+        tab.findChild<QPushButton*>("paymasterProcessOneRequest");
+    QPushButton* processSubmit =
+        tab.findChild<QPushButton*>("paymasterProcessOneSubmit");
+    QPushButton* activityDetails =
+        tab.findChild<QPushButton*>("paymasterActivityDetailsToggle");
+    QPushButton* runtimeSettingsToggle =
+        tab.findChild<QPushButton*>("paymasterRuntimeSettingsToggle");
+    QWidget* runtimeSettingsPanel =
+        tab.findChild<QWidget*>("paymasterRuntimeSettingsPanel");
+    QComboBox* operationMode =
+        tab.findChild<QComboBox*>("paymasterOperationMode");
+    QCheckBox* providerAutostart =
+        tab.findChild<QCheckBox*>("paymasterProviderAutostart");
+    QWidget* manualRequestGroup =
+        tab.findChild<QWidget*>("paymasterManualRequestGroup");
+    QWidget* manualSubmitGroup =
+        tab.findChild<QWidget*>("paymasterManualSubmitGroup");
+    QPlainTextEdit* activityTechnicalResult =
+        tab.findChild<QPlainTextEdit*>("paymasterActivityTechnicalResult");
+    QVERIFY(activityScrollPage != nullptr);
+    QVERIFY(activityIntroduction != nullptr);
+    QVERIFY(activityIntroduction->text().contains(QStringLiteral("automatic provider service")));
+    QVERIFY(activityScrollPage->viewport()->testAttribute(Qt::WA_StyledBackground));
+    QVERIFY(!activityScrollPage->viewport()->autoFillBackground());
+    QLabel* automaticExplanation =
+        tab.findChild<QLabel*>("paymasterActivityAutomaticExplanation");
+    QVERIFY(automaticExplanation != nullptr);
+    QVERIFY(automaticExplanation->text().contains(QStringLiteral("recommended automatic mode")));
+    QVERIFY(activityResponsibility != nullptr);
+    QVERIFY(activityResponsibility->text().contains(QStringLiteral("automatic processing pauses")));
+    QVERIFY(activityRuntimeStatus != nullptr);
+    QVERIFY(activityRuntimeStatus->text().contains(QStringLiteral("No wallet is selected")));
+    QVERIFY(requestExplanation != nullptr);
+    QVERIFY(requestExplanation->text().contains(QStringLiteral("does not yet authorize")));
+    QVERIFY(submitExplanation != nullptr);
+    QVERIFY(submitExplanation->text().contains(QStringLiteral("can spend reserved provider DGB")));
+    QVERIFY(reservationsExplanation != nullptr);
+    QVERIFY(reservationsExplanation->text().contains(QStringLiteral("not an additional charge")));
+    QVERIFY(reservationsExplanation->text().contains(QStringLiteral("durable state")));
+    QVERIFY(recoveryExplanation != nullptr);
+    QVERIFY(recoveryExplanation->text().contains(QStringLiteral("durable across restarts")));
+    QVERIFY(processRequest != nullptr);
+    QVERIFY(processSubmit != nullptr);
+    QVERIFY(!processRequest->isEnabled());
+    QVERIFY(!processSubmit->isEnabled());
+    QVERIFY(runtimeSettingsToggle != nullptr);
+    QVERIFY(runtimeSettingsPanel != nullptr);
+    // Processing settings are a separate, initially collapsed disclosure.
+    QVERIFY(!runtimeSettingsToggle->isChecked());
+    QVERIFY(runtimeSettingsPanel->isHidden());
+    QVERIFY(operationMode != nullptr);
+    QCOMPARE(operationMode->currentData().toString(), QStringLiteral("automatic"));
+    QVERIFY(providerAutostart != nullptr);
+    QVERIFY(!providerAutostart->isChecked());
+    QVERIFY(manualRequestGroup != nullptr);
+    QVERIFY(manualSubmitGroup != nullptr);
+    QVERIFY(manualRequestGroup->isHidden());
+    QVERIFY(manualSubmitGroup->isHidden());
+    runtimeSettingsToggle->setChecked(false);
+    QVERIFY(runtimeSettingsPanel->isHidden());
+    runtimeSettingsToggle->setChecked(true);
+    QVERIFY(!runtimeSettingsPanel->isHidden());
+    QVERIFY(activityDetails != nullptr);
+    QVERIFY(activityTechnicalResult != nullptr);
+    QVERIFY(activityTechnicalResult->isHidden());
+    activityDetails->setChecked(true);
+    QVERIFY(!activityTechnicalResult->isHidden());
+    tab.setPaymasterOperatorVisible(true);
+    QCOMPARE(tabWidget->count(), expectedTabLabels.size() + 1);
+    QCOMPARE(tabWidget->tabText(tabWidget->count() - 1), QStringLiteral("Paymaster Network"));
+    tab.setPaymasterOperatorVisible(false);
+    QCOMPARE(tabWidget->count(), expectedTabLabels.size());
+    QScrollArea* sendPage = tab.findChild<QScrollArea*>("digiDollarSendPage");
+    QVERIFY(sendPage != nullptr);
+    QVERIFY(sendPage->widgetResizable());
+    QCOMPARE(sendPage->viewport()->backgroundRole(), QPalette::Window);
+    QComboBox* feeMode = tab.findChild<QComboBox*>("paymasterFeeMode");
+    QVERIFY(feeMode != nullptr);
+    QCOMPARE(feeMode->currentData().toString(), QStringLiteral("dgb"));
+    QRadioButton* dgbFeeMode = tab.findChild<QRadioButton*>("feeFundingDgb");
+    QRadioButton* autoFeeMode = tab.findChild<QRadioButton*>("feeFundingAuto");
+    QRadioButton* paymasterFeeMode = tab.findChild<QRadioButton*>("feeFundingPaymaster");
+    QFrame* dgbFeeCard = tab.findChild<QFrame*>("feeFundingDgbCard");
+    QFrame* autoFeeCard = tab.findChild<QFrame*>("feeFundingAutoCard");
+    QFrame* paymasterFeeCard = tab.findChild<QFrame*>("feeFundingPaymasterCard");
+    QLabel* feeIntroduction = tab.findChild<QLabel*>("feeFundingIntroduction");
+    QLabel* feeExplanation = tab.findChild<QLabel*>("feeFundingModeExplanation");
+    QLabel* feeSummary = tab.findChild<QLabel*>("feeFundingSummary");
+    QCheckBox* subtractPaymasterFee =
+        tab.findChild<QCheckBox*>("subtractPaymasterFeeFromAmount");
+    QPushButton* paymasterHelp = tab.findChild<QPushButton*>("paymasterExplanationButton");
+    QPushButton* advancedPaymaster = tab.findChild<QPushButton*>("advancedPaymasterSettingsToggle");
+    QFrame* advancedPaymasterFrame = tab.findChild<QFrame*>("advancedPaymasterSettings");
+    QFrame* clientSafetyFrame = tab.findChild<QFrame*>("paymasterClientSafetyFrame");
+    QVERIFY(dgbFeeMode != nullptr);
+    QVERIFY(autoFeeMode != nullptr);
+    QVERIFY(paymasterFeeMode != nullptr);
+    QVERIFY(dgbFeeCard != nullptr);
+    QVERIFY(autoFeeCard != nullptr);
+    QVERIFY(paymasterFeeCard != nullptr);
+    QVERIFY(dgbFeeMode->isChecked());
+    QCOMPARE(dgbFeeCard->property("feeSelected").toBool(), true);
+    QCOMPARE(autoFeeCard->property("feeSelected").toBool(), false);
+    QCOMPARE(paymasterFeeCard->property("feeSelected").toBool(), false);
+    QVERIFY(feeIntroduction != nullptr);
+    QVERIFY(feeIntroduction->text().contains(QStringLiteral("never deducted")));
+    QVERIFY(feeExplanation != nullptr);
+    QVERIFY(feeExplanation->text().contains(QStringLiteral("No Paymaster")));
+    QVERIFY(feeSummary != nullptr);
+    QVERIFY(subtractPaymasterFee != nullptr);
+    QVERIFY(subtractPaymasterFee->isHidden());
+    QVERIFY(!subtractPaymasterFee->isChecked());
+    QVERIFY(feeSummary->text().contains(QStringLiteral("Enter a recipient")));
+    auto* feeAddress = sendPage->findChild<QLineEdit*>("addressEdit");
+    auto* feeAmount = sendPage->findChild<QLineEdit*>("amountEdit");
+    QVERIFY(feeAddress && feeAmount);
+    feeAddress->setText(QStringLiteral("RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx"));
+    feeAmount->setText(QStringLiteral("1.00"));
+    QVERIFY(feeSummary->text().contains(QStringLiteral("~0.1 DGB")));
+    QVERIFY(paymasterHelp != nullptr);
+    QCOMPARE(paymasterHelp->parentWidget(), paymasterFeeCard);
+    QVERIFY(advancedPaymaster != nullptr);
+    QVERIFY(advancedPaymaster->isHidden());
+    QVERIFY(advancedPaymasterFrame != nullptr);
+    QVERIFY(advancedPaymasterFrame->isHidden());
+    QVERIFY(clientSafetyFrame != nullptr);
+    QVERIFY(clientSafetyFrame->isHidden());
+
+    feeMode->setCurrentIndex(feeMode->findData(QStringLiteral("auto")));
+    QVERIFY(autoFeeMode->isChecked());
+    QCOMPARE(dgbFeeCard->property("feeSelected").toBool(), false);
+    QCOMPARE(autoFeeCard->property("feeSelected").toBool(), true);
+    QVERIFY(!advancedPaymaster->isHidden());
+    QVERIFY(advancedPaymasterFrame->isHidden());
+    QVERIFY(!clientSafetyFrame->isHidden());
+    QVERIFY(!subtractPaymasterFee->isHidden());
+    QVERIFY(!subtractPaymasterFee->isChecked());
+    QVERIFY(feeExplanation->text().contains(QStringLiteral("No spendable DGB is currently available")));
+    QVERIFY(feeSummary->text().contains(QStringLiteral("Paid in DGB by the selected provider")));
+    QVERIFY(feeSummary->text().contains(QStringLiteral("1.00 $DD")));
+    QLineEdit* sendAmount = sendPage->findChild<QLineEdit*>("amountEdit");
+    DigiDollarSendWidget* sendForm =
+        qobject_cast<DigiDollarSendWidget*>(sendPage->widget());
+    QPushButton* useAvailableBalance =
+        sendPage->findChild<QPushButton*>("useAvailableBalanceButton");
+    QVERIFY(sendAmount != nullptr);
+    QVERIFY(sendForm != nullptr);
+    QVERIFY(useAvailableBalance != nullptr);
+    QCOMPARE(useAvailableBalance->text(), QStringLiteral("Empty wallet with Paymaster"));
+    sendForm->setAvailableDigiDollarBalanceForTesting(5000);
+    useAvailableBalance->click();
+    QCOMPARE(sendAmount->text(), QStringLiteral("50.00"));
+    QVERIFY(subtractPaymasterFee->isChecked());
+    QVERIFY(feeSummary->text().contains(QStringLiteral("Total $DD outflow")));
+    QVERIFY(feeSummary->text().contains(
+        QStringLiteral("Calculated from the exact offer before signing")));
+    QVERIFY(feeSummary->text().contains(QStringLiteral("Wallet emptying")));
+    QVERIFY(feeSummary->text().contains(QStringLiteral("0.00 $DD")));
+    advancedPaymaster->setChecked(true);
+    QVERIFY(!advancedPaymasterFrame->isHidden());
+    QSpinBox* paymasterFeeCap = tab.findChild<QSpinBox*>("paymasterFeeCap");
+    QVERIFY(paymasterFeeCap != nullptr);
+    QCOMPARE(paymasterFeeCap->value(), 100);
+    QWheelEvent feeCapWheel(
+        QPointF(1, 1), QPointF(1, 1), QPoint(), QPoint(0, 120),
+        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(paymasterFeeCap, &feeCapWheel);
+    QCOMPARE(paymasterFeeCap->value(), 100);
+    feeMode->setCurrentIndex(feeMode->findData(QStringLiteral("paymaster")));
+    QVERIFY(paymasterFeeMode->isChecked());
+    QCOMPARE(autoFeeCard->property("feeSelected").toBool(), false);
+    QCOMPARE(paymasterFeeCard->property("feeSelected").toBool(), true);
+    QVERIFY(feeSummary->text().contains(QStringLiteral("Total $DD outflow")));
+    QVERIFY(feeSummary->text().contains(QStringLiteral("50.00 $DD")));
+    feeMode->setCurrentIndex(feeMode->findData(QStringLiteral("dgb")));
+    QVERIFY(dgbFeeMode->isChecked());
+    QCOMPARE(dgbFeeCard->property("feeSelected").toBool(), true);
+    QCOMPARE(paymasterFeeCard->property("feeSelected").toBool(), false);
+    QVERIFY(advancedPaymaster->isHidden());
+    QVERIFY(subtractPaymasterFee->isHidden());
+    QVERIFY(!subtractPaymasterFee->isChecked());
+    QCOMPARE(useAvailableBalance->text(), QStringLiteral("Use available balance"));
+    QComboBox* paymasterPrivacy = tab.findChild<QComboBox*>("paymasterPrivacy");
+    QVERIFY(paymasterPrivacy != nullptr);
+    QVERIFY(paymasterPrivacy->toolTip().contains(QStringLiteral("does not guarantee anonymity")));
+    QVERIFY(paymasterPrivacy->toolTip().contains(QStringLiteral("selected provider")));
+    const int privacyIndex = paymasterPrivacy->currentIndex();
+    QWheelEvent privacyWheel(
+        QPointF(1, 1), QPointF(1, 1), QPoint(), QPoint(0, -120),
+        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(paymasterPrivacy, &privacyWheel);
+    QCOMPARE(paymasterPrivacy->currentIndex(), privacyIndex);
+    QTableWidget* paymasterOffers = tab.findChild<QTableWidget*>("paymasterOffers");
+    QVERIFY(paymasterOffers != nullptr);
+    QCOMPARE(paymasterOffers->selectionMode(), QAbstractItemView::NoSelection);
+    QVERIFY(paymasterOffers->toolTip().contains(QStringLiteral("preview"), Qt::CaseInsensitive));
+    QVERIFY(tab.findChild<QLabel*>("paymasterSessionState") != nullptr);
 
     if (qEnvironmentVariableIsSet("DIGIBYTE_QT_SAVE_DD_LABEL_QA")) {
         QStackedWidget* stackedWidget = tab.findChild<QStackedWidget*>("digiDollarStack");
@@ -3321,7 +5195,8 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
         for (int i = 0; i < tabWidget->count(); ++i) {
             tabWidget->setCurrentIndex(i);
             QCoreApplication::processEvents();
-            const QString path = QStringLiteral("/tmp/digibyte_dd_label_qa_tab_%1.png").arg(i);
+            const QString path = QDir::temp().filePath(
+                QStringLiteral("digibyte_dd_label_qa_tab_%1.png").arg(i));
             const QPixmap pixmap = tab.grab();
             QVERIFY2(pixmap.save(path), qPrintable(QStringLiteral("failed to save DigiDollar label QA screenshot to %1").arg(path)));
             qInfo("DigiDollar label QA screenshot: %s", qPrintable(path));
@@ -3341,6 +5216,155 @@ void DigiDollarWidgetTests::digiDollarAmountLabelsUseCurrencyPrefix()
     QCOMPARE(sendUsdValue->text(), QStringLiteral("0.00 $USD"));
     QCOMPARE(sendAvailable->text(), QStringLiteral("0.00 $DD"));
     QCOMPARE(sendTotal->text(), QStringLiteral("0.00 $DD"));
+
+    QFrame* compactChoices = sendWidget.findChild<QFrame*>("feeFundingChoices");
+    QFrame* sessionFocus = sendWidget.findChild<QFrame*>("paymasterSessionFrame");
+    QLabel* sessionNextStep = sendWidget.findChild<QLabel*>("paymasterSessionNextStep");
+    QPushButton* sessionPrimary =
+        sendWidget.findChild<QPushButton*>("paymasterSessionPrimaryAction");
+    QPushButton* sessionMore =
+        sendWidget.findChild<QPushButton*>("paymasterSessionMoreOptions");
+    QPushButton* sessionTechnical =
+        sendWidget.findChild<QPushButton*>("paymasterSessionTechnicalToggle");
+    QPushButton* sessionAbandon =
+        sendWidget.findChild<QPushButton*>("abandonUnsignedPaymasterSession");
+    QPushButton* sessionFallback =
+        sendWidget.findChild<QPushButton*>("fallbackPaymasterSession");
+    QPushButton* sessionRecover =
+        sendWidget.findChild<QPushButton*>("recoverPaymasterSession");
+    QPushButton* sessionRetry =
+        sendWidget.findChild<QPushButton*>("retryPaymasterSession");
+    QLineEdit* focusAddress = sendWidget.findChild<QLineEdit*>("addressEdit");
+    QLineEdit* focusAmount = sendWidget.findChild<QLineEdit*>("amountEdit");
+    QVERIFY(compactChoices != nullptr);
+    QVERIFY(sessionFocus != nullptr);
+    QVERIFY(sessionNextStep != nullptr);
+    QVERIFY(sessionPrimary != nullptr);
+    QVERIFY(sessionMore != nullptr);
+    QVERIFY(sessionTechnical != nullptr);
+    QVERIFY(focusAddress != nullptr);
+    QVERIFY(focusAmount != nullptr);
+    QVERIFY(sessionFallback != nullptr);
+    QVERIFY(sessionRecover != nullptr);
+    QVERIFY(sessionRetry != nullptr);
+    QVERIFY(!compactChoices->isHidden());
+    QVERIFY(sessionFocus->isHidden());
+
+    QGridLayout* compactChoicesLayout =
+        qobject_cast<QGridLayout*>(compactChoices->layout());
+    QFrame* compactDgbCard = sendWidget.findChild<QFrame*>("feeFundingDgbCard");
+    QFrame* compactAutoCard = sendWidget.findChild<QFrame*>("feeFundingAutoCard");
+    QFrame* compactPaymasterCard =
+        sendWidget.findChild<QFrame*>("feeFundingPaymasterCard");
+    QVERIFY(compactChoicesLayout != nullptr);
+    QVERIFY(compactDgbCard != nullptr);
+    QVERIFY(compactAutoCard != nullptr);
+    QVERIFY(compactPaymasterCard != nullptr);
+    // Resize events for hidden top-level widgets are deferred on Windows. Show
+    // the test widget before exercising the responsive fee-card layout so the
+    // assertions observe the same event path as the wallet UI.
+    sendWidget.show();
+    sendWidget.resize(1200, 760);
+    QCoreApplication::processEvents();
+    int dgbRow{-1};
+    int dgbColumn{-1};
+    int autoRow{-1};
+    int autoColumn{-1};
+    int rowSpan{0};
+    int columnSpan{0};
+    compactChoicesLayout->getItemPosition(
+        compactChoicesLayout->indexOf(compactDgbCard), &dgbRow, &dgbColumn,
+        &rowSpan, &columnSpan);
+    compactChoicesLayout->getItemPosition(
+        compactChoicesLayout->indexOf(compactAutoCard), &autoRow, &autoColumn,
+        &rowSpan, &columnSpan);
+    QCOMPARE(dgbRow, autoRow);
+    QVERIFY(dgbColumn != autoColumn);
+    // The native Windows style can raise the aggregate layout size hint after
+    // the operator-console controls are created in the same process. Pin the
+    // viewport width so this assertion tests the widget's explicit 980 px
+    // responsive breakpoint rather than a platform size-hint decision.
+    sendWidget.setFixedWidth(800);
+    sendWidget.resize(800, 760);
+    QCoreApplication::processEvents();
+    compactChoicesLayout->getItemPosition(
+        compactChoicesLayout->indexOf(compactDgbCard), &dgbRow, &dgbColumn,
+        &rowSpan, &columnSpan);
+    compactChoicesLayout->getItemPosition(
+        compactChoicesLayout->indexOf(compactPaymasterCard), &autoRow, &autoColumn,
+        &rowSpan, &columnSpan);
+    QCOMPARE(dgbColumn, autoColumn);
+    QVERIFY(dgbRow != autoRow);
+
+    sendWidget.findChild<PaymasterSendWidget*>()->setPaymasterSessionForTesting(
+        QStringLiteral("INPUTS_RESERVED"), QStringLiteral("none"), true,
+        QStringLiteral("RDtestRecipient"), 5.0, QStringLiteral("QUOTE_EXPIRED"),
+        QString{}, {QStringLiteral("refresh"), QStringLiteral("fallback"),
+                    QStringLiteral("abandon_unsigned")}, true);
+    QVERIFY(compactChoices->isHidden());
+    QVERIFY(!sessionFocus->isHidden());
+    QVERIFY(focusAddress->isReadOnly());
+    QVERIFY(focusAmount->isReadOnly());
+    QCOMPARE(sessionPrimary->text(), QStringLiteral("Try another Paymaster"));
+    // A restored request has no live continuation; its next action is a
+    // read-only status check rather than automatic preparation.
+    QVERIFY(sessionNextStep->text().contains(QStringLiteral("Preparation is paused")));
+    QVERIFY(sessionNextStep->text().contains(QStringLiteral("Check the current status")));
+    QVERIFY(sessionMore->isChecked() == false);
+    QVERIFY(sessionTechnical->isChecked() == false);
+    QVERIFY(sessionAbandon != nullptr);
+    QVERIFY(!sessionAbandon->isHidden());
+    QVERIFY(sessionFallback->isHidden()); // This action is already the primary action.
+    QVERIFY(sessionRecover->isHidden());
+    QVERIFY(sessionRetry->isHidden());
+
+    sendWidget.findChild<PaymasterSendWidget*>()->setPaymasterSessionForTesting(
+        QStringLiteral("FAILED"), QStringLiteral("user_psbt"), true,
+        QStringLiteral("RDtestRecipient"), 5.0, QString{}, QString{},
+        {QStringLiteral("refresh"), QStringLiteral("retry_same"),
+         QStringLiteral("cancel_to_self")}, true);
+    QCOMPARE(sessionPrimary->text(), QStringLiteral("Cancel payment and return funds…"));
+    QVERIFY(sessionAbandon->isHidden());
+    QVERIFY(sessionFallback->isHidden());
+    QVERIFY(sessionRecover->isHidden()); // This action is already the primary action.
+    QVERIFY(!sessionRetry->isHidden());
+
+    // Unknown or contradictory authorization evidence must fail closed: only
+    // the non-mutating status action remains available.
+    sendWidget.findChild<PaymasterSendWidget*>()->setPaymasterSessionForTesting(
+        QStringLiteral("AWAITING_USER_SIGNATURE"), QStringLiteral("user_psbt"), true,
+        QStringLiteral("RDtestRecipient"), 5.0, QStringLiteral("USER_SIGNATURE_SENT"),
+        QString{}, {QStringLiteral("refresh")}, true);
+    QCOMPARE(sessionPrimary->text(), QStringLiteral("Check current status"));
+    QVERIFY(sessionAbandon->isHidden());
+    QVERIFY(sessionMore->isHidden());
+    QVERIFY(sessionFallback->isHidden());
+    QVERIFY(sessionRecover->isHidden());
+    QVERIFY(sessionRetry->isHidden());
+
+    sendWidget.findChild<PaymasterSendWidget*>()->setPaymasterSessionForTesting(
+        QStringLiteral("MEMPOOL"), QStringLiteral("final_transaction"), true,
+        QStringLiteral("RDtestRecipient"), 5.0, QStringLiteral("FINAL_COMMITTED"),
+        QString{}, {QStringLiteral("refresh"),
+                    QStringLiteral("cancel_to_self")}, true);
+    QCOMPARE(sessionPrimary->text(), QStringLiteral("Check current status"));
+    QVERIFY(sessionAbandon->isHidden());
+    QVERIFY(sessionFallback->isHidden());
+    QVERIFY(!sessionRecover->isHidden());
+
+    sendWidget.findChild<PaymasterSendWidget*>()->setPaymasterSessionForTesting(
+        QStringLiteral("CONFIRMED"), QStringLiteral("final_transaction"), true,
+        QStringLiteral("RDtestRecipient"), 5.0, QString{}, QString{}, {}, true);
+    QCOMPARE(sessionPrimary->text(), QStringLiteral("Start a new transfer"));
+    QVERIFY(sessionMore->isHidden());
+    // A disconnected form cannot obtain current closure evidence. The
+    // wallet-backed new-transfer test checks the return to edit mode.
+    QVERIFY(!sessionPrimary->isEnabled());
+    sessionPrimary->click();
+    QVERIFY(focusAddress->isReadOnly());
+    QVERIFY(focusAmount->isReadOnly());
+    QVERIFY(compactChoices->isHidden());
+    QVERIFY(!sessionFocus->isHidden());
 
     DigiDollarMintWidget mintWidget;
     QLabel* mintAmountSuffix = mintWidget.findChild<QLabel*>("amountSuffix");
@@ -3546,13 +5570,13 @@ void DigiDollarWidgetTests::overviewPendingBalanceHasThemeRules()
 
     const auto requirePendingRule = [](const QString& css, const QString& theme) {
         const QRegularExpression pendingLabel(
-            QStringLiteral(R"re(DigiDollarOverviewWidget\s+\.QFrame#balanceFrame\s+\.QLabel#ddPendingLabel[^\{]*\{[^\}]*qproperty-alignment\s*:[^\;]*AlignRight[^\}]*min-width\s*:\s*160px\s*;[^\}]*font-size\s*:\s*11pt\s*;)re"),
+            QStringLiteral(R"re(DigiDollarOverviewWidget\s+\.QFrame#balanceFrame\s+\.QLabel#ddPendingLabel[^\{]*\{[^\}]*qproperty-alignment\s*:[^\;]*AlignRight[^\}]*min-width\s*:\s*160px\s*;[^\}]*font-size\s*:\s*10pt\s*;)re"),
             QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
         QVERIFY2(pendingLabel.match(css).hasMatch(),
                  qPrintable(QString("%1 must style #ddPendingLabel like the other DigiDollar balance labels").arg(theme)));
 
         const QRegularExpression pendingValue(
-            QStringLiteral(R"re(DigiDollarOverviewWidget\s+\.QFrame#balanceFrame\s+\.QLabel#ddPendingValue[^\{]*\{[^\}]*qproperty-alignment\s*:[^\;]*AlignLeft[^\}]*font-size\s*:\s*13pt\s*;)re"),
+            QStringLiteral(R"re(DigiDollarOverviewWidget\s+\.QFrame#balanceFrame\s+\.QLabel#ddPendingValue[^\{]*\{[^\}]*qproperty-alignment\s*:[^\;]*AlignRight[^\}]*font-size\s*:\s*11pt\s*;)re"),
             QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
         QVERIFY2(pendingValue.match(css).hasMatch(),
                  qPrintable(QString("%1 must style #ddPendingValue like the adjacent DigiDollar value rows").arg(theme)));
@@ -3601,11 +5625,39 @@ void DigiDollarWidgetTests::digiDollarSectionUsesGreenThemeRules()
             QStringLiteral("DigiDollarReceiveWidget QPushButton#editRequestButton"),
             QStringLiteral("DigiDollarSendWidget QFrame#addressFrame"),
             QStringLiteral("DigiDollarSendWidget QPushButton#coinControlButton"),
+            // Qt styles the viewport, headers, and corner button independently;
+            // require all three overrides to prevent the global DGB blue from leaking through.
+            QStringLiteral("DigiDollarSendWidget QTableWidget#paymasterOffers"),
+            QStringLiteral("QHeaderView#paymasterOffersHeader::section"),
+            QStringLiteral("QTableWidget#paymasterOffers QTableCornerButton::section"),
             QStringLiteral("DigiDollarMintWidget QFrame#amountFrame"),
             QStringLiteral("DigiDollarRedeemWidget QFrame#positionFrame"),
             QStringLiteral("DigiDollarRedeemWidget QPushButton#coinControlButton"),
             QStringLiteral("DigiDollarPositionsWidget QTableWidget"),
             QStringLiteral("DigiDollarTransactionsWidget QTableWidget"),
+            QStringLiteral("QWidget#digiDollarTab QPushButton"),
+            QStringLiteral("QWidget#digiDollarTab QSpinBox::up-arrow"),
+            QStringLiteral("QWidget#digiDollarTab QSpinBox::down-arrow"),
+            QStringLiteral("QDialog#digiDollarClientSafetyDialog"),
+            QStringLiteral("QDialog#digiDollarClientSafetyDialog QPushButton"),
+            QStringLiteral("QDialog#digiDollarClientSafetyDialog QSpinBox::up-arrow"),
+            QStringLiteral("QDialog#digiDollarClientSafetyDialog QSpinBox::down-arrow"),
+            QStringLiteral("QWidget#paymasterWidget QPushButton[paymasterRole=\"primaryAction\"]"),
+            QStringLiteral("QWidget#paymasterWidget QPushButton[paymasterRole=\"secondaryAction\"]"),
+            QStringLiteral("QScrollArea#paymasterOverviewPage"),
+            QStringLiteral("QWidget#paymasterOverviewContents"),
+            QStringLiteral("QScrollArea#paymasterFinancesPage"),
+            QStringLiteral("QWidget#paymasterFinancesContents"),
+            QStringLiteral("QWidget#paymasterWidget QCheckBox::indicator:checked"),
+            QStringLiteral("QWidget#paymasterWidget QSpinBox::up-arrow"),
+            QStringLiteral("QWidget#paymasterWidget QSpinBox::down-arrow"),
+            QStringLiteral("QWidget#paymasterWidget QComboBox::down-arrow"),
+            QStringLiteral("QFrame[digidollarRole=\"statusBanner\"]"),
+            QStringLiteral("QFrame[digidollarRole=\"statusBanner\"][statusKind=\"ready\"]"),
+            QStringLiteral("QFrame[digidollarRole=\"statusBanner\"][statusKind=\"waiting\"]"),
+            QStringLiteral("QFrame[digidollarRole=\"statusBanner\"][statusKind=\"action\"]"),
+            QStringLiteral("QFrame[digidollarRole=\"statusBanner\"][statusKind=\"error\"]"),
+            QStringLiteral("QLabel[digidollarRole=\"statusText\"][statusKind=\"error\"]"),
         };
 
         for (const QString& selector : requiredSelectors) {
@@ -3619,6 +5671,76 @@ void DigiDollarWidgetTests::digiDollarSectionUsesGreenThemeRules()
                  qPrintable(QString("%1 must include the green primary DigiDollar accent").arg(theme)));
         QVERIFY2(!css.contains(QStringLiteral("QToolBar > QToolButton#digiDollarToolButton:checked {\n    background-color:#0066CC")),
                  qPrintable(QString("%1 must not style the checked DigiDollar top-nav button with the DGB blue accent").arg(theme)));
+
+        const int offer_theme_start = css.indexOf(
+            QStringLiteral("DigiDollarSendWidget QTableWidget#paymasterOffers {"));
+        const int session_theme_start = css.indexOf(
+            QStringLiteral("/* Send $DD: focused protected Paymaster session."),
+            offer_theme_start);
+        QVERIFY2(offer_theme_start >= 0 && session_theme_start > offer_theme_start,
+                 qPrintable(QStringLiteral("%1 must contain one bounded Paymaster offer-table theme block")
+                                .arg(theme)));
+        const QString offer_theme = css.mid(
+            offer_theme_start, session_theme_start - offer_theme_start);
+        const QStringList offer_rules{
+            QStringLiteral("QTableWidget#paymasterOffers {"),
+            QStringLiteral("QTableWidget#paymasterOffers::item {"),
+            QStringLiteral("QTableWidget#paymasterOffers::item:alternate {"),
+            QStringLiteral("QHeaderView#paymasterOffersHeader::section"),
+            QStringLiteral("QTableWidget#paymasterOffers QTableCornerButton::section"),
+        };
+        for (const QString& rule : offer_rules) {
+            QVERIFY2(offer_theme.contains(rule),
+                     qPrintable(QStringLiteral("%1 Paymaster offer theme is missing %2")
+                                    .arg(theme, rule)));
+        }
+        const QStringList offer_blue_colors{
+            QStringLiteral("#002352"), QStringLiteral("#003366"),
+            QStringLiteral("#0066cc"), QStringLiteral("#0088ff"),
+            QStringLiteral("#0044aa"), QStringLiteral("#0055aa"),
+            QStringLiteral("#a7c6ed"), QStringLiteral("#9bb8e8"),
+        };
+        for (const QString& color : offer_blue_colors) {
+            QVERIFY2(!offer_theme.contains(color, Qt::CaseInsensitive),
+                     qPrintable(QStringLiteral("%1 Paymaster offer preview must not reuse DGB blue color %2")
+                                    .arg(theme, color)));
+        }
+
+        const int paymasterThemeStart = css.indexOf(
+            QStringLiteral("Paymaster operator console — DigiDollar visual system v2"));
+        QVERIFY2(paymasterThemeStart >= 0,
+                 qPrintable(QString("%1 must contain the dedicated Paymaster green-theme block").arg(theme)));
+        // Later stylesheet sections also contain ordinary DGB/file-dialog
+        // controls. Check Paymaster selectors, not every rule after a comment.
+        QString scoped_css = css.mid(paymasterThemeStart);
+        scoped_css.remove(QRegularExpression(QStringLiteral(R"(/\*.*?\*/)"),
+            QRegularExpression::DotMatchesEverythingOption));
+        const QRegularExpression rule(QStringLiteral(R"(([^{}]+)\{([^{}]*)\})"));
+        auto rules = rule.globalMatch(scoped_css);
+        QString paymasterTheme;
+        while (rules.hasNext()) {
+            const auto match = rules.next();
+            if (match.captured(1).contains(QStringLiteral("paymaster"), Qt::CaseInsensitive))
+                paymasterTheme += match.captured(0);
+        }
+        QVERIFY(!paymasterTheme.isEmpty());
+        const QStringList dgbBlueColors{
+            QStringLiteral("#002352"),
+            QStringLiteral("#003366"),
+            QStringLiteral("#0066cc"),
+            QStringLiteral("#0088ff"),
+            QStringLiteral("#0044aa"),
+            QStringLiteral("#0055aa"),
+        };
+        for (const QString& color : dgbBlueColors) {
+            QVERIFY2(!paymasterTheme.contains(color, Qt::CaseInsensitive),
+                     qPrintable(QString("%1 Paymaster controls must not reuse DGB blue color %2")
+                                    .arg(theme, color)));
+        }
+        QVERIFY2(paymasterTheme.contains(QStringLiteral("image: url(:/icons/spin_up)")) &&
+                     paymasterTheme.contains(QStringLiteral("image: url(:/icons/spin_down)")),
+                 qPrintable(QString("%1 Paymaster numeric controls must retain visible up/down arrows")
+                                .arg(theme)));
     };
 
     const QString light = findTheme(QStringLiteral("light.css"));
@@ -3699,6 +5821,15 @@ void DigiDollarWidgetTests::digiDollarModalDialogsUseGreenThemeRules()
         requireRule(css, theme, QStringLiteral("QDialog#DDAddressBookPage QTableWidget"), panelBg);
         requireRule(css, theme, QStringLiteral("QDialog#DDAddressBookPage QHeaderView::section"), accent);
         requireRule(css, theme, QStringLiteral("QDialog#DDAddressBookPage QPushButton"), accent);
+
+        requireRule(css, theme, QStringLiteral("QDialog#digiDollarClientSafetyDialog {"), dialogBg);
+        requireRule(css, theme, QStringLiteral("QDialog#digiDollarClientSafetyDialog QPushButton"), accent);
+        QVERIFY2(css.contains(QStringLiteral("QDialog#digiDollarClientSafetyDialog QSpinBox::up-arrow")) &&
+                     css.contains(QStringLiteral("QDialog#digiDollarClientSafetyDialog QSpinBox::down-arrow")) &&
+                     css.contains(QStringLiteral("image: url(:/icons/spin_up)")) &&
+                     css.contains(QStringLiteral("image: url(:/icons/spin_down)")),
+                 qPrintable(QStringLiteral("%1 client safety dialog must display both numeric arrows")
+                                 .arg(theme)));
     };
 
     const QString dark = findTheme(QStringLiteral("dark.css"));
@@ -3882,16 +6013,19 @@ void DigiDollarWidgetTests::digiDollarModalDialogsVisualQaDarkAndLight()
         DigiDollarCoinControlDialog coinDialog(coinControl, nullptr, nullptr);
         coinDialog.resize(1000, 540);
         seedCoinControlRows(coinDialog);
-        captureDialog(coinDialog, QStringLiteral("/tmp/digibyte_dd_coin_control_%1_qa.png").arg(name));
+        captureDialog(coinDialog, QDir::temp().filePath(
+            QStringLiteral("digibyte_dd_coin_control_%1_qa.png").arg(name)));
 
         DigiDollarReceiveRequestDialog requestDialog;
         seedRequest(requestDialog);
-        captureDialog(requestDialog, QStringLiteral("/tmp/digibyte_dd_receive_request_%1_qa.png").arg(name));
+        captureDialog(requestDialog, QDir::temp().filePath(
+            QStringLiteral("digibyte_dd_receive_request_%1_qa.png").arg(name)));
 
         DDAddressBookPage addressBook(nullptr, DDAddressBookPage::ForSelection);
         addressBook.resize(780, 420);
         seedAddressBookRows(addressBook);
-        captureDialog(addressBook, QStringLiteral("/tmp/digibyte_dd_address_book_%1_qa.png").arg(name));
+        captureDialog(addressBook, QDir::temp().filePath(
+            QStringLiteral("digibyte_dd_address_book_%1_qa.png").arg(name)));
     };
 
     runTheme(QStringLiteral("dark"), QColor(QStringLiteral("#0b2419")), QColor(QStringLiteral("#ffffff")));
@@ -3901,12 +6035,16 @@ void DigiDollarWidgetTests::digiDollarModalDialogsVisualQaDarkAndLight()
     qApp->setPalette(originalPalette);
     QCoreApplication::processEvents();
 
-    qInfo("DD coin control dark QA screenshot: /tmp/digibyte_dd_coin_control_dark_qa.png");
-    qInfo("DD coin control light QA screenshot: /tmp/digibyte_dd_coin_control_light_qa.png");
-    qInfo("DD receive request dark QA screenshot: /tmp/digibyte_dd_receive_request_dark_qa.png");
-    qInfo("DD receive request light QA screenshot: /tmp/digibyte_dd_receive_request_light_qa.png");
-    qInfo("DD address book dark QA screenshot: /tmp/digibyte_dd_address_book_dark_qa.png");
-    qInfo("DD address book light QA screenshot: /tmp/digibyte_dd_address_book_light_qa.png");
+    for (const QString& file_name : {
+             QStringLiteral("digibyte_dd_coin_control_dark_qa.png"),
+             QStringLiteral("digibyte_dd_coin_control_light_qa.png"),
+             QStringLiteral("digibyte_dd_receive_request_dark_qa.png"),
+             QStringLiteral("digibyte_dd_receive_request_light_qa.png"),
+             QStringLiteral("digibyte_dd_address_book_dark_qa.png"),
+             QStringLiteral("digibyte_dd_address_book_light_qa.png")}) {
+        qInfo("DigiDollar modal QA screenshot: %s",
+              qPrintable(QDir::temp().filePath(file_name)));
+    }
 }
 
 void DigiDollarWidgetTests::privacySendMaskTests()
@@ -3933,6 +6071,12 @@ void DigiDollarWidgetTests::privacySendMaskTests()
     DigiDollarSendWidget sendWidget(mini_gui.platformStyle.get());
     sendWidget.setWalletModel(mini_gui.walletModel.get());
     sendWidget.setClientModel(mini_gui.clientModel.get());
+    const QString secret_recipient = QStringLiteral(
+        "RD3HXjF4ibdKEAHNwmv4AnwHWKsb2PgXsiMN5mtm5ao3XJmKLATx");
+    sendWidget.findChild<PaymasterSendWidget*>()->setPaymasterSessionForTesting(
+        QStringLiteral("INPUTS_RESERVED"), QStringLiteral("none"), true,
+        secret_recipient, 3.25, QStringLiteral("CANDIDATE"),
+        QStringLiteral("NONE"), {QStringLiteral("refresh")}, true);
     sendWidget.show();
 
     // Enable privacy mode
@@ -3942,12 +6086,26 @@ void DigiDollarWidgetTests::privacySendMaskTests()
     QLabel* availableBalanceValue = sendWidget.findChild<QLabel*>("availableBalanceValue");
     QVERIFY(availableBalanceValue != nullptr);
     QVERIFY2(availableBalanceValue->text().contains('#'), "Available balance should be masked when privacy is enabled");
+    QLabel* transfer = sendWidget.findChild<QLabel*>(
+        QStringLiteral("paymasterSessionTransfer"));
+    QLineEdit* address = sendWidget.findChild<QLineEdit*>(
+        QStringLiteral("addressEdit"));
+    QPushButton* technical = sendWidget.findChild<QPushButton*>(
+        QStringLiteral("paymasterSessionTechnicalToggle"));
+    QVERIFY(transfer && address && technical);
+    QVERIFY(!transfer->text().contains(secret_recipient));
+    QVERIFY(transfer->toolTip().isEmpty());
+    QVERIFY(transfer->accessibleDescription().isEmpty());
+    QCOMPARE(address->echoMode(), QLineEdit::Password);
+    QVERIFY(!technical->isEnabled());
 
     // Disable privacy mode
     sendWidget.setPrivacy(false);
 
     // Check that available balance is no longer masked
     QVERIFY2(!availableBalanceValue->text().contains('#'), "Available balance should NOT be masked when privacy is disabled");
+    QVERIFY(transfer->text().contains(secret_recipient));
+    QCOMPARE(address->echoMode(), QLineEdit::Normal);
 }
 
 void DigiDollarWidgetTests::privacyMintMaskTests()
@@ -3970,6 +6128,7 @@ void DigiDollarWidgetTests::privacyMintMaskTests()
 
     DigiDollarMiniGUI mini_gui(m_node);
     mini_gui.initModelForWallet(m_node, wallet);
+    DigiDollarTest::SyncDGBBalance(*mini_gui.walletModel);
 
     DigiDollarMintWidget mintWidget;
     mintWidget.setWalletModel(mini_gui.walletModel.get());
@@ -4088,6 +6247,7 @@ void DigiDollarWidgetTests::privacyPositionsMaskTests()
 
     // The positions table should be visible again (not explicitly hidden)
     QVERIFY2(!table->isHidden(), "Positions table should not be hidden when privacy is disabled");
+    QTRY_VERIFY_WITH_TIMEOUT(!positionsWidget.m_refresh_thread, 5000);
 }
 
 void DigiDollarWidgetTests::privacyTransactionsMaskTests()
@@ -4215,6 +6375,7 @@ void DigiDollarWidgetTests::ddReceivePanelFollowsSelectedRow()
     DigiDollarReceiveWidget receive;
     receive.setWalletModel(mini_gui.walletModel.get());
     receive.show();
+    QTRY_VERIFY(receive.m_requestsLoaded);
 
     QTableWidget* table = receive.findChild<QTableWidget*>("m_requestsTable");
     if (!table) {
@@ -4256,6 +6417,94 @@ void DigiDollarWidgetTests::ddReceivePanelFollowsSelectedRow()
     table->selectRow(1);
     QCoreApplication::processEvents();
     QCOMPARE(addressEdit->text(), addrB);
+}
+
+void DigiDollarWidgetTests::ddReceiveRefreshPreservesRequestsAndWalletBinding()
+{
+    TestChain100Setup test;
+    for (int i = 0; i < 5; ++i) {
+        test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
+    }
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+    const std::shared_ptr<wallet::CWallet>& wallet = SetupDescriptorsWallet(m_node, test);
+    DigiDollarMiniGUI mini_gui(m_node);
+    mini_gui.initModelForWallet(m_node, wallet);
+    WalletModel* wallet_model = mini_gui.walletModel.get();
+
+    const QString address = wallet_model->getNewDigiDollarAddress(QStringLiteral("receive-refresh"));
+    QVERIFY(!address.isEmpty());
+    SendCoinsRecipient recipient;
+    recipient.address = address;
+    recipient.label = QStringLiteral("saved request");
+    recipient.amount = 1234;
+    wallet_model->getRecentRequestsTableModel()->addNewRequest(recipient);
+
+    DigiDollarReceiveWidget receive;
+    receive.setWalletModel(wallet_model);
+    QTableWidget* table = receive.findChild<QTableWidget*>("requestsTable");
+    QVERIFY(table != nullptr);
+    QTRY_COMPARE(table->rowCount(), 1);
+    table->selectRow(0);
+    const QTableWidgetItem* const original_item = table->item(0, 3);
+
+    for (int i = 0; i < 20; ++i) receive.updateView();
+    QCOMPARE(table->rowCount(), 1); // The last snapshot remains visible while reading.
+    QCOMPARE(table->item(0, 3), original_item);
+    QTRY_VERIFY(!receive.m_refreshInFlight && !receive.m_refreshPending);
+    QCOMPARE(table->item(0, 3), original_item); // An unchanged response does not rebuild rows.
+    QCOMPARE(table->currentRow(), 0);
+    QCOMPARE(receive.findChild<QLineEdit*>("addressEdit")->text(), address);
+
+    RecentRequestEntry edited;
+    QVERIFY(FindStoredReceiveRequest(*wallet_model, address, edited));
+    edited.recipient.label = QStringLiteral("updated request");
+    QVERIFY(receive.updateDigiDollarRequest(edited));
+    RecentRequestEntry cached;
+    QVERIFY(receive.findDigiDollarRequest(address, cached));
+    QCOMPARE(cached.recipient.label, edited.recipient.label);
+    receive.updateView();
+    QTRY_COMPARE(table->item(0, 1)->text(), QStringLiteral("updated request"));
+    QCOMPARE(table->currentRow(), 0); // Keep selection when the actual data changes.
+    QTRY_VERIFY(!receive.m_refreshInFlight && !receive.m_refreshPending);
+
+    // A late snapshot must not undo a locally completed removal. Process the
+    // worker reply only after the synchronous write and local row removal.
+    receive.updateView();
+    QVERIFY(QMetaObject::invokeMethod(&receive, "onRemoveRequestClicked", Qt::DirectConnection));
+    QCOMPARE(table->rowCount(), 0);
+    QVERIFY(!receive.findDigiDollarRequest(address, cached));
+    QTRY_VERIFY(!receive.m_refreshInFlight && !receive.m_refreshPending);
+    QCOMPARE(table->rowCount(), 0);
+    QCOMPARE(CountStoredReceiveRequests(*wallet_model, address), 0);
+
+    wallet_model->getRecentRequestsTableModel()->addNewRequest(recipient);
+    receive.updateView();
+    QTRY_COMPARE(table->rowCount(), 1);
+    QVERIFY(receive.findDigiDollarRequest(address, cached));
+    QVERIFY(wallet_model->wallet().setAddressReceiveRequest(
+        DecodeDigiDollarAddress(address.toStdString()), ToString(cached.id), ""));
+    QVERIFY(!receive.updateDigiDollarRequest(cached)); // A stale display cannot restore an externally removed request.
+    QVERIFY(!receive.removeDigiDollarRequest(address));
+    QCOMPARE(CountStoredReceiveRequests(*wallet_model, address), 0);
+    wallet_model->getRecentRequestsTableModel()->addNewRequest(recipient);
+    receive.updateView();
+    receive.setWalletModel(nullptr);
+    QCOMPARE(table->rowCount(), 0);
+    QVERIFY(receive.findChild<QLineEdit*>("addressEdit")->text().isEmpty());
+    receive.setWalletModel(wallet_model); // Rebinding the same pointer is a new generation.
+    QTRY_COMPARE(table->rowCount(), 1);
+    QTRY_VERIFY(!receive.m_refreshInFlight && !receive.m_refreshPending);
+    QCOMPARE(table->item(0, 1)->text(), recipient.label);
+
+    // Closing the model while a read is outstanding must not block shutdown or
+    // call back into the detached widget. The worker owns its wallet reference.
+    receive.updateView();
+    receive.setWalletModel(nullptr);
+    mini_gui.walletModel.reset();
+    QCoreApplication::processEvents();
+    QCOMPARE(table->rowCount(), 0);
 }
 
 // Regression test for shenger's Apr 20 RC30 UX report: double-clicking a
@@ -4307,7 +6556,7 @@ void DigiDollarWidgetTests::ddReceiveDoubleClickShowsRequestDialog()
         table = receive.findChild<QTableWidget*>();
     }
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE(table->rowCount(), 1);
 
     int existing_dialogs = 0;
     for (QWidget* widget : QApplication::topLevelWidgets()) {
@@ -4348,6 +6597,87 @@ void DigiDollarWidgetTests::ddReceiveDoubleClickShowsRequestDialog()
 
     dialog->close();
     QCoreApplication::processEvents();
+}
+
+void DigiDollarWidgetTests::ddReceiveSelectionDoesNotWaitForBusyWallet()
+{
+    TestChain100Setup test;
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    m_node.setContext(&test.m_node);
+    const auto wallet = SetupDescriptorsWallet(m_node, test);
+    DigiDollarMiniGUI gui(m_node);
+    gui.initModelForWallet(m_node, wallet);
+    SendCoinsRecipient recipient;
+    recipient.address = gui.walletModel->getNewDigiDollarAddress(QStringLiteral("busy-receive"));
+    recipient.label = QStringLiteral("selected label");
+    recipient.message = QStringLiteral("selected message");
+    recipient.amount = 1234;
+    QVERIFY(!recipient.address.isEmpty());
+    gui.walletModel->getRecentRequestsTableModel()->addNewRequest(recipient);
+    DigiDollarReceiveWidget receive;
+    receive.setWalletModel(gui.walletModel.get());
+    receive.show();
+    auto* table = receive.findChild<QTableWidget*>("requestsTable");
+    QVERIFY(table);
+    QTRY_COMPARE(table->rowCount(), 1);
+    QTRY_VERIFY(!receive.m_refreshInFlight && !receive.m_refreshPending);
+
+    std::promise<void> lock_acquired;
+    auto ready = lock_acquired.get_future();
+    std::mutex gate_mutex;
+    std::condition_variable gate;
+    bool release_lock{false};
+    std::thread lock_holder([&] {
+        LOCK(wallet->cs_wallet);
+        lock_acquired.set_value();
+        std::unique_lock<std::mutex> lock{gate_mutex};
+        gate.wait(lock, [&] { return release_lock; });
+    });
+    ready.wait();
+    // Keep failure finite while allowing native dialog/clipboard startup time.
+    std::thread watchdog([&] {
+        std::unique_lock<std::mutex> lock{gate_mutex};
+        if (!gate.wait_for(lock, std::chrono::milliseconds{1500}, [&] { return release_lock; })) {
+            release_lock = true;
+            lock.unlock();
+            gate.notify_all();
+        }
+    });
+    QElapsedTimer elapsed;
+    elapsed.start();
+    table->selectRow(0);
+    RecentRequestEntry selected;
+    const bool found = receive.getSelectedRequest(selected);
+    receive.copyURI();
+    const QString copied_uri = QApplication::clipboard()->text();
+    receive.copyMessage();
+    const QString copied_message = QApplication::clipboard()->text();
+    const bool invoked = QMetaObject::invokeMethod(&receive, "onRecentRequestDoubleClicked",
+        Qt::DirectConnection, Q_ARG(int, 0), Q_ARG(int, 3));
+    const qint64 duration_ms = elapsed.elapsed();
+    bool completed_while_wallet_busy;
+    {
+        std::lock_guard<std::mutex> lock{gate_mutex};
+        completed_while_wallet_busy = !release_lock;
+        release_lock = true;
+    }
+    gate.notify_all();
+    lock_holder.join();
+    watchdog.join();
+    // Check only after joining: an assertion must not leave the lock held.
+    QVERIFY(found && invoked);
+    QCOMPARE(selected.recipient.address, recipient.address);
+    QCOMPARE(selected.recipient.message, recipient.message);
+    QCOMPARE(selected.recipient.amount, recipient.amount);
+    QVERIFY(copied_uri.contains(QStringLiteral("amount=12.34")));
+    QCOMPARE(copied_message, recipient.message);
+    auto* dialog = receive.findChild<DigiDollarReceiveRequestDialog*>();
+    QVERIFY(dialog);
+    dialog->close();
+    qInfo("Receive DD selection and request dialog with cs_wallet held returned in %lld ms", duration_ms);
+    QVERIFY2(completed_while_wallet_busy,
+             qPrintable(QStringLiteral("Selecting/opening a DD request waited for cs_wallet (%1 ms)").arg(duration_ms)));
 }
 
 void DigiDollarWidgetTests::ddReceiveHidesCrossNetworkRequests()
@@ -4401,7 +6731,7 @@ void DigiDollarWidgetTests::ddReceiveHidesCrossNetworkRequests()
 
     QTableWidget* table = receive.findChild<QTableWidget*>("requestsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE(table->rowCount(), 1);
     QCOMPARE(table->item(0, 3)->data(Qt::UserRole).toString(), currentAddress);
 }
 
@@ -4413,6 +6743,7 @@ void DigiDollarWidgetTests::ddAddressListIncludesUnusedQtAddresses()
     }
     auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
     wallet_loader->registerRpcs();
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
     test.m_node.wallet_loader = wallet_loader.get();
     m_node.setContext(&test.m_node);
 
@@ -4471,6 +6802,7 @@ void DigiDollarWidgetTests::ddAddressListDoesNotClaimLegacyWatchOnlyAddress()
     TestChain100Setup test;
     auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
     wallet_loader->registerRpcs();
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
     test.m_node.wallet_loader = wallet_loader.get();
     m_node.setContext(&test.m_node);
 
@@ -4556,7 +6888,7 @@ void DigiDollarWidgetTests::ddReceiveEditPersistsAndKeepsDgbSeparated()
 
     QTableWidget* table = receive.findChild<QTableWidget*>("requestsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE(table->rowCount(), 1);
     table->selectRow(0);
 
     QTimer::singleShot(0, [&]() {
@@ -4610,7 +6942,7 @@ void DigiDollarWidgetTests::ddReceiveEditPersistsAndKeepsDgbSeparated()
     reloaded.updateRecentRequests();
     QTableWidget* reloadedTable = reloaded.findChild<QTableWidget*>("requestsTable");
     QVERIFY(reloadedTable != nullptr);
-    QCOMPARE(reloadedTable->rowCount(), 1);
+    QTRY_COMPARE(reloadedTable->rowCount(), 1);
     QCOMPARE(reloadedTable->item(0, 1)->text(), QStringLiteral("edited label"));
     QCOMPARE(reloadedTable->item(0, 2)->text(), QStringLiteral("45.67 $DD"));
 }
@@ -4655,7 +6987,7 @@ void DigiDollarWidgetTests::ddReceiveEditCancelLeavesRequestUnchanged()
 
     QTableWidget* table = receive.findChild<QTableWidget*>("requestsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE(table->rowCount(), 1);
     table->selectRow(0);
 
     QTimer::singleShot(0, [&]() {
@@ -4754,7 +7086,7 @@ void DigiDollarWidgetTests::ddReceiveRemovePersistsAndKeepsDgbSeparated()
 
     QTableWidget* table = receive.findChild<QTableWidget*>("requestsTable");
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE(table->rowCount(), 1);
     QCOMPARE(table->item(0, 3)->data(Qt::UserRole).toString(), ddAddress);
     for (int row = 0; row < table->rowCount(); ++row) {
         for (int column = 0; column < table->columnCount(); ++column) {
@@ -4777,6 +7109,7 @@ void DigiDollarWidgetTests::ddReceiveRemovePersistsAndKeepsDgbSeparated()
     reloaded.updateRecentRequests();
     QTableWidget* reloadedTable = reloaded.findChild<QTableWidget*>("requestsTable");
     QVERIFY(reloadedTable != nullptr);
+    QTRY_VERIFY(reloaded.m_requestsLoaded);
     QCOMPARE(reloadedTable->rowCount(), 0);
 }
 
@@ -4789,6 +7122,7 @@ void DigiDollarWidgetTests::ddReceiveRequestDialogFormatsURIAndAmount()
     }
 #endif
 
+    BasicTestingSetup test{ChainType::REGTEST};
     SendCoinsRecipient recipient;
     recipient.address = EncodeDigiDollarAddressForNetwork(CChainParams::DIGIDOLLAR_ADDRESS_REGTEST);
     recipient.label = QStringLiteral("invoice 42");
@@ -4818,6 +7152,72 @@ void DigiDollarWidgetTests::ddReceiveRequestDialogFormatsURIAndAmount()
     QVERIFY2(uri_text.contains(QStringLiteral("message=DGB-equivalent%20DD%20request")),
              "DD receive request dialog must percent-encode messages");
     QCOMPARE(amount_text, QStringLiteral("123.45 $DD"));
+}
+
+void DigiDollarWidgetTests::ddPaymentServerDispatchesInvoices()
+{
+    BasicTestingSetup test{ChainType::REGTEST};
+    const std::unique_ptr<const PlatformStyle> style{PlatformStyle::instantiate("other")};
+    DigiDollarSendWidget form(style.get());
+    QObject window;
+    PaymentServer server(&window, /*startLocalServer=*/false);
+    QSignalSpy invoice_requests(&server, &PaymentServer::receivedDigiDollarInvoice);
+    int dgb_requests{0};
+    connect(&server, &PaymentServer::receivedPaymentRequest, &form, [&](const SendCoinsRecipient& recipient) {
+        ++dgb_requests;
+        QCOMPARE(recipient.amount, CAmount{COIN});
+    });
+
+    using namespace DigiDollar::Paymaster;
+    DigiDollarInvoiceURI invoice;
+    const QString address = EncodeDigiDollarAddressForNetwork(CChainParams::DIGIDOLLAR_ADDRESS_REGTEST);
+    invoice.address = address.toStdString();
+    invoice.amount = DDCents{501};
+    invoice.sponsor = uint256S("01");
+    invoice.invoice_commitment = uint256S("02");
+    invoice.voucher_commitment = uint256S("03");
+    invoice.requires_sponsorship = true;
+    invoice.label = "Invoice 42 & deposit";
+    invoice.message = "Payment reference #42";
+    const QString uri = PaymasterQt::FormatInvoiceLink(invoice);
+    QVERIFY(uri.size() > MAX_URI_LENGTH);
+#ifdef USE_QRCODE
+    QRImageWidget qr;
+    QVERIFY(!qr.setQR(uri, address));
+    QVERIFY(qr.setQR(uri, address, DigiDollarInvoiceURI::MAX_BYTES));
+    QVERIFY(!qr.exportImage().isNull());
+#endif
+    QVERIFY(!GUIUtil::parseDigiByteURI(uri, nullptr));
+    server.uiReady();
+    QFileOpenEvent file_open{QUrl{uri}};
+    QCoreApplication::sendEvent(&window, &file_open);
+    QCOMPARE(invoice_requests.size(), 1);
+    QCOMPARE(dgb_requests, 0);
+    const QString received = invoice_requests.at(0).at(0).toString();
+    QCOMPARE(received, uri);
+    QVERIFY(form.handleInvoiceLink(received));
+
+    auto* address_box = form.findChild<QLineEdit*>("addressEdit");
+    auto* amount_box = form.findChild<QLineEdit*>("amountEdit");
+    QVERIFY(address_box);
+    QVERIFY(amount_box);
+    QCOMPARE(address_box->text(), address);
+    QCOMPARE(amount_box->text(), QStringLiteral("5.01"));
+    QVERIFY(address_box->isReadOnly());
+    QVERIFY(amount_box->isReadOnly());
+    auto* send_button = form.findChild<QPushButton*>("sendButton");
+    QVERIFY(send_button);
+    QVERIFY(!send_button->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(&form, "onClearClicked"));
+    QVERIFY(address_box->text().isEmpty());
+    QVERIFY(!address_box->isReadOnly());
+    QVERIFY(!amount_box->isReadOnly());
+
+    server.handleURIOrFile(uri + QStringLiteral("&req-unknown=1"));
+    QCOMPARE(invoice_requests.size(), 1);
+    const QString dgb = QString::fromStdString(EncodeDestination(PKHash{}));
+    server.handleURIOrFile(QStringLiteral("digibyte:%1?amount=1").arg(dgb));
+    QCOMPARE(dgb_requests, 1);
 }
 
 void DigiDollarWidgetTests::nativePaymentLinks()
@@ -5037,7 +7437,7 @@ void DigiDollarWidgetTests::overviewRecentTransactionsSendShowsNegativeSign()
 
     QListWidget* transactionsList = overviewWidget.findChild<QListWidget*>("transactionsList");
     QVERIFY(transactionsList != nullptr);
-    QVERIFY2(transactionsList->count() >= 4, "expected at least four mock DD transactions in recent list");
+    QTRY_VERIFY_WITH_TIMEOUT(transactionsList->count() >= 4, 5000);
 
     // Walk every row and look at the amount QLabel — index 2 in the row's
     // QHBoxLayout (icon, category, amount, confirmations, date).
@@ -5127,7 +7527,16 @@ void DigiDollarWidgetTests::overviewRecentTransactionAmountIsRightAligned()
 
     QListWidget* transactionsList = overviewWidget.findChild<QListWidget*>("transactionsList");
     QVERIFY(transactionsList != nullptr);
-    QVERIFY(transactionsList->count() >= 2);
+    QTRY_VERIFY_WITH_TIMEOUT(transactionsList->count() >= 2, 5000);
+
+    // The stored preview has the same row count; wait for live status before
+    // retaining row-widget pointers, which are replaced by the worker reply.
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        const auto labels = overviewWidget.findChildren<QLabel*>("recentTxStatusLabel");
+        return labels.size() == 2 && std::all_of(labels.begin(), labels.end(), [](const QLabel* label) {
+            return label->text() == QStringLiteral("Pending");
+        });
+    }(), 5000);
 
     bool foundSmall = false;
     bool foundLarge = false;
@@ -5173,7 +7582,8 @@ void DigiDollarWidgetTests::overviewRecentTransactionAmountIsRightAligned()
     QCOMPARE(smallStatusLeft, largeStatusLeft);
 
     if (qEnvironmentVariableIsSet("DIGIBYTE_QT_SAVE_DD_OVERVIEW_QA")) {
-        const QString path = QStringLiteral("/tmp/digibyte_dd_overview_recent_alignment_qa.png");
+        const QString path = QDir::temp().filePath(
+            QStringLiteral("digibyte_dd_overview_recent_alignment_qa.png"));
         const QPixmap pixmap = overviewWidget.grab();
         QVERIFY2(pixmap.save(path), qPrintable(QStringLiteral("failed to save DD overview alignment QA screenshot to %1").arg(path)));
         qInfo("DD overview recent transaction alignment QA screenshot: %s", qPrintable(path));
@@ -5229,15 +7639,13 @@ void DigiDollarWidgetTests::overviewRecentTransactionDoubleClickOpensTransaction
     tab.updateView();
     QCoreApplication::processEvents();
 
-    RemoveWallet(context, wallet, std::nullopt);
-
     QTabWidget* tabWidget = tab.findChild<QTabWidget*>("digiDollarSubTabs");
     QVERIFY(tabWidget != nullptr);
     QCOMPARE(tabWidget->currentIndex(), 0);
 
     QListWidget* transactionsList = tab.findChild<QListWidget*>("transactionsList");
     QVERIFY(transactionsList != nullptr);
-    QVERIFY(transactionsList->count() >= 1);
+    QTRY_VERIFY_WITH_TIMEOUT(transactionsList->count() >= 1, 5000);
 
     QListWidgetItem* item = transactionsList->item(0);
     QVERIFY(item != nullptr);
@@ -5245,25 +7653,25 @@ void DigiDollarWidgetTests::overviewRecentTransactionDoubleClickOpensTransaction
                                                    Qt::DirectConnection,
                                                    Q_ARG(QListWidgetItem*, item));
     QVERIFY2(invoked, "DD overview recent transaction list must expose the itemDoubleClicked signal");
-    QCoreApplication::processEvents();
-
-    QCOMPARE(tabWidget->currentIndex(), 6);
+    QTRY_COMPARE_WITH_TIMEOUT(tabWidget->currentIndex(), 6, 5000);
 
     DigiDollarTransactionsWidget* transactionsWidget = tab.findChild<DigiDollarTransactionsWidget*>("transactionsWidget");
     QVERIFY(transactionsWidget != nullptr);
     QTableWidget* table = transactionsWidget->findChild<QTableWidget*>();
     QVERIFY(table != nullptr);
 
-    bool foundSelectedTx = false;
-    for (int row = 0; row < table->rowCount(); ++row) {
-        QTableWidgetItem* txidItem = table->item(row, 5);
-        if (!txidItem || txidItem->data(Qt::UserRole).toString() != QString::fromStdString(tx.txid)) {
-            continue;
+    const auto matchingTransactionSelected = [&] {
+        for (int row = 0; row < table->rowCount(); ++row) {
+            QTableWidgetItem* txidItem = table->item(row, 5);
+            if (!txidItem || txidItem->data(Qt::UserRole).toString() != QString::fromStdString(tx.txid)) continue;
+            return table->currentRow() == row &&
+                   table->selectionModel()->isRowSelected(row, QModelIndex());
         }
-        foundSelectedTx = table->currentRow() == row && table->selectionModel()->isRowSelected(row, QModelIndex());
-        break;
-    }
-    QVERIFY2(foundSelectedTx, "DD overview double-click must switch to DD Transactions and focus the matching transaction row");
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(matchingTransactionSelected(), 5000);
+
+    RemoveWallet(context, wallet, std::nullopt);
 }
 
 void DigiDollarWidgetTests::transactionsWidgetDoubleClickShowsDetailsDialog()
@@ -5314,11 +7722,9 @@ void DigiDollarWidgetTests::transactionsWidgetDoubleClickShowsDetailsDialog()
     transactionsWidget.updateView();
     QCoreApplication::processEvents();
 
-    RemoveWallet(context, wallet, std::nullopt);
-
     QTableWidget* table = transactionsWidget.findChild<QTableWidget*>();
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 1, 5000);
 
     QTableWidgetItem* txidItem = table->item(0, 5);
     QVERIFY(txidItem != nullptr);
@@ -5374,6 +7780,8 @@ void DigiDollarWidgetTests::transactionsWidgetDoubleClickShowsDetailsDialog()
     QVERIFY2(plainDetails.contains(QStringLiteral("Confirmations:")),
              "the details dialog must label the confirmation count for what it is");
     QVERIFY2(plainDetails.contains(QStringLiteral("detail dialog note")), "details text must include the local note");
+
+    RemoveWallet(context, wallet, std::nullopt);
 }
 
 void DigiDollarWidgetTests::transactionsWidgetDetailsDialogOverridesDgbBlueDialogFallback()
@@ -5574,16 +7982,18 @@ void DigiDollarWidgetTests::transactionsWidgetDetailsDialogVisualQaDarkAndLight(
         "QDialog QPushButton { background-color: #0066CC; color: #ffffff; border: 2px solid #0066CC; }"
         "QWidget { color: #123f2b; }");
 
-    openAndCapture(darkFallback, QColor(QStringLiteral("#002352")),
-                   QStringLiteral("/tmp/digibyte_dd_transaction_details_dark_qa.png"));
-    openAndCapture(lightFallback, QColor(QStringLiteral("#ffffff")),
-                   QStringLiteral("/tmp/digibyte_dd_transaction_details_light_qa.png"));
+    const QString darkScreenshot = QDir::temp().filePath(
+        QStringLiteral("digibyte_dd_transaction_details_dark_qa.png"));
+    const QString lightScreenshot = QDir::temp().filePath(
+        QStringLiteral("digibyte_dd_transaction_details_light_qa.png"));
+    openAndCapture(darkFallback, QColor(QStringLiteral("#002352")), darkScreenshot);
+    openAndCapture(lightFallback, QColor(QStringLiteral("#ffffff")), lightScreenshot);
     qApp->setStyleSheet(originalStyleSheet);
     qApp->setPalette(originalPalette);
     QCoreApplication::processEvents();
 
-    qInfo("DD transaction details dark QA screenshot: /tmp/digibyte_dd_transaction_details_dark_qa.png");
-    qInfo("DD transaction details light QA screenshot: /tmp/digibyte_dd_transaction_details_light_qa.png");
+    qInfo("DD transaction details dark QA screenshot: %s", qPrintable(darkScreenshot));
+    qInfo("DD transaction details light QA screenshot: %s", qPrintable(lightScreenshot));
 }
 
 void DigiDollarWidgetTests::transactionsWidgetDetailsDialogHasDigiDollarThemeRules()
@@ -5649,8 +8059,8 @@ void DigiDollarWidgetTests::transactionsWidgetDetailsDialogHasDigiDollarThemeRul
                  QStringLiteral("#ffffff"), QStringLiteral("#123f2b"), QStringLiteral("#1f9d57"));
 }
 
-// Regression coverage for the DD Transactions tab's RPC-backed history table:
-// listdigidollartxs returns signed amounts derived from incoming/outgoing wallet
+// Regression coverage for the DD Transactions tab's asynchronous wallet-history
+// table: the wallet snapshot returns signed amounts derived from incoming/outgoing
 // direction, and the Qt table must preserve those signs while showing the right
 // category, lock-period, note, truncated txid, and confirmation text. This is the
 // display path used for sendmanydigidollar history rows, including the aggregate
@@ -5721,11 +8131,13 @@ void DigiDollarWidgetTests::transactionsWidgetShowsRpcHistorySignsAndFields()
     transactionsWidget.updateView();
     QCoreApplication::processEvents();
 
-    RemoveWallet(context, wallet, std::nullopt);
-
     QTableWidget* table = transactionsWidget.findChild<QTableWidget*>();
     QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(), 5);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 5, 5000);
+
+    // Stored rows appear before the canonical worker has read confirmations.
+    // This case verifies live history fields, not the preliminary preview.
+    QTRY_COMPARE_WITH_TIMEOUT(table->item(0, 6)->text(), QStringLiteral("Pending"), 5000);
 
     auto findRowByTxid = [&](const QString& txid) -> int {
         for (int row = 0; row < table->rowCount(); ++row) {
@@ -5759,6 +8171,8 @@ void DigiDollarWidgetTests::transactionsWidgetShowsRpcHistorySignsAndFields()
     checkRow(redeemTxid, "Redeem 30-day", "-12.50 $DD", "30 days", "redeem note");
     checkRow(mintTxid, "Mint 10-yr", "+7.00 $DD", "10 years", "mint note");
     checkRow(emptyNoteTxid, "Receive", "+3.00 $DD", "-", "", QString("No note"));
+
+    RemoveWallet(context, wallet, std::nullopt);
 }
 
 // Regression test for the DD Vault "Lock Tier" column truncation: with the
@@ -5820,6 +8234,7 @@ void DigiDollarWidgetTests::positionsWidgetLockTierColumnFitsLongestLabel()
                         .arg(actualWidth)
                         .arg(requiredWidth)
                         .arg(QStringLiteral("10 years"))));
+    QTRY_VERIFY_WITH_TIMEOUT(!positionsWidget.m_refresh_thread, 5000);
 }
 
 void DigiDollarWidgetTests::positionsWidgetSortingKeepsHealthAndActionsOnSameRow()
@@ -6069,12 +8484,24 @@ void DigiDollarWidgetTests::globalTooltipVisualContrastRendersReadablePixels()
     QVERIFY2(screen, "no primary screen available for tooltip visual QA");
     const QPixmap pixmap = screen->grabWindow(0);
     QVERIFY2(!pixmap.isNull(), "screen grab failed for tooltip visual QA");
-    const QString screenshot_path = QStringLiteral("/tmp/digibyte_tooltip_qa.png");
+    const QString screenshot_path = QDir::temp().filePath(
+        QStringLiteral("digibyte_tooltip_qa.png"));
     QVERIFY2(pixmap.save(screenshot_path),
              qPrintable(QStringLiteral("failed to save tooltip QA screenshot to %1").arg(screenshot_path)));
 
     const QImage image = pixmap.toImage().convertToFormat(QImage::Format_RGB32);
-    const QRect search_rect = QRect(global_pos - QPoint(40, 40), QSize(760, 260)).intersected(image.rect());
+    QRect search_rect;
+    for (QWidget* top_level : QApplication::topLevelWidgets()) {
+        if (top_level->isVisible() && top_level->windowType() == Qt::ToolTip) {
+            search_rect = top_level->frameGeometry().intersected(image.rect());
+            break;
+        }
+    }
+    if (search_rect.isEmpty()) {
+        // Some platform plugins expose a native tooltip without a QWidget.
+        // Retain the bounded screen-search fallback for those platforms.
+        search_rect = QRect(global_pos - QPoint(40, 40), QSize(760, 260)).intersected(image.rect());
+    }
     QVERIFY2(!search_rect.isEmpty(), "tooltip visual QA search area is outside the captured screen");
 
     QRect tooltip_bounds;
@@ -6266,10 +8693,88 @@ void DigiDollarWidgetTests::sendWidgetSaysWhyAnAmountIsRefused()
     QVERIFY2(!sendButton->isEnabled(), "an amount the form refuses must leave the Send button off");
 }
 
+void DigiDollarWidgetTests::overviewRpcErrorsKeepWaitingState()
+{
+    TestChain100Setup test(ChainType::REGTEST,
+        {"-digidollaractivationheight=1000", "-digidollarstatsindex=0"});
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    m_node.setContext(&test.m_node);
+    DigiDollarMiniGUI gui(m_node);
+    DigiDollarOverviewWidget overview;
+    // Simulate an earlier successful read. An RPC exception must clear its
+    // percent text, rather than combine an old percentage with an error.
+    overview.m_systemHealthBar->setFormat("248.0% Collateralization");
+    overview.setClientModel(gui.clientModel.get());
+    QVERIFY(overview.m_healthRefreshInFlight);
+    QTRY_VERIFY(!overview.m_healthRefreshInFlight);
+    QTRY_VERIFY(!overview.m_oracleRefreshInFlight);
+    // getdigidollarstats throws a structured RPC exception before activation.
+    // This exercises the actual worker/Qt boundary, not just its renderer.
+    QVERIFY(overview.m_systemHealthValue->text().contains("Network statistics unavailable"));
+    QCOMPARE(overview.m_networkTotalDDValue->text(), QStringLiteral("Unavailable"));
+    QCOMPARE(overview.m_systemHealthBar->format(), QStringLiteral("Collateralization unknown"));
+    QVERIFY(overview.m_healthSnapshot.isNull());
+    QVERIFY(overview.m_mintStatusLabel->text().contains("unknown"));
+}
+
+void DigiDollarWidgetTests::overviewMalformedHealthDoesNotReuseSnapshot()
+{
+    BasicTestingSetup test(ChainType::REGTEST);
+    DigiDollarOverviewWidget overview;
+    UniValue valid;
+    QVERIFY(valid.read(R"({"minting_restricted_reason":"none","health_percentage":248,
+        "health_status":"normal","total_collateral_dgb":6464,"total_dd_supply":130000,
+        "is_emergency":false,"oracle_available":true,"dca_tier":{"multiplier":1},
+        "err_tier":{"ratio":1,"burn_multiplier":1}})"));
+    const auto check_valid = [&] {
+        overview.applySystemHealth(valid, {});
+        QCOMPARE(overview.m_systemHealthValue->text(), QStringLiteral("248% Collateralized"));
+        QVERIFY(overview.m_systemHealthBar->format().contains("248.0%"));
+        QVERIFY(overview.m_healthSnapshot.isObject());
+    };
+    check_valid();
+    overview.applySystemHealth(UniValue{UniValue::VOBJ}, {});
+    QVERIFY(overview.m_systemHealthValue->text().contains("Status unavailable"));
+    QVERIFY(overview.m_healthSnapshot.isNull());
+    QCOMPARE(overview.m_systemHealthBar->format(), QStringLiteral("Collateralization unknown"));
+    QVERIFY(overview.m_mintStatusLabel->text().contains("unknown"));
+    check_valid();
+    UniValue invalid_amount = valid;
+    invalid_amount.pushKV("total_collateral_dgb", "not-an-amount");
+    overview.applySystemHealth(invalid_amount, {});
+    // AmountFromValue throws UniValue too. This is a malformed response, not
+    // a structured exception received from the node by the RPC worker.
+    QVERIFY(overview.m_systemHealthValue->text().contains("Status unavailable"));
+    QVERIFY(overview.m_healthSnapshot.isNull());
+    QCOMPARE(overview.m_systemHealthBar->format(), QStringLiteral("Collateralization unknown"));
+    check_valid();
+    overview.applySystemHealth({}, QStringLiteral("Transport unavailable"));
+    QVERIFY(overview.m_healthSnapshot.isNull());
+    QCOMPARE(overview.m_systemHealthBar->format(), QStringLiteral("Collateralization unknown"));
+    check_valid();
+    UniValue no_oracle = valid;
+    no_oracle.pushKV("oracle_available", false);
+    no_oracle.pushKV("minting_restricted_reason", "oracle_unavailable");
+    overview.applySystemHealth(no_oracle, {});
+    QVERIFY(overview.m_healthSnapshot.isObject());
+    QVERIFY(!overview.m_healthSnapshot["oracle_available"].get_bool());
+    // Balance delivery re-renders the stored snapshot. It must not restore a
+    // previous successful health/price observation after the oracle vanished.
+    overview.applySystemHealth(overview.m_healthSnapshot, {});
+    QVERIFY(overview.m_mintStatusLabel->text().contains("oracle price"));
+    QCOMPARE(overview.m_systemHealthBar->format(), QStringLiteral("Oracle price unavailable"));
+    check_valid();
+    overview.setClientModel(nullptr);
+    overview.updateSystemHealth();
+    QVERIFY(overview.m_healthSnapshot.isNull());
+    QCOMPARE(overview.m_systemHealthBar->format(), QStringLiteral("Collateralization unknown"));
+}
+
 void DigiDollarWidgetTests::overviewExplainsMintAvailability()
 {
     TestChain100Setup test(ChainType::REGTEST,
         {"-digidollaractivationheight=100", "-ddthawdayheight=109", "-digidollarstatsindex=0"});
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
     struct ResetOracleState {
         std::chrono::seconds mock_time{GetMockTime()};
         ~ResetOracleState()
@@ -6300,24 +8805,25 @@ void DigiDollarWidgetTests::overviewExplainsMintAvailability()
     overview.setClientModel(gui.clientModel.get());
     overview.show();
     overview.updateSystemHealth();
+    overview.updateBalance();
     auto* status = overview.findChild<QLabel*>("mintStatusLabel");
     QVERIFY2(status, "Overview must show whether new mints are available");
-    QVERIFY2(status->text().contains("Minting is available"), qPrintable(status->text()));
+    QTRY_VERIFY2(status->text().contains("Minting is available"), qPrintable(status->text()));
 
     DigiDollar::Volatility::VolatilityMonitor::TriggerFreeze(false, 106);
     overview.updateSystemHealth();
-    QVERIFY2(status->text().contains("paused"), qPrintable(status->text()));
+    QTRY_VERIFY2(status->text().contains("paused"), qPrintable(status->text()));
     QVERIFY(status->text().contains("price protection"));
 
     // The next block reaches Thaw Day. The old freeze no longer applies.
     CreateAndProcessOracleQuoteBlock(test, 1000000);
     CreateAndProcessOracleQuoteBlock(test, 1000000);
     overview.updateSystemHealth();
-    QVERIFY2(status->text().contains("Minting is available"), qPrintable(status->text()));
+    QTRY_VERIFY2(status->text().contains("Minting is available"), qPrintable(status->text()));
 
     SetMockTime(GetTime() + ORACLE_MAX_AGE_SECONDS + 60);
     overview.updateSystemHealth();
-    QVERIFY2(status->text().contains("oracle price"), qPrintable(status->text()));
+    QTRY_VERIFY2(status->text().contains("oracle price"), qPrintable(status->text()));
     QVERIFY(status->text().contains("paused"));
 
     DigiDollarMintWidget mint;
@@ -6396,11 +8902,11 @@ void DigiDollarWidgetTests::failedMintsKeepTheirWalletStatus()
     DigiDollarPositionsWidget vaults;
     vaults.setWalletModel(gui.walletModel.get());
     vaults.setClientModel(gui.clientModel.get());
-    vaults.loadPositionsFromWallet();
-    vaults.populatePositionsTable();
+    vaults.show();
+    vaults.updateView();
     auto* table = vaults.findChild<QTableWidget*>("positionsTable");
     QVERIFY(table);
-    QCOMPARE(table->rowCount(), 5);
+    QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 5, 5000);
     for (int row = 0; row < table->rowCount(); ++row) {
         const QString id = table->item(row, DigiDollarPositionsWidget::COL_POSITION_ID)->text();
         QCOMPARE(table->item(row, DigiDollarPositionsWidget::COL_TIME_REMAINING)->text(), expected.at(id));
@@ -6423,7 +8929,17 @@ void DigiDollarWidgetTests::failedMintsKeepTheirWalletStatus()
     transactions.updateView();
     auto* history_table = transactions.findChild<QTableWidget*>();
     QVERIFY(history_table);
-    QCOMPARE(history_table->rowCount(), 5);
+    QTRY_COMPARE_WITH_TIMEOUT(history_table->rowCount(), 5, 5000);
+    // The persisted history cache can already have all five rows before the
+    // live status refresh completes. Wait for the status, not just the count.
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        for (int row = 0; row < history_table->rowCount(); ++row) {
+            if (history_table->item(row, 5)->data(Qt::UserRole).toString() == QString::fromStdString(expired_id.GetHex())) {
+                return history_table->item(row, 6)->text() == QString("Expired mint");
+            }
+        }
+        return false;
+    }(), 5000);
     int expired_row = -1;
     for (int row = 0; row < history_table->rowCount(); ++row) {
         if (history_table->item(row, 5)->data(Qt::UserRole).toString() == QString::fromStdString(expired_id.GetHex())) {
@@ -6443,6 +8959,9 @@ void DigiDollarWidgetTests::failedMintsKeepTheirWalletStatus()
     overview.setWalletModel(gui.walletModel.get());
     overview.setClientModel(gui.clientModel.get());
     overview.show();
+    // The standalone widget has no DigiDollarTab to refresh it on first show.
+    overview.updateView();
+    QTRY_COMPARE_WITH_TIMEOUT(overview.findChildren<QLabel*>("recentTxStatusLabel").size(), 5, 5000);
     const auto statuses = overview.findChildren<QLabel*>("recentTxStatusLabel");
     QCOMPARE(statuses.size(), 5);
     QCOMPARE(std::count_if(statuses.begin(), statuses.end(), [](const QLabel* label) {
@@ -6472,7 +8991,7 @@ void DigiDollarWidgetTests::digiDollarControlsStayReadableInBothThemes()
         widget.show();
         QCoreApplication::processEvents();
         for (auto* edit : widget.findChildren<QLineEdit*>()) {
-            if (!edit->isVisible()) continue;
+            if (!edit->isVisible() || !edit->isEnabled()) continue;
             const auto palette = edit->palette();
             const QColor text = palette.color(QPalette::Text);
             QColor base = palette.color(QPalette::Base);
@@ -6484,41 +9003,57 @@ void DigiDollarWidgetTests::digiDollarControlsStayReadableInBothThemes()
                     base.greenF() * alpha + behind.greenF() * (1 - alpha),
                     base.blueF() * alpha + behind.blueF() * (1 - alpha));
             }
-            QVERIFY2(readable(text, base), qPrintable(theme + " input text: " + edit->objectName()));
+            QVERIFY2(readable(text, base), qPrintable(theme + " input text: " + widget.metaObject()->className() +
+                '/' + edit->objectName() + " foreground=" + text.name() + " background=" + base.name()));
             QVERIFY2(text.green() >= text.blue(), qPrintable(theme + " input uses blue text: " + edit->objectName()));
             if (theme == "light") QVERIFY2(base.lightness() > 230, qPrintable(edit->objectName()));
         }
         for (auto* combo : widget.findChildren<QComboBox*>()) {
+            if (!combo->isVisible() || !combo->isEnabled()) continue;
             combo->showPopup();
             QCoreApplication::processEvents();
             const auto palette = combo->view()->palette();
             const QColor highlight = palette.color(QPalette::Highlight);
-            QVERIFY2(highlight.green() > highlight.blue(), qPrintable(theme + " dropdown selection must use DD green"));
+            QVERIFY2(highlight.green() > highlight.blue(), qPrintable(
+                theme + " dropdown selection must use DD green: " + widget.metaObject()->className() +
+                '/' + combo->objectName() + " highlight=" + highlight.name()));
             QVERIFY(readable(palette.color(QPalette::HighlightedText), highlight));
             if (QApplication::platformName() != "minimal") {
                 const QModelIndex current = combo->model()->index(combo->currentIndex(), 0);
-                const QRect row = combo->view()->visualRect(current);
+                // A model row can be wider than the native popup viewport.
+                // Sample the painted, visible portion instead of reading past
+                // the captured image (which returns an invalid black color).
+                const QRect row = combo->view()->visualRect(current).intersected(
+                    combo->view()->viewport()->rect());
                 QVERIFY(!row.isEmpty());
                 const QImage rendered = combo->view()->viewport()->grab().toImage();
                 const QPoint sample(row.right() - 5, row.center().y());
+                QVERIFY(rendered.rect().contains(sample * rendered.devicePixelRatio()));
                 const QColor selected = rendered.pixelColor(sample * rendered.devicePixelRatio());
-                QVERIFY2(selected.green() > selected.blue(), qPrintable(theme + " dropdown must paint its selection green"));
+                QVERIFY2(selected.green() > selected.blue(), qPrintable(
+                    theme + " dropdown must paint its selection green: " + combo->objectName() +
+                    " pixel=" + selected.name()));
             }
             combo->hidePopup();
         }
         if (QApplication::platformName() != "minimal") {
             for (auto* table : widget.findChildren<QTableWidget*>()) {
-                if (!table->isVisible()) continue;
+                // Paymaster's legacy offer table is a read-only preview;
+                // provider selection happens in the offer cards instead.
+                if (!table->isVisible() || !table->isEnabled() ||
+                    table->selectionMode() == QAbstractItemView::NoSelection) continue;
                 table->setRowCount(1);
                 table->setItem(0, 0, new QTableWidgetItem(QString()));
                 table->selectRow(0);
                 table->setFocus();
                 QCoreApplication::processEvents();
+                QVERIFY(table->item(0, 0)->isSelected());
                 const QRect cell = table->visualItemRect(table->item(0, 0));
                 QVERIFY(!cell.isEmpty());
                 const QImage rendered = table->viewport()->grab().toImage();
                 const QColor selected = rendered.pixelColor(cell.center() * rendered.devicePixelRatio());
-                QVERIFY2(selected.green() > selected.blue(), qPrintable(theme + " selected table row must use DD green"));
+                QVERIFY2(selected.green() > selected.blue(), qPrintable(theme + " selected table row must use DD green: " +
+                    widget.metaObject()->className() + '/' + table->objectName() + " pixel=" + selected.name()));
                 QVERIFY(readable(table->palette().color(QPalette::HighlightedText), selected));
             }
         }
@@ -6545,6 +9080,7 @@ void DigiDollarWidgetTests::digiDollarControlsStayReadableInBothThemes()
         overview.setWalletModel(gui.walletModel.get());
         overview.setClientModel(gui.clientModel.get());
         check(overview, theme);
+        QTRY_COMPARE_WITH_TIMEOUT(overview.findChildren<QLabel*>("recentTxAmountLabel").size(), 2, 5000);
         const auto amounts = overview.findChildren<QLabel*>("recentTxAmountLabel");
         QCOMPARE(amounts.size(), 2);
         const auto* recent = overview.findChild<QListWidget*>("transactionsList");
@@ -6570,6 +9106,11 @@ void DigiDollarWidgetTests::digiDollarControlsStayReadableInBothThemes()
         check_headings();
         std::unique_ptr<const PlatformStyle> platform(PlatformStyle::instantiate("other"));
         DigiDollarSendWidget send(platform.get());
+        auto* paymaster_mode = send.findChild<QRadioButton*>("feeFundingPaymaster");
+        auto* advanced_settings = send.findChild<QPushButton*>("advancedPaymasterSettingsToggle");
+        QVERIFY(paymaster_mode && advanced_settings);
+        paymaster_mode->setChecked(true);
+        advanced_settings->setChecked(true);
         check(send, theme);
         send.updateView();
         auto* send_amount = send.findChild<QLineEdit*>("amountEdit");

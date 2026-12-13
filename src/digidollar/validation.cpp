@@ -23,6 +23,7 @@ using DigiDollar::GetScriptMetadata;
 #include <logging.h>
 #include <util/strencodings.h>
 #include <util/hasher.h>
+#include <util/int128.h>
 #include <sync.h>
 #include <uint256.h>
 
@@ -511,6 +512,15 @@ static bool ExtractDDAmountFromTxRef(const CTransactionRef& prev_tx, const COutP
     return false;
 }
 
+bool ExtractDDAmountFromTransaction(const CTransaction& tx, const COutPoint& prevout, CAmount& amount)
+{
+    amount = 0;
+    // Paymaster peers supply the creating transaction explicitly. Bind it to
+    // the advertised outpoint before using the unchanged upstream parser.
+    if (tx.GetHash() != prevout.hash) return false;
+    return ExtractDDAmountFromTxRef(MakeTransactionRef(tx), prevout, amount);
+}
+
 bool ExtractDDAmountFromPrevTx(const COutPoint& prevout, CAmount& amount) {
     amount = 0;
 
@@ -965,15 +975,15 @@ CAmount CalculateRequiredCollateral(CAmount ddAmount, int64_t lockTime,
     //   = (10000 * 100000000 * 150 * 100) / 6310
     //   = 15,000,000,000,000,000 / 6310
     //   = 2,377,179,080,509 sats = ~23,772 DGB
-    // Use __int128 to avoid uint64 overflow for large DD amounts (overflows at ~$18K@1000%)
-    __int128 numerator = static_cast<__int128>(ddAmount) * static_cast<__int128>(COIN) *
-                         static_cast<__int128>(effectiveRatio) * 100;
-    __int128 denominator = static_cast<__int128>(ctx.oraclePriceMicroUSD);
-    __int128 result = (numerator + denominator - 1) / denominator;
+    // Use util::int128_t to avoid uint64 overflow for large DD amounts (overflows at ~$18K@1000%)
+    util::int128_t numerator = static_cast<util::int128_t>(ddAmount) * static_cast<util::int128_t>(COIN) *
+                         static_cast<util::int128_t>(effectiveRatio) * 100;
+    util::int128_t denominator = static_cast<util::int128_t>(ctx.oraclePriceMicroUSD);
+    util::int128_t result = (numerator + denominator - 1) / denominator;
     // Fail closed when the economically required collateral is not
     // representable as a valid DGB amount. Capping at MAX_MONEY would accept
     // a mint with less collateral than the formula requires.
-    if (result > static_cast<__int128>(MAX_MONEY)) {
+    if (result > static_cast<util::int128_t>(MAX_MONEY)) {
         return 0;
     }
     CAmount requiredDGB = static_cast<CAmount>(result);
@@ -1034,16 +1044,16 @@ bool ValidateCollateralRatio(CAmount dgbLocked, CAmount ddMinted,
     // Oracle price is in micro-USD (1,000,000 = $1.00), DD is in cents
     // Convert: (DGB_sats * oracle_micro_usd / COIN) = micro-USD value
     // Then: micro-USD / 10000 = cents
-    // Use __int128 to prevent overflow when dgbLocked and oraclePrice are both large
-    __int128 dgbValueMicroUSD128 = static_cast<__int128>(dgbLocked) * static_cast<__int128>(ctx.oraclePriceMicroUSD);
+    // Use util::int128_t to prevent overflow when dgbLocked and oraclePrice are both large
+    util::int128_t dgbValueMicroUSD128 = static_cast<util::int128_t>(dgbLocked) * static_cast<util::int128_t>(ctx.oraclePriceMicroUSD);
     dgbValueMicroUSD128 /= COIN;
     CAmount dgbValueMicroUSD = (dgbValueMicroUSD128 > std::numeric_limits<CAmount>::max())
         ? std::numeric_limits<CAmount>::max()
         : static_cast<CAmount>(dgbValueMicroUSD128);
     CAmount dgbValueInCents = dgbValueMicroUSD / 10000;  // Convert micro-USD to cents
     // Clamp before cast to int to avoid overflow with large ratio values
-    __int128 actualRatio128 = ddMinted > 0
-        ? (static_cast<__int128>(dgbValueInCents) * 100) / static_cast<__int128>(ddMinted)
+    util::int128_t actualRatio128 = ddMinted > 0
+        ? (static_cast<util::int128_t>(dgbValueInCents) * 100) / static_cast<util::int128_t>(ddMinted)
         : 0;
     if (actualRatio128 > 100000) {
         actualRatio128 = 100000;
@@ -1591,8 +1601,8 @@ bool ValidateMintTransaction(const CTransaction& tx,
         // 64 bits that multiply wraps round, which is undefined behaviour in
         // a rule the whole network has to agree on.
         const int minRatio = 200;
-        const __int128 estimate = (static_cast<__int128>(totalCollateral) * oraclePrice)
-                                  / (static_cast<__int128>(minRatio) * COIN);
+        const util::int128_t estimate = (static_cast<util::int128_t>(totalCollateral) * oraclePrice)
+                                  / (static_cast<util::int128_t>(minRatio) * COIN);
         if (estimate < 0 || estimate > std::numeric_limits<CAmount>::max()) {
             // The numbers are far outside anything real, so there is no amount
             // to report. Leave it at zero; the checks below refuse this
@@ -2744,14 +2754,14 @@ bool ValidateCollateralReleaseAmount(const CTransaction& tx,
 
     // Regular DGB fee inputs are additive funding for fees/change. They must not
     // reduce the amount of locked collateral the redemption is required to return.
-    const __int128 maxAllowedDGBOutputs = static_cast<__int128>(allowedRelease) +
-                                         static_cast<__int128>(totalFeeInputs);
+    const util::int128_t maxAllowedDGBOutputs = static_cast<util::int128_t>(allowedRelease) +
+                                         static_cast<util::int128_t>(totalFeeInputs);
 
     LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Collateral release check - totalOutputs: %lld, feeInputs: %lld, allowedCollateral: %lld\n",
               (long long)totalDGBOutputs, (long long)totalFeeInputs,
               (long long)allowedRelease);
 
-    if (static_cast<__int128>(totalDGBOutputs) > maxAllowedDGBOutputs) {
+    if (static_cast<util::int128_t>(totalDGBOutputs) > maxAllowedDGBOutputs) {
         LogPrintf("DigiDollar: Collateral release too large - outputs: %lld, allowed collateral: %lld, fee inputs: %lld, locked: %lld, ddBurned: %lld, originalDD: %lld\n",
                   (long long)totalDGBOutputs, (long long)allowedRelease,
                   (long long)totalFeeInputs,

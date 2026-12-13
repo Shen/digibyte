@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paymaster – Bedienentwurf</title>
+<style>
+:root{color-scheme:dark;--bg:#10231a;--card:#172f23;--text:#edf8f1;--muted:#b0cdbb;--line:#365746;--accent:#72e7a9}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 "Segoe UI",sans-serif}
+button,input,select{font:inherit}button,select{padding:10px 16px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:7px}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.primary{background:var(--accent);color:#10231a;font-weight:600}h1{font-size:28px;margin:0 0 4px}h2{font-size:23px;margin:0 0 10px}h3{font-size:18px;margin:0 0 8px}p{margin:8px 0 16px}
+small,.muted{color:var(--muted)}.demo{padding:10px 24px;border-bottom:1px solid var(--line);font-size:13px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+main{max-width:1320px;margin:auto;padding:24px}header{margin-bottom:22px}.layout{display:grid;grid-template-columns:205px minmax(0,1fr);gap:24px}
+nav{display:flex;flex-direction:column;gap:8px}nav button{text-align:left;border-color:transparent}nav [aria-current=page]{background:#24583b;font-weight:bold}
+.card{padding:22px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:16px}
+.hero{border-left:4px solid var(--accent)}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.autostart{border-top:1px solid var(--line);padding-top:16px;margin-top:20px}.autostart label{display:flex;align-items:flex-start;gap:10px}.autostart input{width:20px;height:20px;accent-color:var(--accent)}
+.status{font-weight:600}.value{font-size:28px;margin:12px 0}.category{display:block;text-align:left;width:100%;margin:8px 0}.category small{display:block;font-weight:normal;margin-top:5px}
+details{border-top:1px solid var(--line);padding-top:12px;margin-top:15px}summary{cursor:pointer}.compact{display:none;margin-bottom:16px;width:100%}
+#task{border-left:4px solid #ffd27a}dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:24px;width:min(640px,90vw)}
+dialog::backdrop{background:#0009}[hidden]{display:none!important}progress{width:100%;accent-color:var(--accent)}table{width:100%;border-collapse:collapse}td,th{text-align:left;border-bottom:1px solid var(--line);padding:10px}
+#finance th:not(:first-child),#finance td:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}#finance .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}#finance table{font-size:14px}#finance td,#finance th{overflow-wrap:anywhere}
+@media(max-width:959px){.layout{display:block}nav{display:none}.compact{display:block}.grid,#finance .metrics{grid-template-columns:1fr}main{padding:16px}}
+</style>
+</head>
+<body>
+<div class="demo"><span>Bedienentwurf · 08.10.2026 · Beispieldaten, keine Wallet-Verbindung</span>
+<label>Beispielzustand <select id="scenario"><option value="ready">Bereit</option><option value="running">Läuft</option><option value="capacity">Zahlungskapazität reserviert</option><option value="payment">Zahlung läuft</option><option value="locked">Wallet gesperrt</option><option value="pending">Bestätigung ausstehend</option><option value="unknown">Status unbekannt</option><option value="new">Neue Einrichtung</option></select></label></div>
+<main>
+<header><h1>Paymaster betreiben</h1><p class="muted">Wallet: Beispielanbieter · Netzwerk: Testnet · Status: Beispieldaten</p></header>
+<div id="task" class="card" hidden role="status"><strong>Aktuelle Aufgabe</strong><p id="task-text"></p><button id="task-clear">Hinweis schließen</button></div>
+<label for="area" class="muted compact">Bereich</label>
+<select id="area" class="compact" aria-label="Paymaster-Bereich">
+<option value="overview">Übersicht</option><option value="capital">Guthaben &amp; Reserven</option><option value="activity">Aktivität</option><option value="finance">Einnahmen &amp; Kosten</option><option value="settings">Einstellungen</option>
+</select>
+<div class="layout">
+<nav aria-label="Paymaster-Bereiche">
+<button data-page="overview" aria-current="page">Übersicht</button><button data-page="capital">Guthaben &amp; Reserven</button><button data-page="activity">Aktivität</button><button data-page="finance">Einnahmen &amp; Kosten</button><button data-page="settings">Einstellungen</button>
+</nav>
+<div>
+<section id="overview"><div class="card hero">
+<h2 id="headline">Bereit zum Starten</h2><p id="hint">Deine Einstellungen und Limits sind gespeichert. Du kannst den Anbieter jetzt starten.</p>
+<div class="actions"><button class="primary" id="next">Paymaster starten…</button><button id="pause" hidden>Pausieren…</button></div>
+<div class="autostart"><label><input type="checkbox" id="autostart">Paymaster automatisch starten, sobald diese Wallet bereit ist</label>
+<p class="muted">Gilt auch nach erneutem Laden der Wallet. Ein aktivierter Anbieter kann dadurch bereits jetzt starten. Nach einem Neustart musst du eine verschlüsselte Wallet selbst entsperren.</p>
+<p id="autostart-status" role="status">Gespeichert: Autostart aus.</p>
+<label><input type="checkbox" id="refill">Fehlende Reserven automatisch auffüllen</label><p id="refill-status" role="status">Gespeichert: Auffüllung aus. Kostenfreigabe fehlt.</p>
+</div>
+<p class="muted">Pausieren behält vorbereitete Reserven und schaltet Autostart aus. Das Ausschalten von Autostart allein pausiert keinen laufenden Anbieter.</p>
+<details><summary>Technische Details</summary><p>Lokale Betriebsbereitschaft, externe Erreichbarkeit und bestätigte Zahlungen sind getrennte Beobachtungen.</p></details>
+</div>
+<div class="grid"><div class="card"><h3>Ausgabenlimits</h3><p>Die gespeicherten Grenzen gelten für jede Zahlung und automatische Wartung.</p><button data-page="settings">Limits prüfen</button></div>
+<div class="card"><h3>Wallet sichern</h3><p>Eine vollständige Wallet-Sicherung schützt Identität, Einstellungen und Verlauf.</p><button data-category="Wallet & backup">Sicherung öffnen</button></div></div></section>
+<section id="capital" hidden><h2>Guthaben &amp; Reserven</h2><p>Die Mittel gehören weiterhin dieser Wallet. Prüfe vor jeder Aktion die genauen Beträge und Gebühren.</p>
+<div class="grid"><div class="card"><h3>DGB für Netzwerkgebühren</h3><p class="value">0,50 DGB</p><p class="muted">Beispiel: bestätigtes Betriebskapital</p></div><div class="card"><h3>DD-Reserve</h3><p class="value">4,00 DD</p><p class="muted">Beispiel: Grundkapital, ohne Erträge</p></div></div>
+<div class="grid">
+<div class="card"><h3>Reserven bereitstellen</h3><p>Nur fehlende Kapazität ergänzen. Gebundenes Kapital und maximale Netzwerkgebühren vorab prüfen.</p><button data-review="Reserven bereitstellen">Vorschau erstellen…</button></div>
+<div class="card"><h3>DD-Servicegebühren entnehmen</h3><p>Erträge in derselben Wallet freigeben; die Grundreserve bleibt vorbereitet.</p><button data-review="DD-Servicegebühren entnehmen">Erträge prüfen…</button></div>
+<div class="card"><h3>Eine DD-Reserve freigeben</h3><p>Eine verfügbare Reserve auswählen. Verringerte Kapazität und Betriebspause vorab prüfen.</p><button data-review="Eine DD-Reserve freigeben">Reserve auswählen…</button></div>
+<div class="card"><h3>Überschüssige DGB freigeben</h3><p>Zielkapazität erhalten. DD-Reserven bleiben bestehen; die Freigabe hat eine feste Gebührenobergrenze.</p><button data-review="Überschüssige DGB freigeben">Überschuss prüfen…</button></div></div>
+<div class="card"><h3>Reserveziele und Auffüllkosten</h3><p>Gemeinsames Formular mit Speichern und Verwerfen. Änderungen bei aktiver Auffüllung können unmittelbar gebundenes Kapital und Gebühren auslösen.</p><button data-review="Reserveziele und Kosten prüfen">Grenzen prüfen…</button></div>
+<div class="card"><h3>Betrieb beenden und Kapital freigeben</h3><p>Pausieren, offene Vorgänge prüfen, vollständige Freigabe bestätigen und Wallet sichern. Die vollständige Freigabe widerruft Auffüllautomatik und Kostenfreigabe.</p><button data-review="Betrieb beenden">Betrieb beenden…</button></div></section>
+<section id="activity" hidden><h2>Aktivität</h2><div class="card"><h3>Keine offene Zahlung im Beispiel</h3><p>Offene Aufgaben und Wiederherstellung bleiben auch vor abgeschlossener Einrichtung erreichbar.</p><details><summary>Manuelle Verarbeitung und Diagnosen</summary><p>Die Anwendung zeigt manuelle Verarbeitung nur im entsprechenden Expertenmodus.</p></details></div></section>
+<section id="finance" hidden><h2>Einnahmen &amp; Kosten</h2><p>Erträge, Betriebskosten und aktuell verfügbare Reserven auf einen Blick.</p>
+<div class="card"><label>Zeitraum <select id="period"><option value="today">Heute (UTC)</option><option value="7d">Letzte 7 Tage</option><option value="30d" selected>Letzte 30 Tage</option><option value="all">Gesamter erfasster Verlauf</option></select></label><p class="muted">Bestätigte Buchungen. Heute beginnt um Mitternacht UTC; 7 und 30 Tage sind gleitende Zeiträume. Statische Beispieldaten.</p></div>
+<div class="grid metrics"><div class="card"><h3>Servicegebühren</h3><p class="value" id="finance-income"></p><small>DD-Einnahmen im Zeitraum</small></div><div class="card"><h3>Betriebskosten</h3><p class="value" id="finance-cost"></p><small>DGB-Netzwerkgebühren einschließlich Reserven</small></div><div class="card"><h3>Erfolgreiche Zahlungen</h3><p class="value" id="finance-count"></p><small id="finance-average"></small></div></div>
+<div class="card"><h3>Woher kommen Einnahmen und Kosten?</h3><table><thead><tr><th>Quelle</th><th>Zahlungen</th><th>Einnahmen (DD)</th><th>Kosten (DGB)</th></tr></thead><tbody id="finance-sources"></tbody></table><p class="muted">Reservepflege umfasst Einrichtung, Auffüllung, Entnahme und Freigabe. Gebundenes Kapital ist keine Ausgabe.</p></div>
+<details><summary>Zeiträume vergleichen</summary><table><thead><tr><th>Zeitraum</th><th>Einnahmen (DD)</th><th>Kosten (DGB)</th><th>Zahlungen</th></tr></thead><tbody id="finance-periods"></tbody></table><p class="muted">Die Zeiträume überschneiden sich; Zeilen nicht addieren.</p></details>
+<details><summary>Ergebnis in USD schätzen</summary><p class="value" id="finance-usd"></p><p>1 DGB = 0.500000 USD · Beispielbewertung</p><p class="muted">DD-Einnahmen zum USD-Nennwert, DGB-Kosten zum aktuellen Oracle-Preis. Keine historische Gewinn-/Verlustrechnung.</p></details>
+<div class="card"><h3>Aktuell in Reserven gebunden</h3><p class="muted">Aktueller Wallet-Stand, unabhängig vom Zeitraum. Angesammelte Gebühren sind Teil der bereits erfassten Einnahmen.</p><div class="grid"><div><h3>DGB-Reserven</h3><p>Verfügbar: 0.5 DGB<br>Reserviert: 0 DGB<br>Wartet auf Bestätigung: 0 DGB</p></div><div><h3>DigiDollar-Reserven</h3><p>Grundkapital: 4.00 DD<br>Angesammelte Gebühren: 0.00 DD<br>Entnehmbare Gebühren: 0.00 DD</p></div></div><button data-page="capital">Guthaben und Reserven verwalten…</button></div>
+<details><summary>Buchungen und CSV-Export</summary><p>Die Anwendung zeigt einzelne Buchungen und exportiert den vollständigen verfügbaren Verlauf des gewählten Zeitraums. Der Entwurf exportiert keine Daten.</p></details></section>
+<section id="settings" hidden><h2>Einstellungen</h2><p>Wähle, was du ändern möchtest.</p><div id="settings-home" class="card"></div>
+<div id="settings-detail" class="card" hidden><button id="back-settings">Zurück zu Einstellungen</button><h3 id="category-title"></h3><p id="category-help"></p><button id="startup-link" data-page="overview" hidden>Autostart bei Start/Pause ändern</button></div></section>
+</div></div></main>
+<dialog id="review"><h2 id="review-title"></h2><p id="review-text"></p><div class="actions"><button id="cancel-review" autofocus>Abbrechen</button><button class="primary" id="confirm-review">Bestätigen</button></div></dialog>
+<dialog id="setup"><p id="step" class="muted"></p><h2 id="step-title"></h2><p id="step-help"></p><div class="actions"><button id="setup-back">Zurück</button><button id="setup-next" class="primary">Weiter</button><button id="setup-close">Schließen</button></div></dialog>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let saved=false, refill=false, approved=false, state="ready", reviewed="", step=0;
+const financePeriods={today:["Heute (UTC)",0,0.386,0,0],"7d":["Letzte 7 Tage",0.36,4.60305,12,1.2],"30d":["Letzte 30 Tage",0.42,7.43065,14,1.4],all:["Gesamter Verlauf",0.42,7.43065,14,1.4]};
+const dd=n=>n.toFixed(2), dgb=n=>n.toFixed(8).replace(/\.?0+$/,"");
+function financePreview(){
+ const [,income,cost,count,paymentCost]=financePeriods[$("period").value];
+ $("finance-income").textContent=dd(income)+" DD";$("finance-cost").textContent=dgb(cost)+" DGB";$("finance-count").textContent=count;
+ $("finance-average").textContent=count?"Ø "+dd(income/count)+" DD je Zahlung":"Keine bestätigten Zahlungen";
+ $("finance-sources").innerHTML=[["Kundengebühren",count,dd(income),dgb(paymentCost)],["Öffentlich gesponsert",0,"0.00","0"],["Beschränkt gesponsert",0,"0.00","0"],["Reservepflege","—","—",dgb(cost-paymentCost)],["Gesamt",count,dd(income),dgb(cost)]].map(row=>"<tr>"+row.map(x=>"<td>"+x+"</td>").join("")+"</tr>").join("");
+ $("finance-usd").textContent="≈ "+dd(income-cost*0.5)+" USD";
+}
+$("finance-periods").innerHTML=Object.values(financePeriods).map(([name,income,cost,count])=>"<tr><td>"+name+"</td><td>"+dd(income)+"</td><td>"+dgb(cost)+"</td><td>"+count+"</td></tr>").join("");
+$("period").onchange=financePreview;financePreview();
+
+const areas=["overview","capital","activity","finance","settings"];
+const categories={
+"Offer":["Angebot","Zahlungsmodell, Preis, Zahlungsbereich und öffentlicher Name."],
+"Spending limits":["Ausgabenlimits","Getrennte Grenzen je Zahlungsmodell. Erhöhungen werden nie automatisch gespeichert."],
+"Automation":["Betrieb & Automatik","Dieselben Sofortschalter wie auf der Übersicht; automatische Anfragenverarbeitung als eigene Einstellung."],
+"Node connection":["Node-Verbindung","Für alle Wallets: wirksamer Wert und Quelle, bearbeitbarer Dateiwert oder Sperrgrund, Änderungen nach Neustart. Vorschau vor dem Speichern."],
+"Wallet & backup":["Wallet & Sicherung","Wallet entsperren und vollständig sichern. Letzte Sicherung und manuelle externe Bestätigung werden getrennt angezeigt."]
+};
+function page(id){areas.forEach(x=>$(x).hidden=x!==id);$("area").value=id;document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-current",b.dataset.page===id?"page":"false"));}
+function render(){
+
+const labels={
+ready:["Bereit zum Starten","Gespeicherte Einstellungen und Limits sind bereit.","Paymaster starten…"],
+running:["Paymaster läuft","Anfragen werden innerhalb deiner freigegebenen Limits verarbeitet.","Aktivität öffnen"],
+capacity:["Zahlungskapazität reserviert","Kapital ist für eine aktuelle Anfrage reserviert. Bereits abgeschlossene Zahlungen halten diese Anzeige nicht aktiv.","Zahlungsaktivität öffnen"],
+payment:["Zahlung läuft","Core verarbeitet die aktuelle Zahlung. Weitere freie Kapazität kann gleichzeitig verfügbar sein.","Zahlungsaktivität öffnen"],
+locked:["Wallet entsperren","Der Anbieter wartet auf deine manuelle Entsperrung.","Wallet öffnen"],
+pending:["Bestätigung ausstehend","Bereits vorbereitete Reserven müssen noch bestätigt werden.","Fortschritt ansehen"],
+unknown:["Status nicht verfügbar","Die Betriebsbereitschaft ist unbekannt. Prüfe den Status erneut.","Status prüfen"],
+new:["Paymaster einrichten","Der Assistent führt dich durch sieben Schritte.","Einrichtung starten…"]
+}[state];
+$("headline").textContent=labels[0];$("hint").textContent=labels[1];$("next").textContent=labels[2];
+$("next").disabled=false;$("pause").hidden=!["running","capacity","payment","pending"].includes(state);
+$("autostart").disabled=state==="new"||state==="unknown";
+
+$("autostart-status").textContent="Gespeichert: Autostart "+(saved?"an.":"aus.");
+$("refill").checked=refill;
+$("refill").disabled=state==="new"||state==="unknown";
+$("refill-status").textContent="Gespeichert: Auffüllung "+(refill?"an. ":"aus. ")+(refill?(state==="running"?"Bereit innerhalb genehmigter Grenzen.":"Vorübergehend pausiert; die Auswahl bleibt erhalten."):(approved?"Genehmigte Kostenlimits bleiben erhalten.":"Kostenfreigabe fehlt."));
+}
+function review(action){reviewed=action;$("review-title").textContent=action;$("review-text").textContent=action==="Pausieren"?"Pausieren schaltet Anbieter und Autostart aus. Reserven bleiben vorbereitet; bereits signierte Zahlungen können noch bestätigt werden.":"In der Anwendung steht hier die genaue, Wallet-gebundene Vorschau mit Beträgen und Folgen. Diese Vorschau führt nur eine Simulation aus.";$("review").showModal();}
+Object.entries(categories).forEach(([key,value])=>{const b=document.createElement("button");b.className="category";b.dataset.category=key;b.textContent=value[0];const help=document.createElement("small");help.textContent=value[1];b.append(help);$("settings-home").append(b);});
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.page)page(b.dataset.page);if(b.dataset.category){const c=categories[b.dataset.category];page("settings");$("settings-home").hidden=true;$("settings-detail").hidden=false;$("category-title").textContent=c[0];$("category-help").textContent=c[1];$("startup-link").hidden=b.dataset.category!=="Automation";}if(b.dataset.review)review(b.dataset.review);});
+$("back-settings").onclick=()=>{$("settings-home").hidden=false;$("settings-detail").hidden=true;};
+$("area").onchange=()=>page($("area").value);
+$("scenario").onchange=()=>{state=$("scenario").value;render();};
+$("autostart").onchange=()=>{saved=$("autostart").checked;render();};
+$("refill").onchange=()=>{if($("refill").checked&&!approved){$("refill").checked=false;review("Auffüllkosten freigeben");$("review-text").textContent="Beispiel: Zielkapital 0,50 DGB und 4,00 DD. Höchstens 0,01 DGB pro Auffüllung, 0,05 pro Stunde und 0,20 pro Tag. Bei laufendem Betrieb kann sofort aufgefüllt werden. Abbrechen ändert nichts.";}else{refill=$("refill").checked;render();}};
+$("pause").onclick=()=>review("Pausieren");
+$("cancel-review").onclick=()=>$("review").close();
+$("confirm-review").onclick=()=>{if(reviewed==="Pausieren"||reviewed==="Betrieb beenden"){state="ready";saved=false;$("autostart").checked=false;}else if(reviewed==="Paymaster starten"){state="running";}else if(reviewed==="Auffüllkosten freigeben"){approved=true;refill=true;}else{$("task").hidden=false;$("task-text").textContent=reviewed+" – simulierte Aufgabe. In der Anwendung bleiben genaue Freigaben und offene Bestätigungen sichtbar.";}if(reviewed==="Betrieb beenden"){approved=false;refill=false;}render();$("review").close();};
+$("task-clear").onclick=()=>$("task").hidden=true;
+const steps=["Wallet bestätigen","Verbindung prüfen","Angebot festlegen","Ausgaben begrenzen","Reserven und Betrieb","Prüfen und bestätigen","Einrichtung und Ergebnis"];
+function renderStep(){$("step").textContent="Schritt "+(step+1)+" von 7";$("step-title").textContent=steps[step];$("step-help").textContent=step===5?"Vor der Freigabe werden Einstellungen, Kapitalbedarf und Gebührenobergrenzen gemeinsam angezeigt.":"Dieser Bedienentwurf zeigt die Reihenfolge. Wallet-Prüfungen und Änderungen erfolgen ausschließlich in der echten Anwendung.";$("setup-back").disabled=step===0;$("setup-next").textContent=step===6?"Fertig":"Weiter";}
+$("next").onclick=()=>{if(state==="new"){step=0;renderStep();$("setup").showModal();}else if(state==="ready")review("Paymaster starten");else if(state==="locked"){page("settings");}else if(state==="unknown"){$("hint").textContent="Beispiel: Status weiterhin unbekannt. Diagnose öffnen oder später erneut versuchen.";}else page("activity");};
+$("setup-back").onclick=()=>{if(step>0)--step;renderStep();};
+$("setup-next").onclick=()=>{if(step===6){$("setup").close();state="ready";render();}else{++step;renderStep();}};
+$("setup-close").onclick=()=>$("setup").close();
+render();
+</script>
+</body>
+</html>

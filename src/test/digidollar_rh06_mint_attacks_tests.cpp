@@ -10,6 +10,7 @@
  */
 
 #include <consensus/amount.h>
+#include <util/int128.h>
 #include <consensus/digidollar.h>
 #include <consensus/dca.h>
 #include <consensus/err.h>
@@ -258,7 +259,7 @@ BOOST_AUTO_TEST_CASE(rh06_04a_same_utxo_two_mint_txs)
 
 BOOST_AUTO_TEST_CASE(rh06_05a_int128_overflow_max_values)
 {
-    // ATTACK: Max DD amount * MAX price * max ratio to overflow __int128
+    // ATTACK: Max DD amount * MAX price * max ratio to overflow util::int128_t
     auto params = CChainParams::RegTest({});
 
     // MAX_DIGIDOLLAR (from consensus) should be bounded

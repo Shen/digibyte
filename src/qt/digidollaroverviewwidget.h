@@ -6,6 +6,7 @@
 #define DIGIBYTE_QT_DIGIDOLLAROVERVIEWWIDGET_H
 
 #include <QWidget>
+#include <univalue.h>
 
 class WalletModel;
 class ClientModel;
@@ -71,13 +72,20 @@ private Q_SLOTS:
     void activateRecentTransaction(QListWidgetItem* item);
 
 private:
+    friend class DigiDollarWidgetTests;
     void setupUI();
     void setupBalanceSection();
+    /** Keep the legacy balance layout unless a Paymaster reservation exists. */
+    void updateBalanceLayout(bool show_paymaster_breakdown);
+    void renderBalance();
     void setupSystemHealthSection();
     void setupRecentTransactionsSection();
     void connectSignals();
     void addDemoTransactions(); // For demo purposes only
     void updateSystemHealthIfDue(bool force);
+    void applySystemHealth(const UniValue& result, const QString& error, const UniValue& rpc_error = {});
+    void renderOraclePrice();
+    void populateRecentTransactions(const UniValue& result);
 
     QString formatDDAmount(double amount) const;
     QString formatDGBAmount(double amount) const;
@@ -95,10 +103,15 @@ private:
     QGridLayout* m_balanceLayout;
     QLabel* m_ddBalanceLabel;
     QLabel* m_ddBalanceValue;
+    QLabel* m_ddPaymasterReservedLabel;
+    QLabel* m_ddPaymasterReservedValue;
+    QLabel* m_ddWalletTotalLabel;
+    QLabel* m_ddWalletTotalValue;
     QLabel* m_ddPendingLabel;
     QLabel* m_ddPendingValue;
     QLabel* m_dgbCollateralLabel;
     QLabel* m_dgbCollateralValue;
+    QFrame* m_balanceSeparator;
     QLabel* m_usdValueLabel;
     QLabel* m_usdValueValue;
 
@@ -133,6 +146,9 @@ private:
 
     // Data
     double m_ddBalance;
+    double m_ddWalletTotal;
+    double m_ddPaymasterReserved;
+    double m_ddPending;
     double m_dgbCollateral;
     double m_oraclePrice;
     QString m_systemHealthStatus;
@@ -141,6 +157,22 @@ private:
 
     // Privacy
     bool m_privacy{false};
+    bool m_showPaymasterBreakdown{false};
+    bool m_recentSnapshotShown{false};
+    bool m_recentRefreshInFlight{false};
+    bool m_recentRefreshPending{false};
+    uint64_t m_balanceGeneration{0};
+    bool m_balanceRefreshInFlight{false};
+    bool m_balanceRefreshPending{false};
+    bool m_balanceSnapshotShown{false};
+    bool m_ddAvailabilityKnown{true};
+    QString m_balanceError;
+    QString m_mintWalletError;
+    uint64_t m_nodeGeneration{0};
+    bool m_oracleRefreshInFlight{false};
+    bool m_healthRefreshInFlight{false};
+    UniValue m_healthSnapshot;
+    QString m_lastRecentTransactionsFingerprint;
 
     // Throttling - minimum 5 seconds between updates during sync
     qint64 m_lastBalanceUpdateTime{0};

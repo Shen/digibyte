@@ -3,7 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qt/digidollarsendwidget.h>
+#include <qt/paymastersendwidget.h>
+#include <qt/paymasterinvoice.h>
 #include <qt/ddaddressbookpage.h>
+#include <qt/digidollarstatus.h>
 
 #include <qt/walletmodel.h>
 #include <qt/clientmodel.h>
@@ -23,9 +26,13 @@
 #include <oracle/mock_oracle.h>
 #include <interfaces/node.h>
 #include <univalue.h>
+#include <util/strencodings.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <exception>
+#include <utility>
 
 #include <QLabel>
 #include <QLineEdit>
@@ -42,14 +49,39 @@
 #include <QToolButton>
 #include <QApplication>
 #include <QClipboard>
-#include <QScrollArea>
-#include <QSpacerItem>
-#include <QSizePolicy>
 #include <QPalette>
 #include <QProgressDialog>
-#include <QAbstractButton>
+#include <QPointer>
+#include <QDialog>
 
 using namespace std::chrono_literals;
+
+namespace {
+bool ParseDigiDollarCents(const QString& text, CAmount& cents)
+{
+    static const QRegularExpression DECIMAL_PATTERN{
+        QStringLiteral("^(0|[1-9][0-9]*)(?:\\.([0-9]{1,2}))?$")};
+    const QRegularExpressionMatch match =
+        DECIMAL_PATTERN.match(text.trimmed());
+    if (!match.hasMatch()) return false;
+
+    bool whole_ok{false};
+    const qint64 whole = match.captured(1).toLongLong(&whole_ok);
+    if (!whole_ok || whole >
+            DigiDollar::Paymaster::MAX_DD_OUTPUT_CENTS / 100) {
+        return false;
+    }
+    QString fraction = match.captured(2);
+    if (fraction.size() == 1) fraction.append(QLatin1Char('0'));
+    const qint64 fractional = fraction.isEmpty() ? 0 : fraction.toInt();
+    if (whole > (std::numeric_limits<qint64>::max() - fractional) / 100) {
+        return false;
+    }
+    cents = whole * 100 + fractional;
+    return cents >= 100 &&
+        cents <= DigiDollar::Paymaster::MAX_DD_OUTPUT_CENTS;
+}
+} // namespace
 
 namespace {
 // What this form will let a user send in one DigiDollar transfer. The amount
@@ -86,12 +118,6 @@ DigiDollarSendWidget::DigiDollarSendWidget(const PlatformStyle *platformStyle, Q
     m_noteLayout(nullptr),
     m_noteLabel(nullptr),
     m_noteEdit(nullptr),
-    m_feeFrame(nullptr),
-    m_feeLayout(nullptr),
-    m_feeLabel(nullptr),
-    m_feeValue(nullptr),
-    m_totalLabel(nullptr),
-    m_totalValue(nullptr),
     m_buttonFrame(nullptr),
     m_buttonLayout(nullptr),
     m_sendButton(nullptr),
@@ -123,6 +149,7 @@ DigiDollarSendWidget::~DigiDollarSendWidget()
     // Qt will handle cleanup of child widgets
 }
 
+
 void DigiDollarSendWidget::setupUI()
 {
     // Create main layout - compact like DGB tabs
@@ -142,7 +169,8 @@ void DigiDollarSendWidget::setupUI()
     setupAddressSection();
     setupAmountSection();
     setupNoteSection();
-    setupFeeSection();
+    m_paymaster = new PaymasterSendWidget(*this);
+    m_mainLayout->addWidget(m_paymaster);
     setupButtonSection();
 
     // Add stretch to push content to top
@@ -256,6 +284,7 @@ void DigiDollarSendWidget::setupAddressSection()
     m_addressValidationLabel->setObjectName("addressValidationLabel");
     m_addressValidationLabel->setText(tr("Enter a valid DigiDollar address (DD, TD, or RD prefix)"));
     m_addressValidationLabel->setWordWrap(true);
+    DigiDollarStatus::SetText(m_addressValidationLabel, DigiDollarStatus::Kind::INFO);
     m_addressLayout->addWidget(m_addressValidationLabel, 1, 1);
     m_invoiceNotice = new QLabel(this);
     m_invoiceNotice->setObjectName("invoiceNotice");
@@ -389,53 +418,6 @@ void DigiDollarSendWidget::setupNoteSection()
     m_mainLayout->addWidget(m_noteFrame);
 }
 
-void DigiDollarSendWidget::setupFeeSection()
-{
-    // Create fee frame
-    m_feeFrame = new QFrame(this);
-    m_feeFrame->setFrameStyle(QFrame::StyledPanel);
-    m_feeFrame->setFrameShadow(QFrame::Sunken);
-    m_feeFrame->setObjectName("feeFrame");
-
-    m_feeLayout = new QGridLayout(m_feeFrame);
-    m_feeLayout->setSpacing(8);
-    m_feeLayout->setContentsMargins(10, 10, 10, 10);
-    m_feeLayout->setHorizontalSpacing(12);
-    m_feeLayout->setVerticalSpacing(8);
-
-    // Fee display
-    m_feeLabel = new QLabel(tr("Transaction fee:"), this);
-    m_feeLabel->setObjectName("feeLabel");
-    m_feeLabel->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
-    m_feeLabel->setToolTip(tr("Network fee paid in DGB (not deducted from $DD amount)"));
-    m_feeValue = new QLabel("~0.1 DGB", this);
-    m_feeValue->setObjectName("feeValue");
-    QFont monospaceFont = GUIUtil::fixedPitchFont();
-    m_feeValue->setFont(monospaceFont);
-    m_feeValue->setToolTip(tr("Estimated network fee paid in DGB from your DGB balance"));
-
-    m_feeLayout->addWidget(m_feeLabel, 0, 0);
-    m_feeLayout->addWidget(m_feeValue, 0, 1);
-
-    // Total amount display
-    m_totalLabel = new QLabel(tr("Total $DD:"), this);
-    m_totalLabel->setObjectName("totalLabel");
-    m_totalLabel->setAlignment(Qt::AlignRight | Qt::AlignTrailing | Qt::AlignVCenter);
-    m_totalLabel->setToolTip(tr("Total DigiDollar amount to send (fee is paid separately in DGB)"));
-    QFont boldFont = m_totalLabel->font();
-    boldFont.setBold(true);
-    m_totalLabel->setFont(boldFont);
-
-    m_totalValue = new QLabel("0.00 $DD", this);
-    m_totalValue->setObjectName("totalValue");
-    m_totalValue->setFont(monospaceFont);
-    m_totalValue->setToolTip(tr("Total $DD to send (DGB fee is paid from your DGB balance)"));
-
-    m_feeLayout->addWidget(m_totalLabel, 1, 0);
-    m_feeLayout->addWidget(m_totalValue, 1, 1);
-
-    m_mainLayout->addWidget(m_feeFrame);
-}
 
 void DigiDollarSendWidget::setupButtonSection()
 {
@@ -499,16 +481,6 @@ void DigiDollarSendWidget::connectSignals()
             this, &DigiDollarSendWidget::onCoinControlButtonClicked);
 }
 
-void DigiDollarSendWidget::setWalletModel(WalletModel* model)
-{
-    m_walletModel = model;
-
-    if (m_walletModel) {
-        // Connect wallet model signals
-        updateBalance();
-        // REMOVED: applyTheme() - Let CSS handle all theming
-    }
-}
 
 void DigiDollarSendWidget::setClientModel(ClientModel* model)
 {
@@ -525,29 +497,59 @@ void DigiDollarSendWidget::updateView()
 {
     updateBalance();
     updateOraclePrice();
-    updateFeeDisplay();
+    m_paymaster->updateFeeDisplay();
 }
 
 void DigiDollarSendWidget::updateBalance()
 {
-    if (m_walletModel) {
-        // Only confirmed DD is spendable. Pending DD, including wallet-created
-        // transfer change, must confirm before another DD spend can use it.
-        CAmount balanceCents = m_walletModel->getDigiDollarBalance();
-        m_availableBalance = balanceCents / 100.0; // Convert cents to DD
-    } else {
+    if (!m_walletModel) {
         m_availableBalance = 0.0;
+        m_balanceKnown = false;
+        updateBalanceDisplay();
+        return;
     }
+    // Retain the last wallet-bound display while a read waits behind Paymaster
+    // work. Repeated tab/balance refreshes must not create more waiting workers.
+    if (m_balanceRefreshPending) {
+        m_balanceRefreshQueued = true;
+    } else {
+        m_balanceRefreshPending = true;
+        m_balanceRefreshQueued = false;
+        if (!m_balanceKnown) m_balanceError.clear();
+        const uint64_t generation = m_balanceRequestGeneration;
+        QPointer<DigiDollarSendWidget> guard{this};
+        m_walletModel->getDigiDollarBalanceAsync(
+            [guard, generation](CAmount balance, QString error) {
+                if (!guard || generation != guard->m_balanceRequestGeneration) return;
+                guard->m_balanceRefreshPending = false;
+                guard->m_balanceKnown = error.isEmpty();
+                guard->m_balanceError = std::move(error);
+                guard->m_availableBalance = guard->m_balanceKnown ? balance / 100.0 : 0.0;
+                guard->updateBalanceDisplay();
+                guard->m_paymaster->updateFeeDisplay();
+                // A notification after the worker took its snapshot must not
+                // be lost while its result waits in Qt's event queue.
+                if (guard->m_balanceRefreshQueued) guard->updateBalance();
+            });
+    }
+    updateBalanceDisplay();
+}
 
+void DigiDollarSendWidget::updateBalanceDisplay()
+{
+    m_availableBalanceValue->setToolTip(m_balanceError.isEmpty() ? tr("Your current spendable DigiDollar balance") :
+        tr("The DigiDollar balance could not be read. Reopen this page to try again."));
     if (m_privacy) {
         m_availableBalanceValue->setText(maskValue(formatDDAmount(0)));
+    } else if (m_walletModel && !m_balanceKnown) {
+        m_availableBalanceValue->setText(m_balanceError.isEmpty() ? tr("Loading…") : tr("Balance unavailable"));
     } else {
         m_availableBalanceValue->setText(formatDDAmount(m_availableBalance));
     }
 
-    // Update button state - enable if user has any DD balance
-    // Fees are paid in DGB, not DD, so no need to check for fee deduction
-    m_useAvailableBalanceButton->setEnabled(m_availableBalance > 0);
+    // The amount field is the recipient amount. Direct funding uses DGB;
+    // an exact Paymaster service fee is validated separately before signing.
+    m_useAvailableBalanceButton->setEnabled(m_balanceKnown && m_availableBalance > 0 && !m_paymaster->isBusy());
 
     // Re-validate amount against updated balance so the border color
     // refreshes when pending DD confirms (fixes stale yellow warning).
@@ -558,30 +560,36 @@ void DigiDollarSendWidget::updateBalance()
 void DigiDollarSendWidget::updateOraclePrice()
 {
     if (!isVisible()) return;
+    const uint64_t request_generation = ++m_oraclePriceRequestGeneration;
     // Get oracle price from RPC for testnet/mainnet, MockOracleManager for regtest
     if (Params().GetChainType() == ChainType::REGTEST && MockOracleManager::GetInstance().IsEnabled()) {
         // BUG #6 FIX: GetCurrentPrice() returns micro-USD, not cents
         CAmount priceMicroUsd = MockOracleManager::GetInstance().GetCurrentPrice();
         m_oraclePrice = priceMicroUsd / 1000000.0;
-    } else if (m_clientModel) {
-        // Get actual oracle price from RPC
-        try {
-            UniValue params(UniValue::VARR);
-            UniValue result = m_clientModel->node().executeRpc("getoracleprice", params, "");
-
-            // Price is returned in micro-USD (1,000,000 = $1.00)
-            int64_t priceMicroUsd = result.find_value("price_micro_usd").getInt<int64_t>();
-            m_oraclePrice = priceMicroUsd / 1000000.0; // Convert micro-USD to dollars
-        } catch (const UniValue& e) {
-            LogPrintf("DigiDollar Send: updateOraclePrice RPC error - %s\n", e.write());
-            m_oraclePrice = 0.0;
-        } catch (const std::exception& e) {
-            LogPrintf("DigiDollar Send: updateOraclePrice error - %s\n", e.what());
-            m_oraclePrice = 0.0;
-        } catch (...) {
-            LogPrintf("DigiDollar Send: updateOraclePrice unknown error\n");
-            m_oraclePrice = 0.0;
-        }
+    } else if (m_walletModel) {
+        UniValue params{UniValue::VARR};
+        QPointer<DigiDollarSendWidget> guard{this};
+        m_walletModel->executeRpcAsync(
+            "getoracleprice", std::move(params),
+            [guard, request_generation](UniValue result, QString error) {
+                if (!guard || guard->m_oraclePriceRequestGeneration !=
+                                  request_generation) {
+                    return;
+                }
+                qint64 price_micro_usd{0};
+                const UniValue& price = result.find_value("price_micro_usd");
+                if (error.isEmpty() && price.isNum()) {
+                    try {
+                        price_micro_usd = price.getInt<qint64>();
+                    } catch (const std::exception&) {
+                        price_micro_usd = 0;
+                    }
+                }
+                guard->m_oraclePrice = price_micro_usd > 0
+                    ? price_micro_usd / 1000000.0 : 0.0;
+                guard->updateUSDEquivalent();
+            });
+        return;
     } else {
         m_oraclePrice = 0.0;
     }
@@ -600,13 +608,13 @@ void DigiDollarSendWidget::onAddressChanged()
 
 void DigiDollarSendWidget::onAmountChanged()
 {
-    QString amountText = m_amountEdit->text();
+    m_paymaster->amountChanged(m_settingSweepAmount);
 
     // Validate amount format
     updateAmountValidation();
 
     updateUSDEquivalent();
-    updateFeeDisplay();
+    m_paymaster->updateFeeDisplay();
     updateSendButton();
 }
 
@@ -654,24 +662,47 @@ void DigiDollarSendWidget::onSendClicked()
         return;
     }
 
-    double amount = amountText.toDouble();
+    CAmount amount_cents{0};
+    if (!ParseDigiDollarCents(amountText, amount_cents)) {
+        // validateAmount() uses the same parser, so reaching this branch means
+        // the text changed during a nested UI event. Fail closed instead of
+        // converting a different floating-point value.
+        showError(tr("Invalid Amount"),
+                  tr("The DigiDollar amount changed while it was being validated. Please review it and try again."));
+        return;
+    }
+    const double amount = amount_cents / 100.0;
+
+    if (!m_balanceKnown) {
+        updateBalance();
+        updateSendButton();
+        return;
+    }
 
     // Error: Insufficient balance
     if (!validateBalance()) {
+        const bool subtract_fee = m_paymaster->paymasterModeSelected() &&
+            m_paymaster->subtractFee();
+        const QString fee_note = m_paymaster->paymasterModeSelected()
+            ? (subtract_fee
+                   ? tr("The entered amount is the exact maximum $DD outflow; the provider fee is deducted within it.")
+                   : tr("A user-paid Paymaster offer may additionally require a $DD service fee. "
+                        "The exact fee is checked before signing."))
+            : tr("The network fee is paid separately from your DGB balance.");
         showError(tr("Insufficient DigiDollar Balance"),
                   tr("You don't have enough DigiDollar for this transfer.\n\n"
                      "Available balance: %1\n"
                      "Amount to send: %2\n\n"
-                     "Note: Transaction fees are paid in DGB (not $DD).\n\n"
+                     "%3\n\n"
                      "Please enter a smaller amount or add more $DD to your wallet.")
                   .arg(formatDDAmount(m_availableBalance))
-                  .arg(formatDDAmount(amount)));
+                  .arg(formatDDAmount(amount))
+                  .arg(fee_note));
         m_amountEdit->setFocus();
         return;
     }
 
-    if (m_coinControl && m_coinControl->HasSelected()) {
-        const CAmount amount_cents = static_cast<CAmount>(std::llround(amount * 100));
+    if (!m_paymaster->usesRecoveryReturnInputs() && m_coinControl && m_coinControl->HasSelected()) {
         const CAmount selected_amount = selectedDigiDollarAmount();
         if (selected_amount < amount_cents) {
             showError(tr("Insufficient Selected DigiDollar Inputs"),
@@ -683,77 +714,122 @@ void DigiDollarSendWidget::onSendClicked()
         }
     }
 
+    if (m_paymaster->isBusy() || !m_paymaster->hasFeeFundingCandidate()) {
+        updateSendButton();
+        return;
+    }
+
     // PHASE 7.3: Wallet state validation
     if (!checkWalletState()) {
         return; // Error already displayed by checkWalletState()
     }
 
-    std::vector<COutPoint> selected_inputs;
-    const std::vector<COutPoint>* preset_inputs = nullptr;
-    if (m_coinControl && m_coinControl->HasSelected()) {
-        selected_inputs = m_coinControl->ListSelected();
-        preset_inputs = &selected_inputs;
-    }
-    const QString transfer_error = m_walletModel->getDigiDollarTransferError(
-        address, static_cast<CAmount>(std::llround(amount * 100)), preset_inputs);
-    if (!transfer_error.isEmpty()) {
-        showError(tr("Cannot Send DigiDollar"), transfer_error);
-        return;
-    }
+    if (m_paymaster->paymasterModeSelected()) {
+        m_paymaster->send(address, amount_cents);
+    } else {
+        std::vector<COutPoint> selected_inputs;
+        const std::vector<COutPoint>* preset_inputs = nullptr;
+        if (m_coinControl && m_coinControl->HasSelected()) {
+            selected_inputs = m_coinControl->ListSelected();
+            preset_inputs = &selected_inputs;
+        }
+        const QString transfer_error = m_walletModel->getDigiDollarTransferError(
+            address, amount_cents, preset_inputs);
+        if (!transfer_error.isEmpty()) {
+            showError(tr("Cannot Send DigiDollar"), transfer_error);
+            return;
+        }
 
-    // PHASE 7.2: Enhanced confirmation dialog with fee display
-    if (!showConfirmationDialog(address, amount)) {
-        return; // User cancelled
+        // PHASE 7.2: Enhanced confirmation dialog with fee display. The direct
+        // path has only one signing/broadcast confirmation.
+        if (!m_paymaster->showConfirmationDialog(address, amount)) {
+            return;
+        }
+        // The legacy direct path stays synchronous and keeps its unlock only
+        // for local transaction creation/signing.
+        if (!m_walletModel || !m_paymaster->hasOwnDgbForFees()) {
+            updateSendButton();
+            return;
+        }
+        WalletModel::UnlockContext ctx(m_walletModel->requestUnlock());
+        if (!ctx.isValid()) return;
+        if (!m_paymaster->hasOwnDgbForFees()) {
+            updateSendButton();
+            return;
+        }
+        executeTransfer(address, amount);
     }
-
-    // Unlock wallet if encrypted — UnlockContext MUST stay in scope through executeTransfer()
-    WalletModel::UnlockContext ctx(m_walletModel->requestUnlock());
-    if (!ctx.isValid()) {
-        // User cancelled the unlock dialog
-        return;
-    }
-
-    // PHASE 7.3: Execute transfer with progress indicator
-    executeTransfer(address, amount);
 }
 
 void DigiDollarSendWidget::onClearClicked()
 {
-    m_addressEdit->clear();
-    m_amountEdit->clear();
-    if (m_noteEdit) m_noteEdit->clear();
+    clearInputFields();
+    m_paymaster->resetEntry();
     onAddressChanged();
     onAmountChanged();
 }
 
+
 void DigiDollarSendWidget::onUseAvailableBalanceClicked()
 {
-    // FIXED: Fees are paid in DGB, not DD!
-    // Users can send their ENTIRE DD balance without any deduction
-    if (m_availableBalance > 0) {
-        // Set amount to full available balance (fees are paid separately in DGB)
-        m_amountEdit->setText(QString::number(m_availableBalance, 'f', 2));
-        onAmountChanged();
+    if (!m_useAvailableBalanceButton->isEnabled() || !m_balanceKnown || m_availableBalance <= 0) return;
+    if (!m_paymaster->beginSweep()) {
+        showWarning(
+            tr("Wallet emptying needs automatic input selection"),
+            tr("Clear the manually selected DigiDollar inputs before emptying the wallet. "
+               "Core must bind every confirmed, ordinary spendable input to one exact snapshot."));
+        return;
     }
+    m_settingSweepAmount = true;
+    m_amountEdit->setText(QString::number(m_availableBalance, 'f', 2));
+    m_settingSweepAmount = false;
+    m_paymaster->updateFeeDisplay();
+    updateSendButton();
 }
 
 bool DigiDollarSendWidget::handleInvoiceLink(const QString& uri)
 {
-    const auto invoice = PaymentLinks::ParseDigiDollar(uri);
-    if (!invoice || !m_addressEdit->isEnabled()) return false;
-    if ((!m_addressEdit->text().isEmpty() || !m_amountEdit->text().isEmpty() || !m_noteEdit->text().isEmpty()) &&
-        QMessageBox::question(this, tr("Payment link"), tr("Replace the current DigiDollar payment draft?"),
-                              QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return false;
+    const auto invoice = PaymasterQt::ParseInvoiceLink(uri);
+    if (!invoice || !m_paymaster->canOpenInvoice()) {
+        showWarning(tr("DigiDollar invoice"), invoice
+            ? tr("Finish or safely cancel the active Paymaster request before opening another invoice.")
+            : tr("Invalid DigiDollar invoice for the active network."));
+        return false;
+    }
 
-    m_addressEdit->clear();
-    m_amountEdit->clear();
+    const bool bound = !invoice->voucher_commitment.IsNull();
+    if (bound) {
+        const QString problem = m_paymaster->relayProfileProblem(/*opening_voucher_invoice=*/true);
+        if (!problem.isEmpty()) {
+            showWarning(tr("DigiDollar invoice"), problem);
+            return false;
+        }
+    }
+    if ((!m_addressEdit->text().isEmpty() || !m_amountEdit->text().isEmpty() || !m_noteEdit->text().isEmpty()) &&
+        showDialog(QMessageBox::Question, tr("Payment link"), tr("Replace the current DigiDollar payment draft?"),
+                   QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return false;
+    // A modal confirmation may have allowed an asynchronous request to start.
+    if (!m_paymaster->canOpenInvoice()) return false;
+    const QString note = m_noteEdit->text();
+    clearInputFields();
+    m_noteEdit->setText(note);
+    m_paymaster->setInvoiceLink(bound ? uri : QString{});
+    m_addressEdit->setReadOnly(bound);
+    m_amountEdit->setReadOnly(bound);
     m_addressEdit->setText(QString::fromStdString(invoice->address));
-    if (invoice->amount_cents) {
-        m_amountEdit->setText(QString::fromStdString(DigiDollar::FormatDDAmountDollars(*invoice->amount_cents)));
+    if (invoice->amount) {
+        m_amountEdit->setText(QString::fromStdString(DigiDollar::FormatDDAmountDollars(invoice->amount->value)));
     }
     QStringList details;
     if (!invoice->label.empty()) details.push_back(tr("Label: %1").arg(QString::fromStdString(invoice->label)));
     if (!invoice->message.empty()) details.push_back(tr("Message: %1").arg(QString::fromStdString(invoice->message)));
+    if (!invoice->sponsor.IsNull()) {
+        const QString sponsor = QString::fromStdString(invoice->sponsor.GetHex());
+        details.push_back(invoice->requires_sponsorship
+            ? tr("Sponsorship required from %1. Use Clear to start a new payment.").arg(sponsor)
+            : bound ? tr("Voucher required for the offer from %1. Use Clear to start a new payment.").arg(sponsor)
+                    : tr("Suggested sponsor %1.").arg(sponsor));
+    }
     m_invoiceNotice->setText(details.join(QLatin1Char('\n')));
     m_invoiceNotice->setVisible(!m_privacy && !details.empty());
     updateSendButton();
@@ -767,13 +843,14 @@ void DigiDollarSendWidget::onPasteAddressClicked()
         Q_EMIT paymentLinkPasted(text);
         return;
     }
+    if (m_addressEdit->isReadOnly()) return;
     m_addressEdit->setText(text);
     onAddressChanged();
 }
 
 void DigiDollarSendWidget::onAddressBookClicked()
 {
-    if (!m_walletModel) return;
+    if (!m_walletModel || m_addressEdit->isReadOnly()) return;
 
     DDAddressBookPage dlg(m_platformStyle, DDAddressBookPage::ForSelection, this);
     dlg.setWalletModel(m_walletModel);
@@ -792,11 +869,49 @@ void DigiDollarSendWidget::onAddressBookClicked()
 
 void DigiDollarSendWidget::updateSendButton()
 {
+    // setupFeeSection() selects the safe default before setupButtonSection()
+    // creates the action buttons. Fee-mode updates during that construction
+    // phase must not dereference the not-yet-created send button.
+    if (!m_sendButton) return;
+    m_sendButton->setText(tr("Send payment"));
+
     bool addressValid = validateAddress();
     bool amountValid = validateAmount();
     bool balanceValid = validateBalance();
+    const bool paymaster_ready = !m_paymaster->paymasterModeSelected() ||
+        (m_paymaster->isReady());
 
-    m_sendButton->setEnabled(addressValid && amountValid && balanceValid);
+    const bool funding_ready = m_paymaster->hasFeeFundingCandidate();
+    m_sendButton->setEnabled(m_balanceKnown && !m_paymaster->isBusy() && addressValid && amountValid &&
+                             balanceValid && paymaster_ready && funding_ready);
+    if (m_paymaster->isBusy()) {
+        m_sendButton->setToolTip(tr("A Paymaster request is currently being processed"));
+    } else if (!addressValid) {
+        m_sendButton->setToolTip(tr("Enter a valid DigiDollar recipient address"));
+    } else if (!amountValid) {
+        m_sendButton->setToolTip(tr("Enter a valid DigiDollar amount greater than zero"));
+    } else if (!m_balanceKnown) {
+        m_sendButton->setToolTip(m_balanceError.isEmpty() ? tr("Waiting for the DigiDollar balance") :
+            tr("The DigiDollar balance could not be read. Reopen this page to try again."));
+    } else if (!balanceValid) {
+        m_sendButton->setToolTip(tr(
+            "Insufficient spendable DigiDollar: this wallet currently has %1 available. A Paymaster supplies only the DGB network fee, not the DigiDollar being sent.")
+            .arg(formatDDAmount(m_availableBalance)));
+    } else if (m_paymaster->historyBlocksPreparation()) {
+        m_sendButton->setToolTip(tr("Waiting for the full DigiDollar history check before preparing a Paymaster payment."));
+    } else if (m_paymaster->paymasterModeSelected() && !m_paymaster->sessionDiscoveryReady()) {
+        m_sendButton->setToolTip(tr("Read the saved Paymaster transfers successfully before preparing another payment."));
+    } else if (m_paymaster->paymasterModeSelected() && !paymaster_ready) {
+        m_sendButton->setToolTip(m_paymaster->safetyStatusKnown()
+            ? tr("Set positive wallet-local Paymaster service-fee limits before sending")
+            : tr("Waiting for the wallet's Paymaster service-fee limits"));
+    } else if (!funding_ready) {
+        m_sendButton->setToolTip(m_paymaster->feeFundingProblem());
+    } else {
+        m_sendButton->setToolTip(m_paymaster->preparesPaymasterPayment()
+            ? tr("Contact a provider and verify the exact offer. Preparation may temporarily reserve $DD; you approve the provider and fee before signing.")
+            : tr("Confirm and send this DigiDollar transaction"));
+    }
 }
 
 void DigiDollarSendWidget::updateUSDEquivalent()
@@ -812,22 +927,6 @@ void DigiDollarSendWidget::updateUSDEquivalent()
     // REMOVED: All programmatic styling - Let CSS handle theming
 }
 
-void DigiDollarSendWidget::updateFeeDisplay()
-{
-    // FIXED: Display fee in DGB, not DD
-    // Fee is paid from DGB balance, not deducted from DD amount
-    m_feeValue->setText(QString("~0.1 DGB"));
-
-    QString amountText = m_amountEdit->text();
-    if (!amountText.isEmpty()) {
-        double amount = amountText.toDouble();
-        // Total DD sent equals the amount entered (fees don't reduce DD amount)
-        m_totalValue->setText(formatDDAmount(amount));
-    } else {
-        m_totalValue->setText(formatDDAmount(0));
-    }
-
-}
 
 bool DigiDollarSendWidget::validateAddress() const
 {
@@ -839,23 +938,22 @@ bool DigiDollarSendWidget::validateAddress() const
 
 bool DigiDollarSendWidget::validateAmount() const
 {
-    QString amountText = m_amountEdit->text();
-    if (amountText.isEmpty()) return false;
-
-    int pos = 0;
-    QString amountCopy = amountText;
-    return m_amountValidator->validate(amountCopy, pos) == QValidator::Acceptable;
+    CAmount amount_cents{0};
+    return ParseDigiDollarCents(m_amountEdit->text(), amount_cents);
 }
 
 bool DigiDollarSendWidget::validateBalance() const
 {
+    if (!m_balanceKnown) return false;
     QString amountText = m_amountEdit->text();
     if (amountText.isEmpty()) return true; // Empty is valid for enabling/disabling
 
-    double amount = amountText.toDouble();
-    // FIXED: Fees are paid in DGB, not DD!
-    // Only check if the DD amount is available, don't add fee to the check
-    bool valid = amount <= m_availableBalance && amount > 0;
+    CAmount amount_cents{0};
+    if (!ParseDigiDollarCents(amountText, amount_cents)) return false;
+    // The exact Paymaster fee is not known until a quote is authenticated.
+    // Validate the recipient amount here and the fee again before signing.
+    const bool valid = amount_cents <=
+        static_cast<CAmount>(std::llround(m_availableBalance * 100));
 
     // Note: Cannot call updateAmountValidation() from const method
 
@@ -867,39 +965,49 @@ QString DigiDollarSendWidget::formatDDAmount(double amount) const
     return QString::number(amount, 'f', 2) + " $DD";
 }
 
+
 QString DigiDollarSendWidget::formatUSDAmount(double amount) const
 {
     return QString::number(amount, 'f', 2) + " $USD";
 }
 
+QMessageBox::StandardButton DigiDollarSendWidget::showDialog(
+    QMessageBox::Icon icon, const QString& title, const QString& message,
+    QMessageBox::StandardButtons buttons,
+    QMessageBox::StandardButton default_button)
+{
+    if (m_dialogHandlerForTesting) {
+        return m_dialogHandlerForTesting(
+            icon, title, message, buttons, default_button);
+    }
+
+    QMessageBox msgBox(this);
+    msgBox.setIcon(icon);
+    msgBox.setWindowTitle(title);
+    // Backend errors are presentation data, never trusted rich text.
+    msgBox.setTextFormat(Qt::PlainText);
+    msgBox.setText(message);
+    msgBox.setStandardButtons(buttons);
+    msgBox.setDefaultButton(default_button);
+    return static_cast<QMessageBox::StandardButton>(msgBox.exec());
+}
+
 // PHASE 7.3: Error display helper
 void DigiDollarSendWidget::showError(const QString& title, const QString& message)
 {
-    QMessageBox msgBox(this);
-    msgBox.setIcon(QMessageBox::Critical);
-    msgBox.setWindowTitle(title);
-    msgBox.setText(message);
-    msgBox.setStandardButtons(QMessageBox::Ok);
-    msgBox.exec();
+    showDialog(QMessageBox::Critical, title, message);
 
-    // Log for debugging
-    LogPrintf("DigiDollar GUI Error: %s - %s\n",
-              title.toStdString(), message.toStdString());
+    // Dialog text can contain wallet-local payment details or backend data.
+    LogPrintf("DigiDollar GUI error displayed\n");
 }
 
 // PHASE 7.3: Warning display helper
 void DigiDollarSendWidget::showWarning(const QString& title, const QString& message)
 {
-    QMessageBox msgBox(this);
-    msgBox.setIcon(QMessageBox::Warning);
-    msgBox.setWindowTitle(title);
-    msgBox.setText(message);
-    msgBox.setStandardButtons(QMessageBox::Ok);
-    msgBox.exec();
+    showDialog(QMessageBox::Warning, title, message);
 
-    // Log for debugging
-    LogPrintf("DigiDollar GUI Warning: %s - %s\n",
-              title.toStdString(), message.toStdString());
+    // Dialog text can contain wallet-local payment details or backend data.
+    LogPrintf("DigiDollar GUI warning displayed\n");
 }
 
 // PHASE 7.3: Wallet state validation
@@ -928,86 +1036,6 @@ bool DigiDollarSendWidget::checkWalletState()
 
 // PHASE 7.2: Enhanced confirmation dialog with 3-second countdown
 // This matches the DGB send confirmation flow exactly
-bool DigiDollarSendWidget::showConfirmationDialog(const QString& address, double amount)
-{
-    double usdEquivalent = amount * 1.0; // DD should be pegged to $1
-
-    // Create confirmation title - matches DGB "Confirm send coins"
-    QString title = tr("Confirm send DigiDollar");
-
-    // Build confirmation message following DGB format exactly
-    QString question_string;
-
-    // Main question - matches DGB
-    question_string.append(tr("Do you want to send this DigiDollar transaction?"));
-    question_string.append("<br /><span style='font-size:10pt;'>");
-    question_string.append(tr("Please, review your transaction."));
-    question_string.append("</span>%1");
-
-    if (m_coinControl && m_coinControl->HasSelected()) {
-        const int selected_count = static_cast<int>(m_coinControl->ListSelected().size());
-        const CAmount selected_amount = selectedDigiDollarAmount();
-        question_string.append("<hr /><b>");
-        question_string.append(tr("Selected $DD inputs"));
-        question_string.append("</b>: ");
-        question_string.append(tr("%1 input(s), %2 selected")
-            .arg(selected_count)
-            .arg(formatDDAmount(selected_amount / 100.0)));
-    }
-
-    // Transaction fee section - matches DGB format exactly
-    question_string.append("<hr /><b>");
-    question_string.append(tr("Transaction fee"));
-    question_string.append("</b>");
-
-    // Append fee estimate - note: DD transactions are similar size to DGB, ~0.1 DGB fee
-    question_string.append(" (~250 vB): ");
-
-    // Fee value in red bold - matches DGB styling exactly
-    question_string.append("<span style='color:#aa0000; font-weight:bold;'>");
-    question_string.append("~0.1 DGB");
-    question_string.append("</span><br />");
-
-    // Total amount section - matches DGB format
-    question_string.append("<hr />");
-    question_string.append(QString("<b>%1</b>: <b>%2</b>").arg(tr("Total Amount"))
-        .arg(formatDDAmount(amount)));
-
-    // USD equivalent as alternative unit - matches DGB's "or" format
-    question_string.append(QString("<br /><span style='font-size:10pt; font-weight:normal;'>(=%1)</span>")
-        .arg(formatUSDAmount(usdEquivalent)));
-
-    // Recipient details - formatted to match DGB's recipient format
-    QString recipientElement;
-    recipientElement.append(tr("%1 to %2").arg(formatDDAmount(amount), address));
-
-    // Insert recipient details into placeholder
-    question_string = question_string.arg("<br /><br />" + recipientElement);
-
-    // Informative text - empty for single recipient like DGB
-    QString informative_text = "";
-
-    // Create confirmation dialog with 3-second countdown - matches DGB exactly
-    auto confirmationDialog = new DDSendConfirmationDialog(
-        title,
-        question_string,
-        informative_text,
-        DD_SEND_CONFIRM_DELAY,
-        this
-    );
-    confirmationDialog->setAttribute(Qt::WA_DeleteOnClose);
-
-    int result = confirmationDialog->exec();
-
-    if (result == QMessageBox::Yes) {
-        LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: User confirmed transfer of %f DD to %s after 3-second review\n",
-                  amount, address.toStdString());
-        return true;
-    } else {
-        LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: User cancelled transfer\n");
-        return false;
-    }
-}
 
 // PHASE 7.3: Execute transfer with progress indicator and error handling
 void DigiDollarSendWidget::executeTransfer(const QString& address, double amount)
@@ -1042,8 +1070,8 @@ void DigiDollarSendWidget::executeTransfer(const QString& address, double amount
     // Close progress dialog
     progress.close();
 
-    // Re-enable UI
-    m_sendButton->setEnabled(true);
+    // Restore the current funding gate instead of unconditionally enabling Send.
+    updateSendButton();
     m_addressEdit->setEnabled(true);
     m_amountEdit->setEnabled(true);
     m_clearButton->setEnabled(true);
@@ -1051,8 +1079,11 @@ void DigiDollarSendWidget::executeTransfer(const QString& address, double amount
 
     // Handle result
     if (result.status == WalletModel::OK) {
-        // Success!
-        showSuccess(result.txid, amount);
+        if (result.submittedForRelay) {
+            showSuccess(result.txid, amount, /*confirmed=*/false);
+        } else {
+            showDialog(QMessageBox::Information, tr("Transfer saved locally"), savedTransferMessage(result.txid));
+        }
         onClearClicked();
         updateBalance(); // Refresh balance display
     } else {
@@ -1061,35 +1092,34 @@ void DigiDollarSendWidget::executeTransfer(const QString& address, double amount
     }
 }
 
-// PHASE 7.3: Success notification
-QString DigiDollarSendWidget::buildSuccessMessage(const QString& txid, double amount) const
+QString DigiDollarSendWidget::savedTransferMessage(const QString& txid) const
 {
-    return tr(
-        "<b style='font-size: 14px; color: green;'>✓ DigiDollar Transfer Broadcast</b><br/><br/>"
-        "<table cellpadding='4' style='font-size: 12px;'>"
-        "<tr><td><b>Amount Sent:</b></td><td align='right'>%1</td></tr>"
-        "<tr><td><b>Transaction ID:</b></td><td style='font-family: monospace; font-size: 10px;'>%2</td></tr>"
-        "</table><br/>"
-        "<span style='color: #666; font-size: 11px;'>"
-        "Your transaction has been broadcast to the network.<br/>"
-        "It is pending until miners include it in a block and the block confirms."
-        "</span>"
-    ).arg(formatDDAmount(amount))
-     .arg(txid);
+    const QString message = tr("Wallet broadcasting is disabled. Your wallet saved the signed transfer locally. "
+                               "It may be sent later. Check its status before paying again.");
+    return m_privacy ? message : message + tr("\n\nTransaction ID: %1").arg(txid);
 }
 
-void DigiDollarSendWidget::showSuccess(const QString& txid, double amount)
+// PHASE 7.3: Success notification
+QString DigiDollarSendWidget::buildSuccessMessage(const QString& txid, double amount, bool confirmed) const
 {
-    QString successMsg = buildSuccessMessage(txid, amount);
+    if (confirmed) {
+        if (m_privacy) return tr("DigiDollar payment confirmed. Transfer details are hidden while privacy mode is enabled.");
+        return tr("DigiDollar payment confirmed\n\nAmount received: %1\nTransaction ID: %2")
+            .arg(formatDDAmount(amount), txid);
+    }
+    if (m_privacy) {
+        return tr("DigiDollar transfer submitted for relay. Transfer details are hidden while privacy mode is enabled.\n\nThe transaction is pending until miners include it in a block and the block confirms.");
+    }
+    return tr("DigiDollar transfer submitted for relay\n\nTransfer amount: %1\nTransaction ID: %2\n\nThe transaction is pending until miners include it in a block and the block confirms.")
+        .arg(formatDDAmount(amount), txid);
+}
 
-    QMessageBox msgBox(this);
-    msgBox.setWindowTitle(tr("Transfer Broadcast"));
-    msgBox.setText(successMsg);
-    msgBox.setIcon(QMessageBox::Information);
-    msgBox.setStandardButtons(QMessageBox::Ok);
-    msgBox.exec();
+void DigiDollarSendWidget::showSuccess(const QString& txid, double amount, bool confirmed)
+{
+    showDialog(QMessageBox::Information, confirmed ? tr("Payment Confirmed") : tr("Transfer Submitted for Relay"),
+               buildSuccessMessage(txid, amount, confirmed));
 
-    LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Transfer broadcast - txid: %s\n", txid.toStdString());
+    LogPrint(BCLog::DIGIDOLLAR, "DigiDollar: Transfer %s\n", confirmed ? "confirmed" : "submitted for relay");
 }
 
 // PHASE 7.3: Backend error message mapping
@@ -1136,7 +1166,14 @@ void DigiDollarSendWidget::showBackendError(int status, const QString& reasonFai
         errorTitle = tr("Transaction Failed");
 
         // Parse specific error types
-        if (reasonFailed.contains("locked", Qt::CaseInsensitive)) {
+        if (PaymasterSendWidget::DescribeBackendError(reasonFailed, errorTitle, errorMessage)) break;
+        if (reasonFailed.contains("Insufficient DGB", Qt::CaseInsensitive)) {
+            errorTitle = tr("Not enough DGB for the network fee");
+            errorMessage = tr(
+                "This wallet cannot currently fund the DigiByte network fee with suitable "
+                "confirmed DGB inputs. Add DGB or deliberately select a Paymaster option.\n\n"
+                "Technical details: %1").arg(reasonFailed);
+        } else if (reasonFailed.contains("locked", Qt::CaseInsensitive)) {
             errorMessage = tr(
                 "Your wallet is locked.\n\n"
                 "Please unlock your wallet to send DigiDollar.\n\n"
@@ -1205,7 +1242,6 @@ void DigiDollarSendWidget::updateAddressValidation()
 {
     QString address = m_addressEdit->text();
     const QPalette palette = this->palette();
-    QString midColor = palette.color(QPalette::WindowText).name();
     const bool isDarkTheme = palette.color(QPalette::Window).lightness() < 128;
 
     QString successColor = isDarkTheme ? "#8fe3b1" : "#147a42";
@@ -1213,15 +1249,15 @@ void DigiDollarSendWidget::updateAddressValidation()
 
     if (address.isEmpty()) {
         m_addressValidationLabel->setText(tr("Enter a valid DigiDollar address for this network"));
-        m_addressValidationLabel->setStyleSheet(QString("QLabel { color: %1; font-size: 11px; }").arg(midColor));
+        DigiDollarStatus::SetText(m_addressValidationLabel, DigiDollarStatus::Kind::INFO);
         m_addressEdit->setStyleSheet("");
     } else if (validateAddress()) {
         m_addressValidationLabel->setText(tr("✓ Valid DigiDollar address"));
-        m_addressValidationLabel->setStyleSheet(QString("QLabel { color: %1; font-size: 11px; font-weight: bold; }").arg(successColor));
+        DigiDollarStatus::SetText(m_addressValidationLabel, DigiDollarStatus::Kind::SUCCESS);
         m_addressEdit->setStyleSheet(QString("QLineEdit { border: 2px solid %1; }").arg(successColor));
     } else {
         m_addressValidationLabel->setText(tr("✗ Invalid DigiDollar address for this network"));
-        m_addressValidationLabel->setStyleSheet(QString("QLabel { color: %1; font-size: 11px; font-weight: bold; }").arg(errorColor));
+        DigiDollarStatus::SetText(m_addressValidationLabel, DigiDollarStatus::Kind::ERR);
         m_addressEdit->setStyleSheet(QString("QLineEdit { border: 2px solid %1; }").arg(errorColor));
     }
 }
@@ -1249,6 +1285,10 @@ QString DigiDollarSendWidget::amountProblem() const
     if (amount > DD_SEND_MAX_DOLLARS) {
         return tr("The most you can send in one transfer is %1.").arg(formatDDAmount(DD_SEND_MAX_DOLLARS));
     }
+    if (m_walletModel && !m_balanceKnown) {
+        return m_balanceError.isEmpty() ? tr("Waiting for the DigiDollar balance") :
+            tr("The DigiDollar balance could not be read. Reopen this page to try again.");
+    }
     if (amount > m_availableBalance) {
         // Privacy mode hides the balance everywhere else on this form, so it
         // must stay hidden here too.
@@ -1269,7 +1309,10 @@ void DigiDollarSendWidget::updateAmountValidation()
     QString warningColor = isDarkTheme ? "#ffd166" : "#805500";
     QString errorColor = isDarkTheme ? "#ff9090" : "#b42318";
 
-    const QString problem = amountProblem();
+    QString problem = amountProblem();
+    const QString fundingProblem = m_paymaster ? m_paymaster->paymentAmountProblem() : QString{};
+    const bool fundingWarning = problem.isEmpty() && !fundingProblem.isEmpty();
+    if (fundingWarning) problem = fundingProblem;
 
     if (amountText.trimmed().isEmpty()) {
         // Nothing typed yet: say what the box will accept.
@@ -1292,27 +1335,32 @@ void DigiDollarSendWidget::updateAmountValidation()
     // is shown as an error. Having less than you asked to send is shown as a
     // warning, because the balance can change and then the same amount is fine.
     const bool overBalance = validateAmount() && !validateBalance();
-    const QString colour = overBalance ? warningColor : errorColor;
+    const QString colour = (overBalance || fundingWarning) ? warningColor : errorColor;
     m_amountEdit->setStyleSheet(QString("QLineEdit { border: 2px solid %1; }").arg(colour));
-    m_amountValidationLabel->setText(QStringLiteral("✗ ") + problem);
+    m_amountValidationLabel->setText((fundingWarning ? QStringLiteral("! ") : QStringLiteral("✗ ")) + problem);
     m_amountValidationLabel->setStyleSheet(QString("QLabel { color: %1; font-size: 11px; font-weight: bold; }").arg(colour));
 }
 
 // DDSendConfirmationDialog implementation
-// Matches the DGB send confirmation dialog with 3-second countdown exactly
+// Uses the DGB send confirmation countdown while allowing a context-specific
+// action label for prepare-only Paymaster requests.
 DDSendConfirmationDialog::DDSendConfirmationDialog(const QString& title, const QString& text,
                                                      const QString& informative_text,
-                                                     int secDelay, QWidget* parent)
+                                                     int secDelay,
+                                                     const QString& confirm_button_text,
+                                                     QWidget* parent)
     : QMessageBox(parent), secDelay(secDelay)
 {
     setIcon(QMessageBox::Question);
     setWindowTitle(title); // On macOS, the window title is ignored (as required by the macOS Guidelines).
+    setTextFormat(Qt::RichText);
     setText(text);
     setInformativeText(informative_text);
     setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
     setDefaultButton(QMessageBox::Cancel);
     yesButton = button(QMessageBox::Yes);
-    confirmButtonText = yesButton->text();  // Get standard button text (like DGB)
+    confirmButtonText = confirm_button_text.isEmpty()
+        ? yesButton->text() : confirm_button_text;
     updateButtons();
     connect(&countDownTimer, &QTimer::timeout, this, &DDSendConfirmationDialog::countDown);
 }
@@ -1424,7 +1472,7 @@ bool DigiDollarAddressValidator::isValidDDAddress(const QString& address) const
 
 void DigiDollarSendWidget::onCoinControlButtonClicked()
 {
-    if (!m_walletModel) {
+    if (!m_walletModel || !m_coinControlButton->isEnabled()) {
         return;
     }
 
@@ -1435,8 +1483,16 @@ void DigiDollarSendWidget::onCoinControlButtonClicked()
 
     // Open the coin control dialog
     // Note: platformStyle would typically come from the main window
-    DigiDollarCoinControlDialog dlg(*m_coinControl, m_walletModel, nullptr, this);
-    dlg.exec();
+    // Selection changes become part of the draft only when this dialog is accepted.
+    const QPointer<WalletModel> wallet_model{m_walletModel};
+    wallet::DDCoinControl selection = *m_coinControl;
+    DigiDollarCoinControlDialog dlg(selection, m_walletModel, nullptr, this);
+    if (dlg.exec() == QDialog::Accepted && wallet_model &&
+        m_walletModel == wallet_model && m_coinControlButton->isEnabled()) {
+        const bool changed = selection.ListSelected() != m_coinControl->ListSelected();
+        *m_coinControl = std::move(selection);
+        if (changed) m_paymaster->selectedInputsChanged();
+    }
 
     // Update labels after dialog closes
     updateCoinControlLabels();
@@ -1454,7 +1510,7 @@ void DigiDollarSendWidget::updateCoinControlLabels()
             m_coinControlAmountLabel->clear();
             m_coinControlAmountLabel->setVisible(true);
         }
-        updateFeeDisplay();
+        m_paymaster->updateFeeDisplay();
         return;
     }
 
@@ -1467,7 +1523,7 @@ void DigiDollarSendWidget::updateCoinControlLabels()
             m_coinControlAmountLabel->clear();
             m_coinControlAmountLabel->setVisible(true);
         }
-        updateFeeDisplay();
+        m_paymaster->updateFeeDisplay();
         return;
     }
 
@@ -1487,7 +1543,7 @@ void DigiDollarSendWidget::updateCoinControlLabels()
         m_coinControlAmountLabel->setVisible(true);
     }
 
-    updateFeeDisplay();
+    m_paymaster->updateFeeDisplay();
 }
 
 CAmount DigiDollarSendWidget::selectedDigiDollarAmount() const
@@ -1510,11 +1566,25 @@ void DigiDollarSendWidget::setSelectedDigiDollarInputsForTesting(const std::vect
     if (!m_coinControl) {
         m_coinControl = std::make_unique<wallet::DDCoinControl>();
     }
+    const auto previous = m_coinControl->ListSelected();
     m_coinControl->UnSelectAll();
     for (const COutPoint& input : inputs) {
         m_coinControl->Select(input);
     }
+    if (m_coinControl->ListSelected() != previous) m_paymaster->selectedInputsChanged();
     updateCoinControlLabels();
+}
+
+void DigiDollarSendWidget::setAvailableDigiDollarBalanceForTesting(CAmount balance_cents)
+{
+    ++m_balanceRequestGeneration;
+    m_balanceRefreshPending = false;
+    m_balanceRefreshQueued = false;
+    m_balanceKnown = true;
+    m_balanceError.clear();
+    m_availableBalance = static_cast<double>(balance_cents) / 100.0;
+    updateBalanceDisplay();
+    m_paymaster->updateFeeDisplay();
 }
 
 WalletModel::DigiDollarSendResult DigiDollarSendWidget::sendDigiDollarForTesting(const QString& address, CAmount amount, const QString& comment)
@@ -1528,24 +1598,27 @@ WalletModel::DigiDollarSendResult DigiDollarSendWidget::sendDigiDollarForTesting
     return m_walletModel->sendDigiDollar(address, amount, comment, presetInputs);
 }
 
-QString DigiDollarSendWidget::successMessageForTesting(const QString& txid, double amount) const
+QString DigiDollarSendWidget::successMessageForTesting(const QString& txid, double amount, bool confirmed) const
 {
-    return buildSuccessMessage(txid, amount);
+    return buildSuccessMessage(txid, amount, confirmed);
 }
+
+
+void DigiDollarSendWidget::setDialogHandlerForTesting(
+    DialogHandlerForTesting handler)
+{
+    m_dialogHandlerForTesting = std::move(handler);
+}
+
 
 void DigiDollarSendWidget::setPrivacy(bool privacy)
 {
     m_privacy = privacy;
     m_invoiceNotice->setVisible(!privacy && !m_invoiceNotice->text().isEmpty());
     updateBalance();
-    if (m_privacy) {
-        m_usdEquivalentValue->setText(maskValue(formatUSDAmount(0)));
-        m_feeValue->setText(maskValue(QString("~0.1 DGB")));
-        m_totalValue->setText(maskValue(formatDDAmount(0)));
-    } else {
-        updateUSDEquivalent();
-        updateFeeDisplay();
-    }
+    updateUSDEquivalent();
+    m_paymaster->setPrivacy(privacy);
+    if (m_privacy) m_usdEquivalentValue->setText(maskValue(formatUSDAmount(0)));
 }
 
 QString DigiDollarSendWidget::maskValue(const QString& value) const
@@ -1616,4 +1689,100 @@ QValidator::State AmountValidator::validate(QString& input, int& pos) const
     }
 
     return QValidator::Acceptable;
+}
+
+void DigiDollarSendWidget::setWalletModel(WalletModel* model)
+{
+    if (m_walletModel != model) {
+        if (!m_invoiceNotice->text().isEmpty() || m_paymaster->hasInvoiceLink()) clearInputFields();
+        if (m_walletModel) disconnect(m_walletModel, nullptr, this, nullptr);
+        ++m_oraclePriceRequestGeneration;
+        ++m_balanceRequestGeneration;
+        m_balanceRefreshPending = false;
+        m_balanceRefreshQueued = false;
+        m_balanceKnown = false;
+        m_balanceError.clear();
+        m_availableBalance = 0.0;
+        if (model) {
+            connect(model, &WalletModel::dgbBalanceChanged, this, [this] {
+                m_paymaster->updateFeeDisplay();
+                updateSendButton();
+            });
+        }
+    }
+    m_walletModel = model;
+    m_paymaster->setWalletModel(model);
+    updateBalanceDisplay();
+}
+
+DigiDollarSendWidget::PaymentInput DigiDollarSendWidget::paymentInput() const
+{
+    PaymentInput input;
+    input.amount_text = m_amountEdit->text();
+    input.comment = m_noteEdit ? m_noteEdit->text().trimmed() : QString{};
+    input.amount_valid = ParseDigiDollarCents(input.amount_text, input.amount_cents);
+    input.available_balance = m_availableBalance;
+    if (m_coinControl && m_coinControl->HasSelected() &&
+        (!m_paymaster || !m_paymaster->usesRecoveryReturnInputs())) {
+        input.selected_inputs = m_coinControl->ListSelected();
+    }
+    return input;
+}
+
+void DigiDollarSendWidget::setPaymasterFormFocus(bool focus)
+{
+    const bool invoice = m_paymaster && m_paymaster->hasInvoiceLink();
+    m_addressEdit->setReadOnly(focus || invoice);
+    m_amountEdit->setReadOnly(focus || invoice);
+    if (m_noteEdit) m_noteEdit->setReadOnly(focus);
+    for (QLineEdit* field : {m_addressEdit, m_amountEdit, m_noteEdit}) {
+        if (!field) continue;
+        field->setProperty("paymasterSessionLocked", focus);
+        field->style()->unpolish(field);
+        field->style()->polish(field);
+    }
+    m_pasteAddressButton->setEnabled(!focus);
+    m_addressBookButton->setEnabled(!focus && !invoice);
+    m_useAvailableBalanceButton->setEnabled(!focus && !invoice && m_balanceKnown && m_availableBalance > 0);
+    m_coinControlButton->setEnabled(!focus);
+    if (m_clearButton) m_clearButton->setVisible(!focus);
+    if (m_sendButton) m_sendButton->setVisible(!focus);
+    if (m_buttonFrame) m_buttonFrame->setVisible(!focus);
+
+}
+
+void DigiDollarSendWidget::updatePaymasterFormMode(bool paymaster_enabled)
+{
+    if (m_useAvailableBalanceButton) {
+        m_useAvailableBalanceButton->setText(
+            paymaster_enabled ? tr("Empty wallet with Paymaster")
+                              : tr("Use available balance"));
+        m_useAvailableBalanceButton->setToolTip(paymaster_enabled
+            ? tr("Use every confirmed, ordinary spendable $DD input. If a Paymaster is needed, "
+                 "its exact fee is deducted so no spendable $DD remains.")
+            : tr("Use the full available DigiDollar balance; the network fee is paid separately in DGB."));
+    }
+}
+
+void DigiDollarSendWidget::setPaymasterFormPrivacy(bool privacy)
+{
+    for (QLineEdit* edit : {m_addressEdit, m_amountEdit, m_noteEdit}) {
+        if (edit) {
+            edit->setEchoMode(privacy ? QLineEdit::Password
+                                        : QLineEdit::Normal);
+        }
+    }
+
+}
+
+void DigiDollarSendWidget::clearInputFields()
+{
+    m_paymaster->setInvoiceLink({});
+    m_invoiceNotice->clear();
+    m_invoiceNotice->hide();
+    m_addressEdit->setReadOnly(false);
+    m_amountEdit->setReadOnly(false);
+    m_addressEdit->clear();
+    m_amountEdit->clear();
+    if (m_noteEdit) m_noteEdit->clear();
 }

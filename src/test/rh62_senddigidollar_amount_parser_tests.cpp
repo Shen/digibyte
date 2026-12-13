@@ -90,7 +90,7 @@
  *       so the attacker still cannot steal. BUT: the same pattern is
  *       used in OTHER RPCs that do not compare amount to balance
  *       (see estimatecollateral paths that feed `amount` into
- *       __int128 math without a balance check). UB in a security-
+ *       util::int128_t math without a balance check). UB in a security-
  *       critical amount parser is a latent risk that must be
  *       eliminated structurally, not patched per-callsite.
  *
@@ -160,6 +160,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+#include <util/int128.h>
 
 #include <consensus/amount.h>
 

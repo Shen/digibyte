@@ -64,6 +64,20 @@
     <ClCompile Include="..\..\src\qt\walletmodeltransaction.cpp" />
     <ClCompile Include="..\..\src\qt\walletview.cpp" />
     <ClCompile Include="..\..\src\qt\winshutdownmonitor.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollarcoincontroldialog.cpp" />
+    <ClCompile Include="..\..\src\qt\ddaddressbookpage.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollartab.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollarmintwidget.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollaroverviewwidget.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollarpositionswidget.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollarreceiverequest.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollarreceivewidget.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollarredeemwidget.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollarsendwidget.cpp" />
+    <ClCompile Include="..\..\src\qt\digidollartransactionswidget.cpp" />
+    <ClCompile Include="..\..\src\qt\paymasterwidget.cpp" />
+    <ClCompile Include="..\..\src\qt\paymasterwallet.cpp" />
+    <ClCompile Include="..\..\src\qt\paymastersendwidget.cpp" />
     <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_addressbookpage.cpp" />
     <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_addresstablemodel.cpp" />
     <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_askpassphrasedialog.cpp" />
@@ -120,6 +134,20 @@
     <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_walletmodeltransaction.cpp" />
     <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_walletview.cpp" />
     <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_winshutdownmonitor.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollarcoincontroldialog.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_macdockiconhandler.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_macnotificationhandler.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollartab.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollarmintwidget.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollaroverviewwidget.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollarpositionswidget.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollarreceiverequest.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_ddaddressbookpage.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollarreceivewidget.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollarredeemwidget.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollarsendwidget.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_digidollartransactionswidget.cpp" />
+    <ClCompile Include="$(GeneratedFilesOutDir)\moc\moc_paymastersendwidget.cpp" />
     <ClCompile Include="$(GeneratedFilesOutDir)\rcc\qrc_digibyte.cpp" />
     <ClCompile Include="$(GeneratedFilesOutDir)\rcc\qrc_digibyte_locale.cpp" />
   </ItemGroup>
@@ -148,6 +176,10 @@
     <QT_MOC Include="..\..\src\qt\rpcconsole.cpp" />
     <MocHeaderFiles Include="..\..\src\qt\*.h" />
     <ResourceTemplates Include="..\..\src\qt\*.qrc" />
+    <!-- A .qrc timestamp does not change when an embedded stylesheet, image, or
+         compiled translation changes. Track the payload as well so incremental
+         MSVC builds never link stale Qt resources. -->
+    <ResourceFiles Include="..\..\src\qt\res\**\*;..\..\src\qt\locale\*.qm" />
     <UiFormFiles Include="..\..\src\qt\forms\*.ui" />
     <TranslationFiles Include="..\..\src\qt\locale\*.ts" />
   </ItemGroup>
@@ -186,10 +218,11 @@
       <ErrorText>There was an error executing the libdigibyte_qt translation file generation task.</ErrorText>
     </PropertyGroup>
     <Exec Command="echo Performing libdigibyte_qt translation file generation task." />
-    <Exec Command="$(QtToolsDir)\lrelease.exe &quot;%(TranslationFiles.Identity)&quot; -qm ..\..\src\qt\locale\%(Filename).qm" />
+    <!-- Translation source text can resemble MSBuild diagnostics; use lrelease exit status. -->
+    <Exec IgnoreStandardErrorWarningFormat="true" Command="&quot;$(QtToolsDir)\lrelease.exe&quot; &quot;%(TranslationFiles.Identity)&quot; -qm ..\..\src\qt\locale\%(Filename).qm" />
   </Target>
 
-  <Target Name="resource" Inputs="@(ResourceTemplates)" Outputs="@(ResourceTemplates->'$(GeneratedFilesOutDir)\rcc\qrc_%(Filename).cpp')" DependsOnTargets="translation">
+  <Target Name="resource" Inputs="@(ResourceTemplates);@(ResourceFiles)" Outputs="@(ResourceTemplates->'$(GeneratedFilesOutDir)\rcc\qrc_%(Filename).cpp')" DependsOnTargets="translation">
     <PropertyGroup>
       <ErrorText>There was an error executing the libdigibyte_qt resource code generation task.</ErrorText>
     </PropertyGroup>

@@ -1,8 +1,17 @@
 # DigiDollar Implementation Architecture
+
 **DigiByte v9.26.6 development source**
 
 The activation and accounting sections below describe the current source.
 They do not establish release readiness or completed public-network testing.
+
+## Paymaster architecture in this branch
+
+Paymaster adds collaborative DGB fee funding to ordinary DD transfers without
+replacing DigiDollar consensus, activation or wallet history checks. See
+[PAYMASTER.md](PAYMASTER.md), the [implementation](doc/digidollar-paymaster-implementation.md)
+and [integration boundaries](doc/design/paymaster-integration-boundaries.md).
+Current source behavior and dated release evidence are documented separately.
 
 ## Executive Summary
 
@@ -490,6 +499,15 @@ std::vector<COutput> SelectDDCoins(CAmount target) {
 
 **Key Innovation**: Solves the challenge of tracking DigiDollar amounts through transfers by maintaining explicit UTXO-to-amount mapping rather than relying on position-based assumptions.
 
+DD history retains complete ownership checks, including reconstruction of missing
+DD address keys from descriptors. The descriptor fallback checks public Taproot
+data before expensive private HD expansion for a candidate. A public match alone
+never establishes ownership; private internal-key retrieval, final DD output
+verification and recovered-key persistence remain required. This reduces work
+under wallet locks for foreign outputs without changing validation or spending.
+A descriptor match without an available private key is not cached as foreign;
+ownership can be rechecked after unlock without accepting public data as proof.
+
 ### 4.3 Address Validation System
 
 #### **Real-Time Validation** (`/src/qt/digidollarsendwidget.cpp`)
@@ -809,6 +827,13 @@ class DigiDollarTab : public QWidget {
 - ✅ System health indicators (network-wide UTXO scanning)
 - ✅ Recent transaction summary
 - 🔄 Real-time balance updates (minor notification gap)
+
+Overview RPC workers preserve structured RPC exceptions for a waiting state
+that reports unavailable statistics without assuming synchronization will fix
+the failure. Unavailable data clears the health snapshot and old percentage
+text; malformed responses remain errors, including amount-parsing exceptions.
+An oracle-unavailable response replaces any older healthy snapshot. Index
+readiness and minting checks stay in the original RPC/consensus paths.
 
 #### **2. Send Widget** (`/src/qt/digidollarsendwidget.cpp`)
 **Status: ✅ 100% Complete**
@@ -1689,3 +1714,10 @@ test/functional/digidollar_basic.py
 ---
 
 *Document last validated 2026-06-25 against the source on `feature/digidollar-v1`. RPC commands: 35 registered total (18 registered in `RegisterDigiDollarRPCCommands` at `src/rpc/digidollar.cpp`, 17 in `GetWalletRPCCommands` at `src/wallet/rpc/wallet.cpp`, including `sendmanydigidollar`, `listdigidollarunspent`, `listdigidollarutxos`, `exportoracleprivkey`, and `importoracleprivkey`). DD price/position/transaction/oracle-operation RPCs are activation-gated; `getdigidollardeploymentinfo` and wallet-local oracle key-management RPCs (`createoraclekey`, `exportoracleprivkey`, `importoracleprivkey`) remain usable before activation. Oracle aggregation: 6 active exchange fetchers via libcurl (Binance, KuCoin, Gate.io, HTX, Crypto.com, CoinGecko). `MockOracleManager` is a regtest helper only. DigiDollar transfers/redeems are confirmed-only (commit `0b4959f563`). `sendoracleprice` RPC was removed as a fake-price-injection vulnerability and `submitoracleprice` does not exist anywhere in the source tree. Pre-V1 oracle bundle versions are rejected at block validation once DigiDollar is active (commit `f2bb0a19a4`).*
+
+## Paymaster operator workflow
+
+GUI/CLI setup and daemon-owned automatic operation are implemented. The
+[operator guide](doc/digidollar-paymaster-operator.md) covers current behavior;
+[pool setup](doc/digidollar-paymaster-pool-setup.md) distinguishes finite approval,
+recurring whole-slot refill and usable capacity below the target.

@@ -47,6 +47,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QTimer>
 
 namespace {
 bool ParseDigiDollarRequestAmount(const QString& text, CAmount& amount)
@@ -455,12 +456,22 @@ void DigiDollarReceiveWidget::connectSignals()
 
 void DigiDollarReceiveWidget::setWalletModel(WalletModel* model)
 {
-    m_walletModel = model;
-
-    if (m_walletModel) {
+    if (model && m_walletModel == model) {
         updateRecentRequests();
-        // applyTheme(); // REMOVED: Now handled by CSS files
+        return;
     }
+    m_walletModel = model;
+    ++m_walletGeneration;
+    m_refreshInFlight = false;
+    m_refreshPending = false;
+    m_requestsLoaded = false;
+    m_cachedRequests.clear();
+    clearFields();
+    m_requestsTable->setRowCount(0);
+    m_requestsTable->setVisible(false);
+    m_noRequestsLabel->setText(tr("No recent payment requests"));
+    m_noRequestsLabel->setVisible(true);
+    updateRecentRequests();
 }
 
 void DigiDollarReceiveWidget::setClientModel(ClientModel* model)
@@ -479,9 +490,42 @@ void DigiDollarReceiveWidget::updateView()
 
 void DigiDollarReceiveWidget::updateRecentRequests()
 {
-    // TODO: Implement recent requests from wallet model
-    // For now, keep the table empty
-    populateRecentRequests();
+    if (!m_walletModel) return;
+    if (m_refreshInFlight) {
+        m_refreshPending = true;
+        return;
+    }
+    m_refreshInFlight = true;
+    if (!m_requestsLoaded) m_noRequestsLabel->setText(tr("Loading payment requests…"));
+
+    const quint64 generation = m_walletGeneration;
+    const quint64 revision = m_requestsRevision;
+    QPointer<DigiDollarReceiveWidget> guard{this};
+    m_walletModel->getDigiDollarReceiveRequestsAsync(
+        [guard, generation, revision](std::vector<std::string> requests, QString error) mutable {
+            if (!guard || !guard->m_walletModel || guard->m_walletGeneration != generation) return;
+            guard->m_refreshInFlight = false;
+            if (guard->m_requestsRevision != revision) {
+                // A request was generated, edited or removed after this read
+                // started. Fetch again before replacing the current display.
+                guard->m_refreshPending = true;
+            } else if (!error.isEmpty()) {
+                LogPrintf("DigiDollar Receive: asynchronous request history error - %s\n", error.toStdString());
+                guard->m_noRequestsLabel->setText(tr("Payment requests could not be loaded. Reopen Receive DD to retry."));
+                guard->m_noRequestsLabel->setVisible(true);
+            } else {
+                const bool changed = !guard->m_requestsLoaded || requests != guard->m_cachedRequests;
+                guard->m_cachedRequests = std::move(requests);
+                guard->m_requestsLoaded = true;
+                guard->m_noRequestsLabel->setText(tr("No recent payment requests"));
+                if (changed) guard->populateRecentRequests();
+                guard->m_noRequestsLabel->setVisible(guard->m_requestsTable->rowCount() == 0);
+            }
+            if (guard->m_refreshPending) {
+                guard->m_refreshPending = false;
+                QTimer::singleShot(0, guard, &DigiDollarReceiveWidget::updateRecentRequests);
+            }
+        });
 }
 
 // REMOVED: applyTheme() - All styling now handled by CSS files (light.css/dark.css)
@@ -568,6 +612,7 @@ void DigiDollarReceiveWidget::generateNewAddress()
     // Add to recent requests table model (this persists to wallet.dat)
     if (m_walletModel && m_walletModel->getRecentRequestsTableModel()) {
         m_walletModel->getRecentRequestsTableModel()->addNewRequest(recipient);
+        ++m_requestsRevision;
     }
 
     // Add to UI table for immediate display
@@ -581,6 +626,7 @@ void DigiDollarReceiveWidget::generateNewAddress()
     dialog->setModel(m_walletModel);
     dialog->setInfo(recipient);
     dialog->show();
+    updateRecentRequests(); // Load the persisted request id into the read-only snapshot.
 }
 
 void DigiDollarReceiveWidget::updateQRCode()
@@ -707,6 +753,11 @@ void DigiDollarReceiveWidget::onRecentRequestSelected()
         return;
     }
     m_currentAddress = address;
+    RecentRequestEntry entry;
+    const bool found = findDigiDollarRequest(address, entry);
+    m_currentLabel = found ? entry.recipient.label : QString{};
+    m_currentAmount = found && entry.recipient.amount > 0 ? FormatDigiDollarRequestAmount(entry.recipient.amount) : QString{};
+    m_currentMessage = found ? entry.recipient.message : QString{};
     if (m_addressEdit) {
         m_addressEdit->setText(address);
     }
@@ -782,6 +833,7 @@ void DigiDollarReceiveWidget::onEditRequestClicked()
 
 void DigiDollarReceiveWidget::populateRecentRequests()
 {
+    const QString selected_address = addressFromRow(selectedRow());
     // Clear existing table entries first
     m_requestsTable->setRowCount(0);
 
@@ -793,11 +845,9 @@ void DigiDollarReceiveWidget::populateRecentRequests()
 
     // Load DD addresses directly from wallet storage (not from RecentRequestsTableModel,
     // which now filters out DD addresses to keep DGB and DD systems separate)
-    std::vector<std::string> requests = m_walletModel->wallet().getAddressReceiveRequests();
+    LogPrint(BCLog::QT, "DigiDollarReceiveWidget: Loading DD requests from %d total wallet requests\n", (int)m_cachedRequests.size());
 
-    LogPrint(BCLog::QT, "DigiDollarReceiveWidget: Loading DD requests from %d total wallet requests\n", (int)requests.size());
-
-    for (const std::string& requestStr : requests) {
+    for (const std::string& requestStr : m_cachedRequests) {
         // Deserialize the entry
         std::vector<uint8_t> data(requestStr.begin(), requestStr.end());
         DataStream ss{data};
@@ -845,6 +895,12 @@ void DigiDollarReceiveWidget::populateRecentRequests()
     } else {
         m_requestsTable->setVisible(true);
         m_noRequestsLabel->setVisible(false);
+    }
+    for (int row = 0; row < m_requestsTable->rowCount(); ++row) {
+        if (!selected_address.isEmpty() && addressFromRow(row) == selected_address) {
+            m_requestsTable->selectRow(row);
+            break;
+        }
     }
 }
 
@@ -978,13 +1034,16 @@ bool DigiDollarReceiveWidget::getSelectedRequest(RecentRequestEntry& entry) cons
     return findDigiDollarRequest(addressFromRow(selectedRow()), entry);
 }
 
-bool DigiDollarReceiveWidget::findDigiDollarRequest(const QString& address, RecentRequestEntry& entry) const
+bool DigiDollarReceiveWidget::findDigiDollarRequest(const QString& address, RecentRequestEntry& entry, bool read_wallet) const
 {
     if (!m_walletModel || address.isEmpty() || !IsCurrentNetworkDigiDollarAddress(address)) {
         return false;
     }
 
-    for (const std::string& requestStr : m_walletModel->wallet().getAddressReceiveRequests()) {
+    // Selection, copying and opening a dialog must use the displayed snapshot,
+    // without waiting for a concurrent wallet operation to release cs_wallet.
+    const auto stored = read_wallet ? m_walletModel->wallet().getAddressReceiveRequests() : std::vector<std::string>{};
+    for (const std::string& requestStr : read_wallet ? stored : m_cachedRequests) {
         std::vector<uint8_t> data(requestStr.begin(), requestStr.end());
         DataStream ss{data};
         RecentRequestEntry candidate;
@@ -1002,12 +1061,38 @@ bool DigiDollarReceiveWidget::findDigiDollarRequest(const QString& address, Rece
     return false;
 }
 
+void DigiDollarReceiveWidget::updateCachedRequest(const RecentRequestEntry& entry, bool removed)
+{
+    for (auto it = m_cachedRequests.begin(); it != m_cachedRequests.end(); ++it) {
+        std::vector<uint8_t> data(it->begin(), it->end());
+        DataStream stream{data};
+        RecentRequestEntry cached;
+        try {
+            stream >> cached;
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (cached.id != entry.id || cached.recipient.address != entry.recipient.address) continue;
+        if (removed) {
+            m_cachedRequests.erase(it);
+        } else {
+            DataStream updated{};
+            updated << entry;
+            *it = updated.str();
+            populateRecentRequests();
+        }
+        return;
+    }
+}
+
 bool DigiDollarReceiveWidget::updateDigiDollarRequest(const RecentRequestEntry& entry)
 {
     if (!m_walletModel || entry.id == 0 ||
         !IsCurrentNetworkDigiDollarAddress(entry.recipient.address)) {
         return false;
     }
+    RecentRequestEntry stored;
+    if (!findDigiDollarRequest(entry.recipient.address, stored, true) || stored.id != entry.id) return false;
 
     DataStream ss{};
     ss << entry;
@@ -1015,6 +1100,8 @@ bool DigiDollarReceiveWidget::updateDigiDollarRequest(const RecentRequestEntry& 
     if (!m_walletModel->wallet().setAddressReceiveRequest(request_dest, ToString(entry.id), ss.str())) {
         return false;
     }
+    ++m_requestsRevision;
+    updateCachedRequest(entry, false);
     const CTxDestination address_book_dest = DecodeDigiDollarAddress(entry.recipient.address.toStdString());
     return m_walletModel->wallet().setAddressBook(address_book_dest, entry.recipient.label.toStdString(),
                                                   wallet::AddressPurpose::DIGIDOLLAR);
@@ -1026,8 +1113,15 @@ bool DigiDollarReceiveWidget::removeDigiDollarRequest(const QString& address)
     if (!findDigiDollarRequest(address, entry)) {
         return false;
     }
+    RecentRequestEntry stored;
+    if (!findDigiDollarRequest(address, stored, true) || stored.id != entry.id) return false;
     const CTxDestination dest = DecodeDigiDollarAddress(entry.recipient.address.toStdString());
-    return m_walletModel->wallet().setAddressReceiveRequest(dest, ToString(entry.id), "");
+    const bool removed = m_walletModel->wallet().setAddressReceiveRequest(dest, ToString(entry.id), "");
+    if (removed) {
+        ++m_requestsRevision;
+        updateCachedRequest(entry, true);
+    }
+    return removed;
 }
 
 bool DigiDollarReceiveWidget::editDigiDollarRequest(int row)

@@ -17,6 +17,7 @@
  */
 
 #include <consensus/amount.h>
+#include <util/int128.h>
 #include <consensus/digidollar.h>
 #include <consensus/dca.h>
 #include <consensus/err.h>
@@ -477,16 +478,16 @@ BOOST_AUTO_TEST_CASE(rh21_collateral_ratio_rejects_beyond_max_tier)
 }
 
 // =============================================================================
-// 8. __int128 overflow guards
+// 8. util::int128_t overflow guards
 // =============================================================================
 
 BOOST_AUTO_TEST_CASE(rh21_int128_collateral_calc_max_values)
 {
-    // Verify __int128 arithmetic doesn't overflow with worst-case inputs
+    // Verify util::int128_t arithmetic doesn't overflow with worst-case inputs
     // numerator = ddAmount * COIN * effectiveRatio * 100
     // Max: 10000000 (max mint) * 100000000 (COIN) * 20000 (max ratio*DCA) * 100
     // = 10^7 * 10^8 * 2*10^4 * 10^2 = 2 * 10^21
-    // __int128 max = 1.7 * 10^38 — safe
+    // util::int128_t max = 1.7 * 10^38 — safe
 
     auto regTestParams = CChainParams::RegTest({});
     // Emergency DCA (2.0x) with highest ratio tier (1000%)

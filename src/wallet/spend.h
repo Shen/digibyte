@@ -14,10 +14,14 @@
 #include <optional>
 
 namespace wallet {
+class PaymasterInputReservations;
 /** Get the marginal bytes if spending the specified output from this transaction.
  * Use CoinControl to determine whether to expect signature grinding when calculating the size of the input spend. */
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* pwallet, const CCoinControl* coin_control);
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* pwallet, bool can_grind_r, const CCoinControl* coin_control);
+/** Net DGB fee for transactions known to spend only wallet inputs. */
+std::optional<CAmount> GetWalletFundedFee(const CWallet& wallet, const CTransaction& tx);
+
 struct TxSize {
     int64_t vsize{-1};
     int64_t weight{-1};
@@ -38,6 +42,9 @@ TxSize CalculateMaximumSignedTxSize(const CTransaction& tx, const CWallet* walle
  */
 struct CoinsResult {
     std::map<OutputType, std::vector<COutput>> coins;
+    /** Set when protected Paymaster reserves could not be read. The result is
+     * then deliberately empty: availability is unknown, not zero. */
+    bool paymaster_safety_unavailable{false};
 
     /** Concatenate and return all COutputs as one vector */
     std::vector<COutput> All() const;
@@ -86,6 +93,11 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                            const CCoinControl* coinControl = nullptr,
                            std::optional<CFeeRate> feerate = std::nullopt,
                            const CoinFilterParams& params = {}) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+/** Share one wallet-bound safety observation within a balance/selection scan.
+ * The caller must retain cs_wallet and perform no intervening wallet writes. */
+CoinsResult AvailableCoins(const CWallet& wallet, const CCoinControl* coinControl,
+                           std::optional<CFeeRate> feerate, const CoinFilterParams& params,
+                           PaymasterInputReservations& reservations) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 /**
  * Wrapper function for AvailableCoins which skips the `feerate` and `CoinFilterParams::only_spendable` parameters. Use this function
@@ -218,6 +230,12 @@ struct CreatedTransactionResult
  * @note passing change_pos as -1 will result in setting a random position
  */
 util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const std::vector<CRecipient>& vecSend, int change_pos, const CCoinControl& coin_control, bool sign = true);
+
+/** Only the general shortfall reported by SelectCoins is INSUFFICIENT_FUNDS.
+ * A caller's optional fee ceiling applies to each candidate before signing
+ * or keeping its change destination, including avoid-partial-spends retries. */
+enum class TransactionCreationError { NONE, INSUFFICIENT_FUNDS, FEE_LIMIT, OTHER };
+util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const std::vector<CRecipient>& vecSend, int change_pos, const CCoinControl& coin_control, bool sign, TransactionCreationError& error, std::optional<CAmount> maximum_fee = std::nullopt);
 
 /**
  * Insert additional inputs into the transaction by

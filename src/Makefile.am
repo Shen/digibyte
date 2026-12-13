@@ -167,6 +167,27 @@ DIGIBYTE_CORE_H = \
   digidollar/scripts.h \
   digidollar/txbuilder.h \
   digidollar/validation.h \
+  paymaster/txbuilder.h \
+  paymaster/client.h \
+  paymaster/setup.h \
+  paymaster/help.h \
+  paymaster/types.h \
+  paymaster/conflict.h \
+  paymaster/reservation.h \
+  paymaster/directory.h \
+  paymaster/manager.h \
+  paymaster/transport.h \
+  paymaster/psbt.h \
+  paymaster/recovery.h \
+  paymaster/processing.h \
+  paymaster/provider.h \
+  paymaster/finance.h \
+  paymaster/error.h \
+  paymaster/protocol.h \
+  paymaster/reputation.h \
+  paymaster/sponsorship.h \
+  paymaster/wire.h \
+  paymaster/validation.h \
   external_signer.h \
   flatfile.h \
   headerssync.h \
@@ -323,6 +344,7 @@ DIGIBYTE_CORE_H = \
   util/hash_type.h \
   util/hasher.h \
   util/insert.h \
+  util/int128.h \
   util/macros.h \
   util/message.h \
   util/moneystr.h \
@@ -368,6 +390,10 @@ DIGIBYTE_CORE_H = \
   wallet/receive.h \
   wallet/rpc/util.h \
   wallet/rpc/wallet.h \
+  wallet/rpc/paymaster.h \
+  wallet/rpc/paymaster_internal.h \
+  wallet/rpc/paymaster_results.h \
+  wallet/rpc/paymaster_send.h \
   wallet/salvage.h \
   wallet/scriptpubkeyman.h \
   wallet/spend.h \
@@ -376,6 +402,30 @@ DIGIBYTE_CORE_H = \
   wallet/types.h \
   wallet/wallet.h \
   wallet/walletdb.h \
+  wallet/paymasterpsbt.h \
+  wallet/paymastercheckpoint.h \
+  wallet/paymasterfinance.h \
+  wallet/paymasterfinancecache.h \
+  wallet/paymastermaintenancecache.h \
+  wallet/paymasterapplication.h \
+  wallet/paymasterresults.h \
+  wallet/paymasterclientview.h \
+  wallet/paymasterrecoveryservice.h \
+  wallet/paymasterproviderops.h \
+  wallet/paymasterconfiguration.h \
+  wallet/paymasterintegration.h \
+  wallet/paymasterpool.h \
+  wallet/paymasterclient.h \
+  wallet/paymasterservice.h \
+  wallet/paymasterapplication_internal.h \
+  wallet/paymasteridentity.h \
+  wallet/paymasterprovider.h \
+  wallet/paymasterprovider_internal.h \
+  wallet/paymasterconflicts.h \
+  wallet/paymasterstore.h \
+  wallet/paymastersessionindex.h \
+  wallet/paymasterdb_internal.h \
+  wallet/paymasterstore_internal.h \
   wallet/wallettool.h \
   wallet/walletutil.h \
   walletinitinterface.h \
@@ -473,6 +523,7 @@ libdigibyte_node_a_SOURCES = \
   rpc/mempool.cpp \
   rpc/mining.cpp \
   rpc/net.cpp \
+  rpc/paymaster.cpp \
   rpc/node.cpp \
   rpc/output_script.cpp \
   rpc/rawtransaction.cpp \
@@ -542,11 +593,47 @@ libdigibyte_wallet_a_SOURCES = \
   wallet/rpc/transactions.cpp \
   wallet/rpc/util.cpp \
   wallet/rpc/wallet.cpp \
+  wallet/rpc/paymaster.cpp \
+  wallet/rpc/paymaster_client.cpp \
+  wallet/rpc/paymaster_discovery.cpp \
+  wallet/rpc/paymaster_send.cpp \
+  wallet/rpc/paymaster_processing.cpp \
+  wallet/rpc/paymaster_provider.cpp \
+  wallet/rpc/paymaster_runtime.cpp \
+  wallet/rpc/paymaster_results.cpp \
   wallet/scriptpubkeyman.cpp \
   wallet/spend.cpp \
   wallet/transaction.cpp \
   wallet/wallet.cpp \
   wallet/walletdb.cpp \
+  wallet/paymastercheckpoint.cpp \
+  wallet/paymasterfinance.cpp \
+  wallet/paymasterapplication.cpp \
+  wallet/paymastertransactions.cpp \
+  wallet/paymasterprocessing.cpp \
+  wallet/paymasterclientview.cpp \
+  wallet/paymasterrecoveryservice.cpp \
+  wallet/paymasterproviderops.cpp \
+  wallet/paymasterconfiguration.cpp \
+  wallet/paymasterintegration.cpp \
+  wallet/paymasterpool.cpp \
+  wallet/paymasterclient.cpp \
+  wallet/paymasterservice.cpp \
+  wallet/paymasterdb.cpp \
+  wallet/paymasterdb_capacity.cpp \
+  wallet/paymasterdb_finance.cpp \
+  wallet/paymasterpsbt.cpp \
+  wallet/paymasteridentity.cpp \
+  wallet/paymasterprovider.cpp \
+  wallet/paymasterprovider_finalization.cpp \
+  wallet/paymasterstore.cpp \
+  wallet/paymasterstore_capacity.cpp \
+  wallet/paymasterstore_client.cpp \
+  wallet/paymasterstore_finalization.cpp \
+  wallet/paymasterstore_provider.cpp \
+  wallet/paymasterstore_reconciliation.cpp \
+  wallet/paymasterstore_recovery.cpp \
+  wallet/paymasterstore_reputation.cpp \
   wallet/walletutil.cpp \
   wallet/coinselection.cpp \
   $(DIGIBYTE_CORE_H)
@@ -763,6 +850,25 @@ libdigibyte_common_a_SOURCES = \
   digidollar/scripts.cpp \
   digidollar/txbuilder.cpp \
   digidollar/validation.cpp \
+  paymaster/txbuilder.cpp \
+  paymaster/client.cpp \
+  paymaster/setup.cpp \
+  paymaster/setupview.cpp \
+  paymaster/types.cpp \
+  paymaster/reservation.cpp \
+  paymaster/directory.cpp \
+  paymaster/manager.cpp \
+  paymaster/psbt.cpp \
+  paymaster/recovery.cpp \
+  paymaster/provider.cpp \
+  paymaster/conflict_merkle.cpp \
+  paymaster/finance.cpp \
+  paymaster/provider_policy.cpp \
+  paymaster/protocol.cpp \
+  paymaster/reputation.cpp \
+  paymaster/sponsorship.cpp \
+  paymaster/wire.cpp \
+  paymaster/validation.cpp \
   external_signer.cpp \
   init/common.cpp \
   kernel/chainparams.cpp \
@@ -871,6 +977,8 @@ libdigibyte_cli_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 libdigibyte_cli_a_SOURCES = \
   compat/stdin.h \
   compat/stdin.cpp \
+  paymaster/cli.h \
+  paymaster/cli.cpp \
   rpc/client.cpp \
   $(DIGIBYTE_CORE_H)
 
@@ -928,7 +1036,9 @@ digibyte_cli_LDADD = \
   $(LIBUNIVALUE) \
   $(LIBDIGIBYTE_COMMON) \
   $(LIBDIGIBYTE_UTIL) \
-  $(LIBDIGIBYTE_CRYPTO)
+  $(LIBDIGIBYTE_CONSENSUS) \
+  $(LIBDIGIBYTE_CRYPTO) \
+  $(LIBSECP256K1)
 
 digibyte_cli_LDADD += $(EVENT_LIBS)
 #
@@ -958,10 +1068,13 @@ digibyte_wallet_SOURCES += init/digibyte-wallet.cpp
 digibyte_wallet_CPPFLAGS = $(digibyte_bin_cppflags)
 digibyte_wallet_CXXFLAGS = $(digibyte_bin_cxxflags)
 digibyte_wallet_LDFLAGS = $(digibyte_bin_ldflags)
+# Wallet code needs node symbols, while node RPCs call wallet Paymaster helpers.
+# Rescan the wallet archive after the node archive introduces those references.
 digibyte_wallet_LDADD = \
   $(LIBDIGIBYTE_WALLET_TOOL) \
   $(LIBDIGIBYTE_WALLET) \
   $(LIBDIGIBYTE_NODE) \
+  $(LIBDIGIBYTE_WALLET) \
   $(LIBDIGIBYTE_COMMON) \
   $(LIBDIGIBYTE_UTIL) \
   $(LIBUNIVALUE) \

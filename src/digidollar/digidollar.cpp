@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <util/int128.h>
 #include <digidollar/digidollar.h>
 
 #include <consensus/amount.h>
@@ -96,7 +97,7 @@ CAmount CCollateralPosition::GetCurrentCollateralRatio(CAmount currentPrice) con
     // not fit in a 64-bit money amount, and in 64 bits the multiply would wrap
     // round and report a small or negative ratio for a position that is in
     // fact hugely over-collateralised.
-    const __int128 valueInCents = (static_cast<__int128>(dgbLocked) * currentPrice) / COIN;
+    const util::int128_t valueInCents = (static_cast<util::int128_t>(dgbLocked) * currentPrice) / COIN;
     if (valueInCents <= 0) {
         return 0;
     }
@@ -105,7 +106,7 @@ CAmount CCollateralPosition::GetCurrentCollateralRatio(CAmount currentPrice) con
     // largest amount. That is a ceiling, not the exact figure, and it is the
     // closest true statement available: the position is over-collateralised
     // beyond anything this type can express.
-    const __int128 ratio = (valueInCents * 100) / ddMinted;
+    const util::int128_t ratio = (valueInCents * 100) / ddMinted;
     if (ratio > std::numeric_limits<CAmount>::max()) {
         return std::numeric_limits<CAmount>::max();
     }

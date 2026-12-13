@@ -3,6 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qt/digidollartab.h>
+#include <qt/paymasterwidget.h>
+#include <qt/optionsmodel.h>
+#include <QScrollArea>
+#include <QApplication>
 
 #include <qt/digidollaroverviewwidget.h>
 #include <qt/digidollarreceivewidget.h>
@@ -43,6 +47,7 @@ DigiDollarTab::DigiDollarTab(const PlatformStyle *platformStyle, QWidget *parent
     m_redeemWidget(nullptr),
     m_positionsWidget(nullptr),
     m_transactionsWidget(nullptr),
+    m_paymasterWidget(nullptr),
     m_walletModel(nullptr),
     m_clientModel(nullptr),
     m_platformStyle(platformStyle),
@@ -82,8 +87,13 @@ void DigiDollarTab::setupUI()
     m_receiveWidget = new DigiDollarReceiveWidget();
     m_receiveWidget->setObjectName("receiveWidget");
 
-    m_sendWidget = new DigiDollarSendWidget(m_platformStyle, this);
+    auto* send_scroll = new QScrollArea(m_tabWidget);
+    send_scroll->setObjectName("digiDollarSendPage");
+    send_scroll->setWidgetResizable(true);
+    m_sendWidget = new DigiDollarSendWidget(m_platformStyle, send_scroll);
     m_sendWidget->setObjectName("sendWidget");
+    send_scroll->setWidget(m_sendWidget);
+    ConfigurePaymasterScrollArea(send_scroll, m_sendWidget);
 
     m_mintWidget = new DigiDollarMintWidget(this);
     m_mintWidget->setObjectName("mintWidget");
@@ -97,9 +107,15 @@ void DigiDollarTab::setupUI()
     m_transactionsWidget = new DigiDollarTransactionsWidget(this);
     m_transactionsWidget->setObjectName("transactionsWidget");
 
+    m_paymasterWidget = CreatePaymasterWidget(this);
+    m_paymasterWidget->setObjectName("paymasterWidget");
+    m_paymasterWidget->setProviderBackupRequestHandler([this] {
+        Q_EMIT providerWalletBackupRequested();
+    });
+
     // Add tabs in order: $DD Overview, Send $DD, Receive $DD, Mint $DD, Redeem $DD, $DD Vault, $DD Transactions
     m_tabWidget->addTab(m_overviewWidget, tr("$DD Overview"));
-    m_tabWidget->addTab(m_sendWidget, tr("Send $DD"));
+    m_tabWidget->addTab(send_scroll, tr("Send $DD"));
     m_tabWidget->addTab(m_receiveWidget, tr("Receive $DD"));
     m_tabWidget->addTab(m_mintWidget, tr("Mint $DD"));
     m_tabWidget->addTab(m_redeemWidget, tr("Redeem $DD"));
@@ -186,6 +202,11 @@ void DigiDollarTab::connectSignals()
 
 void DigiDollarTab::setWalletModel(WalletModel* model)
 {
+    if (m_walletModel) disconnect(m_walletModel, &WalletModel::walletViewSelectionChanged, this, nullptr);
+    if (m_walletModel && m_walletModel != model) {
+        disconnect(m_walletModel, &WalletModel::balanceChanged,
+                   this, &DigiDollarTab::updateBalance);
+    }
     m_walletModel = model;
 
     // Pass wallet model to sub-widgets
@@ -203,13 +224,23 @@ void DigiDollarTab::setWalletModel(WalletModel* model)
         m_positionsWidget->setWalletModel(model);
     if (m_transactionsWidget)
         m_transactionsWidget->setWalletModel(model);
+    if (m_paymasterWidget) {
+        // Close operator reviews and invalidate their callbacks on a real
+        // wallet switch, including a switch back to the same live model.
+        const auto select_operator_wallet = [this, model](bool selected) {
+            m_paymasterWidget->setWalletModel(selected ? model : nullptr);
+        };
+        if (model) connect(model, &WalletModel::walletViewSelectionChanged, this, select_operator_wallet);
+        select_operator_wallet(model && model->isWalletViewSelected());
+    }
 
     // Keep the tab's cached DGB/DD balance displays live while the user stays
     // on DigiDollar. The signal's WalletBalances payload is intentionally
     // discarded, and the slot re-reads each child widget's current balance.
     if (m_walletModel) {
         connect(m_walletModel, &WalletModel::balanceChanged,
-                this, &DigiDollarTab::updateBalance);
+                this, &DigiDollarTab::updateBalance,
+                Qt::UniqueConnection);
     }
 
     // Update view when wallet model changes
@@ -235,6 +266,12 @@ void DigiDollarTab::setClientModel(ClientModel* model)
         m_positionsWidget->setClientModel(model);
     if (m_transactionsWidget)
         m_transactionsWidget->setClientModel(model);
+
+    // The constructor cannot determine activation before ClientModel exists.
+    // Waiting for the five-second activation timer left a newly opened wallet
+    // showing placeholder or empty DD pages even when activation was already
+    // complete. Evaluate it immediately once the node interface is available.
+    checkActivationStatus();
 }
 
 bool DigiDollarTab::handleInvoiceLink(const QString& uri)
@@ -251,21 +288,123 @@ bool DigiDollarTab::handleInvoiceLink(const QString& uri)
 
 void DigiDollarTab::updateView()
 {
-    // Update all sub-widgets
-    if (m_overviewWidget)
-        m_overviewWidget->updateView();
-    if (m_receiveWidget)
-        m_receiveWidget->updateView();
-    if (m_sendWidget)
-        m_sendWidget->updateView();
-    if (m_mintWidget)
-        m_mintWidget->updateView();
-    if (m_redeemWidget)
-        m_redeemWidget->updateView();
-    if (m_positionsWidget)
-        m_positionsWidget->updateView();
-    if (m_transactionsWidget)
-        m_transactionsWidget->updateView();
+    // Some child refreshes need wallet or RPC locks. Refreshing every hidden
+    // page made navigation wait behind unrelated history work. Queue the
+    // selected page instead: this also guarantees that its own isVisible()
+    // guard observes the final QStackedWidget/QTabWidget state.
+    scheduleCurrentPageRefresh();
+}
+
+void DigiDollarTab::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    scheduleCurrentPageRefresh();
+}
+
+void DigiDollarTab::scheduleCurrentPageRefresh()
+{
+    if (m_currentPageRefreshScheduled || !isVisible()) return;
+
+    m_currentPageRefreshScheduled = true;
+    QTimer::singleShot(0, this, [this] {
+        m_currentPageRefreshScheduled = false;
+        if (!isVisible() || !m_stackedWidget ||
+            m_stackedWidget->currentWidget() != m_tabWidget) {
+            return;
+        }
+        refreshCurrentPage();
+    });
+}
+
+void DigiDollarTab::refreshCurrentPage()
+{
+    if (!m_tabWidget) return;
+
+    switch (m_tabWidget->currentIndex()) {
+    case 0: // Overview
+        if (m_overviewWidget) m_overviewWidget->updateView();
+        break;
+    case 1: // Send
+        if (m_sendWidget) m_sendWidget->updateView();
+        break;
+    case 2: // Receive
+        if (m_receiveWidget) m_receiveWidget->updateView();
+        break;
+    case 3: // Mint
+        if (m_mintWidget) m_mintWidget->updateView();
+        break;
+    case 4: // Redeem
+        if (m_redeemWidget) m_redeemWidget->updateView();
+        break;
+    case 5: // Vault
+        if (m_positionsWidget) m_positionsWidget->updateView();
+        break;
+    case 6: // Transactions
+        if (m_transactionsWidget) m_transactionsWidget->updateView();
+        break;
+    case 7: // Paymaster Network
+        if (m_paymasterWidget) m_paymasterWidget->refreshStatus();
+        break;
+    default:
+        break;
+    }
+}
+
+void DigiDollarTab::setPaymasterLiquidityStatusForTesting(
+    const UniValue& status)
+{
+    if (m_paymasterWidget) {
+        m_paymasterWidget->setLiquidityStatusForTesting(status);
+    }
+}
+
+void DigiDollarTab::setPaymasterLiquidityPoolForTesting(
+    const UniValue& pool_info)
+{
+    if (m_paymasterWidget) {
+        m_paymasterWidget->setLiquidityPoolForTesting(pool_info);
+    }
+}
+
+void DigiDollarTab::setPaymasterReadinessStatusForTesting(
+    const UniValue& status)
+{
+    if (m_paymasterWidget) {
+        m_paymasterWidget->setReadinessStatusForTesting(status);
+    }
+}
+
+void DigiDollarTab::setPaymasterMutationSnapshotsAvailableForTesting(
+    bool provider_info, bool provider_safety, bool liquidity)
+{
+    if (m_paymasterWidget) {
+        m_paymasterWidget->setMutationSnapshotsAvailableForTesting(
+            provider_info, provider_safety, liquidity);
+    }
+}
+
+void DigiDollarTab::setPaymasterStartResultForTesting(
+    const UniValue& result)
+{
+    if (m_paymasterWidget) {
+        m_paymasterWidget->setStartResultForTesting(result);
+    }
+}
+
+void DigiDollarTab::setPaymasterRpcExecutorForTesting(
+    PaymasterRpcExecutorForTesting executor)
+{
+    if (m_paymasterWidget) {
+        m_paymasterWidget->setRpcExecutorForTesting(std::move(executor));
+    }
+}
+
+void DigiDollarTab::setPaymasterFinanceExportFilenameForTesting(
+    const QString& filename)
+{
+    if (m_paymasterWidget) {
+        m_paymasterWidget->setFinanceExportFilenameForTesting(filename);
+    }
 }
 
 void DigiDollarTab::incomingDDTransaction(const QString& date, const QString& amount,
@@ -282,75 +421,70 @@ void DigiDollarTab::incomingDDTransaction(const QString& date, const QString& am
 
 void DigiDollarTab::updateBalance()
 {
-    if (m_overviewWidget)
-        m_overviewWidget->updateBalance();
-    if (m_sendWidget)
-        m_sendWidget->updateBalance();
-    if (m_mintWidget)
-        m_mintWidget->updateBalance();
-    if (m_redeemWidget)
-        m_redeemWidget->updateBalance();
-}
+    if (!isVisible() || !m_tabWidget) return;
 
-void DigiDollarTab::updateOraclePrice()
-{
-    if (m_overviewWidget)
-        m_overviewWidget->updateOraclePrice();
-    if (m_sendWidget)
-        m_sendWidget->updateOraclePrice();
-    if (m_mintWidget)
-        m_mintWidget->updateOraclePrice();
-}
-
-void DigiDollarTab::updateSystemHealth()
-{
-    if (m_overviewWidget)
-        m_overviewWidget->updateSystemHealth();
-}
-
-void DigiDollarTab::updatePositions()
-{
-    if (m_positionsWidget)
-        m_positionsWidget->updatePositions();
-    if (m_redeemWidget)
-        m_redeemWidget->updatePositions();
-}
-
-void DigiDollarTab::onTabChanged(int index)
-{
-    // Update the active tab when switching
-    switch (index) {
-    case 0: // Overview
-        if (m_overviewWidget)
-            m_overviewWidget->updateView();
+    // The Mint balance comes from WalletModel's already cached DGB balance and
+    // is safe to keep current while hidden. DD balance queries may acquire
+    // cs_wallet, so perform those only for the page the user can see.
+    if (m_mintWidget) m_mintWidget->updateBalance();
+    switch (m_tabWidget->currentIndex()) {
+    case 0:
+        if (m_overviewWidget) m_overviewWidget->updateBalance();
         break;
-    case 1: // Send
-        if (m_sendWidget)
-            m_sendWidget->updateView();
+    case 1:
+        if (m_sendWidget) m_sendWidget->updateBalance();
         break;
-    case 2: // Receive
-        if (m_receiveWidget)
-            m_receiveWidget->updateView();
-        break;
-    case 3: // Mint
-        if (m_mintWidget)
-            m_mintWidget->updateView();
-        break;
-    case 4: // Redeem
-        if (m_redeemWidget)
-            m_redeemWidget->updateView();
-        break;
-    case 5: // Vault
-        if (m_positionsWidget)
-            m_positionsWidget->updateView();
-        break;
-    case 6: // Transactions
-        if (m_transactionsWidget)
-            m_transactionsWidget->updateView();
+    case 4:
+        if (m_redeemWidget) m_redeemWidget->updateBalance();
         break;
     default:
         break;
     }
+}
+
+void DigiDollarTab::updateOraclePrice()
+{
+    if (!isVisible() || !m_tabWidget) return;
+    switch (m_tabWidget->currentIndex()) {
+    case 0:
+        if (m_overviewWidget) m_overviewWidget->updateOraclePrice();
+        break;
+    case 1:
+        if (m_sendWidget) m_sendWidget->updateOraclePrice();
+        break;
+    case 3:
+        if (m_mintWidget) m_mintWidget->updateOraclePrice();
+        break;
+    default:
+        break;
+    }
+}
+
+void DigiDollarTab::updateSystemHealth()
+{
+    if (isVisible() && m_tabWidget && m_tabWidget->currentIndex() == 0 && m_overviewWidget) {
+        m_overviewWidget->updateSystemHealth();
+    }
+}
+
+void DigiDollarTab::updatePositions()
+{
+    if (!isVisible() || !m_tabWidget) return;
+    if (m_tabWidget->currentIndex() == 5 && m_positionsWidget) {
+        m_positionsWidget->updatePositions();
+    } else if (m_tabWidget->currentIndex() == 4 && m_redeemWidget) {
+        m_redeemWidget->updatePositions();
+    }
+}
+
+void DigiDollarTab::onTabChanged(int index)
+{
+    Q_UNUSED(index);
+    // currentChanged is emitted before the newly selected child necessarily
+    // reports isVisible(). A queued refresh avoids losing the request and
+    // prevents the five-second child timers from becoming the accidental
+    // first-load mechanism.
+    scheduleCurrentPageRefresh();
 }
 
 void DigiDollarTab::setPrivacy(bool privacy)
@@ -370,6 +504,18 @@ void DigiDollarTab::setPrivacy(bool privacy)
         m_positionsWidget->setPrivacy(privacy);
     if (m_transactionsWidget)
         m_transactionsWidget->setPrivacy(privacy);
+    if (m_paymasterWidget)
+        m_paymasterWidget->setPrivacy(privacy);
+}
+
+void DigiDollarTab::setPaymasterOperatorVisible(bool visible)
+{
+    const int index = m_tabWidget->indexOf(m_paymasterWidget);
+    if (visible && index < 0) {
+        m_tabWidget->addTab(m_paymasterWidget, tr("Paymaster Network"));
+    } else if (!visible && index >= 0) {
+        m_tabWidget->removeTab(index);
+    }
 }
 
 void DigiDollarTab::onRedeemRequested(const QString &positionId)
@@ -410,10 +556,9 @@ void DigiDollarTab::checkActivationStatus()
         m_activated = true;
         m_stackedWidget->setCurrentIndex(1); // Show DD tabs
         if (m_activationTimer) m_activationTimer->stop();
-        // Trigger initial data load
-        updateBalance();
-        updateOraclePrice();
-        updatePositions();
+        // The tab page becomes visible only after the stack transition. Queue
+        // its complete initial load instead of issuing child updates too early.
+        scheduleCurrentPageRefresh();
         return;
     }
 

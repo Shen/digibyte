@@ -38,6 +38,9 @@
 #include <oracle/musig2_messages.h>
 #include <oracle/musig2_session.h>
 #include <oracle/node.h>
+#include <paymaster/manager.h>
+#include <paymaster/validation.h>
+#include <paymaster/wire.h>
 #include <random.h>
 
 #include <secp256k1_musig.h>
@@ -62,6 +65,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <typeinfo>
 
 /** Headers download timeout.
@@ -278,6 +282,16 @@ struct Peer {
 
     /** Whether this peer supports Dandelion++ privacy protocol */
     std::atomic<bool> fSupportsDandelion{false};
+    std::atomic<bool> m_paymaster_negotiated{false};
+    std::optional<DigiDollar::Paymaster::ChannelChallenge> m_paymaster_challenge
+        GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    int64_t m_last_getpaymasters GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
+    /** One byte budget for every PMANNOUNCE sent to this peer, whether
+     * relayed, locally published or answering GETPMASTERS. */
+    DigiDollar::Paymaster::DirectRateBucket m_paymaster_announcement_budget
+        GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
+            DigiDollar::Paymaster::MAX_ANNOUNCEMENT_BYTES_PER_PEER_PER_WINDOW,
+            DigiDollar::Paymaster::PAYMASTER_RATE_WINDOW_SECONDS};
 
     struct TxRelay {
         mutable RecursiveMutex m_bloom_filter_mutex;
@@ -545,6 +559,12 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_recent_confirmed_transactions_mutex, !m_most_recent_block_mutex, !m_headers_presync_mutex, g_msgproc_mutex);
     bool SendMessages(CNode* pto) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_recent_confirmed_transactions_mutex, !m_most_recent_block_mutex, g_msgproc_mutex);
+
+    /** The single Paymaster gossip path: a bounded random subset of negotiated
+     * gossip peers, each charged against its shared announcement byte budget. */
+    void RelayPaymasterAnnouncement(const DigiDollar::Paymaster::Announcement& announcement,
+                                    std::optional<NodeId> source)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
 
     /** Implement PeerManager */
     void StartScheduledTasks(CScheduler& scheduler) override;
@@ -1188,6 +1208,23 @@ static bool IsOracleP2PActive(const ChainstateManager& chainman)
            DigiDollar::IsDigiDollarEnabled(tip, chainman);
 }
 
+/** Paymaster transport is available only after the shared DigiDollar gate. */
+static bool IsPaymasterP2PActive(const ChainstateManager& chainman)
+{
+    const CBlockIndex* tip =
+        WITH_LOCK(::cs_main, return chainman.ActiveChain().Tip());
+    return DigiDollar::IsDigiDollarEnabled(tip, chainman);
+}
+
+/** Paymaster discovery gossip uses ordinary full-relay connections only.
+ * Block-relay-only connections must stay indistinguishable from ordinary
+ * block relay; feeler and addr-fetch connections are too short-lived. */
+static bool CanCarryPaymasterGossip(const CNode& node)
+{
+    return !node.IsPaymasterDirectConn() && !node.IsBlockOnlyConn() &&
+           !node.IsFeelerConn() && !node.IsAddrFetchConn();
+}
+
 /** Whether this peer can serve us blocks. */
 static bool CanServeBlocks(const Peer& peer)
 {
@@ -1567,6 +1604,9 @@ void PeerManagerImpl::PushNodeVersion(CNode& pnode, const Peer& peer)
             my_services, CNetAddr::V1(CService{}), // Together the pre-version-31402 serialization of CAddress "addrMe" (without nTime)
             nonce, strSubVersion, nNodeStartingHeight, tx_relay));
 
+    if (pnode.IsPaymasterDirectConn()) {
+        return;
+    }
     if (fLogIPs) {
         LogPrint(BCLog::NET, "send version message: version %d, blocks=%d, them=%s, txrelay=%d, peer=%d\n", PROTOCOL_VERSION, nNodeStartingHeight, addr_you.ToStringAddrPort(), tx_relay, nodeid);
     } else {
@@ -1947,6 +1987,7 @@ void PeerManagerImpl::ReattemptInitialBroadcast(CScheduler& scheduler)
 void PeerManagerImpl::FinalizeNode(const CNode& node)
 {
     NodeId nodeid = node.GetId();
+    if (m_opts.paymaster) m_opts.paymaster->ForgetDirectPeer(nodeid);
     int misbehavior{0};
     {
     LOCK(cs_main);
@@ -3850,7 +3891,18 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 {
     AssertLockHeld(g_msgproc_mutex);
 
-    LogPrint(BCLog::NET, "received: %s (%u bytes) peer=%d\n", SanitizeString(msg_type), vRecv.size(), pfrom.GetId());
+    if (pfrom.IsPaymasterDirectConn() &&
+        !pfrom.m_direct_message_rate.Consume(1, DigiDollar::Paymaster::DirectNow())) {
+        pfrom.fDisconnect = true;
+        return;
+    }
+    const bool paymaster_private_transport{
+        pfrom.IsPaymasterDirectConn() ||
+        NetMsgType::IsPaymasterDirectMessage(msg_type)};
+    if (!paymaster_private_transport) {
+        LogPrint(BCLog::NET, "received: %s (%u bytes) peer=%d\n",
+                 SanitizeString(msg_type), vRecv.size(), pfrom.GetId());
+    }
 
     PeerRef peer = GetPeerRef(pfrom.GetId());
     if (peer == nullptr) return;
@@ -3938,12 +3990,27 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
         const CNetMsgMaker msg_maker(greatest_common_version);
 
-        if (greatest_common_version >= WTXID_RELAY_VERSION) {
+        // Identify an outbound dedicated socket before VERACK so the accepting
+        // peer can mark its half as isolated before normal post-handshake relay
+        // setup would run.
+        if (pfrom.IsPaymasterConn()) {
+            if (!m_opts.paymaster || !m_opts.paymaster->Enabled() ||
+                !IsPaymasterP2PActive(m_chainman)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            m_connman.PushMessage(&pfrom, msg_maker.Make(
+                NetMsgType::SENDPMASTERS,
+                DigiDollar::Paymaster::PROTOCOL_VERSION,
+                DigiDollar::Paymaster::CAP_DIRECT_CONNECTION | DigiDollar::Paymaster::CAP_CHANNEL_AUTH));
+        }
+
+        if (!pfrom.IsPaymasterDirectConn() && greatest_common_version >= WTXID_RELAY_VERSION) {
             m_connman.PushMessage(&pfrom, msg_maker.Make(NetMsgType::WTXIDRELAY));
         }
 
         // Signal ADDRv2 support (BIP155).
-        if (greatest_common_version >= 70018) {
+        if (!pfrom.IsPaymasterDirectConn() && greatest_common_version >= 70018) {
             // BIP155 defines addrv2 and sendaddrv2 for all protocol versions, but some
             // implementations reject messages they don't know. As a courtesy, don't send
             // it to nodes with a version before 70018, as no software is known to support
@@ -3966,7 +4033,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // - fRelay=true (the peer wishes to receive transaction announcements)
         //   or we're offering NODE_BLOOM to this peer. NODE_BLOOM means that
         //   the peer may turn on transaction relay later.
-        if (!pfrom.IsBlockOnlyConn() &&
+        if (!pfrom.IsPaymasterDirectConn() &&
+            !pfrom.IsBlockOnlyConn() &&
             !pfrom.IsFeelerConn() &&
             (fRelay || (peer->m_our_services & NODE_BLOOM))) {
             auto* const tx_relay = peer->SetTxRelay();
@@ -4006,7 +4074,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         {
             LOCK(cs_main);
             CNodeState* state = State(pfrom.GetId());
-            state->fPreferredDownload = (!pfrom.IsInboundConn() || pfrom.HasPermission(NetPermissionFlags::NoBan)) && !pfrom.IsAddrFetchConn() && CanServeBlocks(*peer);
+            state->fPreferredDownload = !pfrom.IsPaymasterDirectConn() &&
+                                        (!pfrom.IsInboundConn() || pfrom.HasPermission(NetPermissionFlags::NoBan)) &&
+                                        !pfrom.IsAddrFetchConn() && CanServeBlocks(*peer);
             m_num_preferred_download_peers += state->fPreferredDownload;
         }
 
@@ -4014,7 +4084,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // to decide whether to send GETADDR, so that we don't send it to
         // inbound or outbound block-relay-only peers.
         bool send_getaddr{false};
-        if (!pfrom.IsInboundConn()) {
+        if (!pfrom.IsInboundConn() && !pfrom.IsPaymasterDirectConn()) {
             send_getaddr = SetupAddressRelay(pfrom, *peer);
         }
         if (send_getaddr) {
@@ -4031,7 +4101,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             peer->m_addr_token_bucket += MAX_ADDR_TO_SEND;
         }
 
-        if (!pfrom.IsInboundConn()) {
+        if (!pfrom.IsInboundConn() && !pfrom.IsPaymasterDirectConn()) {
             // For non-inbound connections, we update the addrman to record
             // connection success so that addrman will have an up-to-date
             // notion of which peers are online and available.
@@ -4054,14 +4124,16 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             remoteAddr = ", peeraddr=" + pfrom.addr.ToStringAddrPort();
 
         const auto mapped_as{m_connman.GetMappedAS(pfrom.addr)};
-        LogPrint(BCLog::NET, "receive version message: %s: version %d, blocks=%d, us=%s, txrelay=%d, peer=%d%s%s\n",
-                  cleanSubVer, pfrom.nVersion,
-                  peer->m_starting_height, addrMe.ToStringAddrPort(), fRelay, pfrom.GetId(),
-                  remoteAddr, (mapped_as ? strprintf(", mapped_as=%d", mapped_as) : ""));
+        if (!pfrom.IsPaymasterDirectConn()) {
+            LogPrint(BCLog::NET, "receive version message: %s: version %d, blocks=%d, us=%s, txrelay=%d, peer=%d%s%s\n",
+                      cleanSubVer, pfrom.nVersion,
+                      peer->m_starting_height, addrMe.ToStringAddrPort(), fRelay, pfrom.GetId(),
+                      remoteAddr, (mapped_as ? strprintf(", mapped_as=%d", mapped_as) : ""));
+        }
 
         int64_t nTimeOffset = nTime - GetTime();
         pfrom.nTimeOffset = nTimeOffset;
-        if (!pfrom.IsInboundConn()) {
+        if (!pfrom.IsInboundConn() && !pfrom.IsPaymasterDirectConn()) {
             // Don't use timedata samples from inbound peers to make it
             // harder for others to tamper with our adjusted time.
             AddTimeData(pfrom.addr, nTimeOffset);
@@ -4090,15 +4162,28 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
     // At this point, the outgoing message serialization version can't change.
     const CNetMsgMaker msgMaker(pfrom.GetCommonVersion());
 
+    // The accepting peer can send these ordinary feature-negotiation messages
+    // before it learns that our outbound socket is Paymaster-only. They carry
+    // no application data and need no response on the isolated connection.
+    if (pfrom.IsPaymasterDirectConn() && !pfrom.fSuccessfullyConnected &&
+        (msg_type == NetMsgType::WTXIDRELAY || msg_type == NetMsgType::SENDADDRV2 ||
+         msg_type == NetMsgType::SENDTXRCNCL)) {
+        return;
+    }
+
     if (msg_type == NetMsgType::VERACK) {
         if (pfrom.fSuccessfullyConnected) {
-            LogPrint(BCLog::NET, "ignoring redundant verack message from peer=%d\n", pfrom.GetId());
+            if (!paymaster_private_transport) {
+                LogPrint(BCLog::NET, "ignoring redundant verack message from peer=%d\n", pfrom.GetId());
+            }
             return;
         }
 
+        const bool paymaster_direct{pfrom.IsPaymasterDirectConn()};
         // Log succesful connections unconditionally for outbound, but not for inbound as those
         // can be triggered by an attacker at high rate.
-        if (!pfrom.IsInboundConn() || LogAcceptCategory(BCLog::NET, BCLog::Level::Debug)) {
+        if (!paymaster_direct &&
+            (!pfrom.IsInboundConn() || LogAcceptCategory(BCLog::NET, BCLog::Level::Debug))) {
             const auto mapped_as{m_connman.GetMappedAS(pfrom.addr)};
             LogPrintf("New %s %s peer connected: version: %d, blocks=%d, peer=%d%s%s\n",
                       pfrom.ConnectionTypeAsString(),
@@ -4109,7 +4194,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             LogPrintf("DEBUG: VERACK processing started for peer=%d\n", pfrom.GetId());
         }
 
-        if (pfrom.GetCommonVersion() >= SHORT_IDS_BLOCKS_VERSION) {
+        if (!paymaster_direct && pfrom.GetCommonVersion() >= SHORT_IDS_BLOCKS_VERSION) {
             // Tell our peer we are willing to provide version 2 cmpctblocks.
             // However, we do not request new block announcements using
             // cmpctblock messages.
@@ -4141,12 +4226,20 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                        tx_relay->m_next_inv_send_time == 0s));
         }
 
+        if (pfrom.IsPaymasterDirectConn() &&
+            (pfrom.m_transport->GetInfo().transport_type != TransportProtocolType::V2 ||
+             (pfrom.m_paymaster_listener && !pfrom.m_paymaster_direct))) {
+            pfrom.fDisconnect = true;
+            return;
+        }
         pfrom.fSuccessfullyConnected = true;
-        LogPrintf("DEBUG: VERACK processing completed successfully for peer=%d\n", pfrom.GetId());
+        if (!paymaster_direct) {
+            LogPrintf("DEBUG: VERACK processing completed successfully for peer=%d\n", pfrom.GetId());
+        }
 
         // Request oracle data from new peer for discovery
         // This enables newly connected/restarted nodes to catch up on oracle prices
-        {
+        if (!paymaster_direct) {
             int chain_height = m_chainman.ActiveChain().Height();
             if (IsOracleP2PActive(m_chainman)) {
                 int32_t current_epoch = GetCurrentEpoch(chain_height);
@@ -4160,11 +4253,391 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
 
         // Schedule Dandelion discovery message if Dandelion is enabled and peer can relay transactions
-        if (gArgs.GetBoolArg("-dandelion", DEFAULT_DANDELION) && pfrom.m_relays_txs) {
+        if (!paymaster_direct && gArgs.GetBoolArg("-dandelion", DEFAULT_DANDELION) && pfrom.m_relays_txs) {
             pfrom.m_send_dandelion_discovery = true;
             LogPrint(BCLog::DANDELION, "Scheduling Dandelion discovery after VERACK for peer=%d\n", pfrom.GetId());
         }
+
+        // The outbound Paymaster half advertised before VERACK. Send the
+        // ordinary capability advertisement, or acknowledge an inbound direct
+        // marker, only once here.
+        if (!pfrom.IsPaymasterConn() && m_opts.paymaster && m_opts.paymaster->Enabled() &&
+            (pfrom.IsPaymasterDirectConn() || CanCarryPaymasterGossip(pfrom))) {
+            if (IsPaymasterP2PActive(m_chainman)) {
+                m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::SENDPMASTERS,
+                                                           DigiDollar::Paymaster::PROTOCOL_VERSION,
+                                                           pfrom.IsPaymasterDirectConn()
+                                                               ? DigiDollar::Paymaster::CAP_CHANNEL_AUTH : uint32_t{0}));
+            }
+        }
         
+        return;
+    }
+
+    if (pfrom.IsPaymasterDirectConn() &&
+        !NetMsgType::IsPaymasterConnectionMessage(msg_type)) {
+        LogPrint(BCLog::NET,
+                 "disconnecting isolated Paymaster connection for a disallowed message\n");
+        pfrom.fDisconnect = true;
+        return;
+    }
+
+    // Paymaster P2P handling is split into three trust levels: capability
+    // negotiation, relayed signed announcements, and BIP324-only direct
+    // session traffic. Never promote an ordinary outbound relay connection to
+    // a direct channel based solely on peer-supplied capability bits.
+    if (msg_type == NetMsgType::SENDPMASTERS) {
+        uint16_t version{0};
+        uint32_t capabilities{0};
+        vRecv >> version >> capabilities;
+        if (!vRecv.empty() || version != DigiDollar::Paymaster::PROTOCOL_VERSION ||
+            !m_opts.paymaster || !m_opts.paymaster->Enabled() ||
+            !IsPaymasterP2PActive(m_chainman)) return;
+        if ((capabilities & ~(DigiDollar::Paymaster::CAP_DIRECT_CONNECTION |
+                              DigiDollar::Paymaster::CAP_CHANNEL_AUTH)) != 0) return;
+        // Never negotiate gossip on a block-relay-only, feeler or addr-fetch
+        // connection, so the remote peer cannot use it to classify the link.
+        if (!pfrom.IsPaymasterDirectConn() && !CanCarryPaymasterGossip(pfrom)) return;
+        if (peer->m_paymaster_negotiated) return; // Never renew negotiation deadlines.
+        if (pfrom.m_paymaster_listener &&
+            capabilities != (DigiDollar::Paymaster::CAP_DIRECT_CONNECTION |
+                             DigiDollar::Paymaster::CAP_CHANNEL_AUTH)) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        if (pfrom.IsPaymasterConn() && capabilities != DigiDollar::Paymaster::CAP_CHANNEL_AUTH) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        if (!pfrom.IsPaymasterDirectConn() && capabilities == DigiDollar::Paymaster::CAP_CHANNEL_AUTH) return;
+        if ((capabilities & DigiDollar::Paymaster::CAP_DIRECT_CONNECTION) != 0) {
+            // Only the accepting half can be reclassified. An ordinary
+            // outbound peer cannot turn an existing relay connection into a
+            // direct paymaster channel by advertising this capability.
+            if (!pfrom.IsInboundConn()) return;
+            if (!pfrom.m_paymaster_listener ||
+                pfrom.m_transport->GetInfo().transport_type != TransportProtocolType::V2 ||
+                (m_chainparams.GetChainType() == ChainType::MAIN && m_opts.capture_messages)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            // Capability bits are not admission authority. Keep the handshake
+            // permit until a bounded, locally routed application request.
+            pfrom.MarkAsPaymasterDirect();
+        }
+        peer->m_paymaster_negotiated = true;
+        pfrom.m_direct_negotiated_at = DigiDollar::Paymaster::DirectNow();
+        // For direct channels this cross-thread flag becomes true only after
+        // the selected provider authenticates the actual BIP324 session.
+        pfrom.m_paymaster_negotiated = !pfrom.IsPaymasterDirectConn();
+        if (!pfrom.IsPaymasterDirectConn()) {
+            m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::GETPMASTERS, uint16_t{16}));
+        }
+        return;
+    }
+
+    if (msg_type == NetMsgType::GETPMASTERS) {
+        uint16_t requested{0};
+        vRecv >> requested;
+        const int64_t now = GetTime();
+        // Directory data is served only after the ordinary handshake completed.
+        if (!vRecv.empty() || !pfrom.fSuccessfullyConnected ||
+            !peer->m_paymaster_negotiated || !m_opts.paymaster ||
+            !IsPaymasterP2PActive(m_chainman) ||
+            requested == 0 ||
+            DigiDollar::Paymaster::SaturatingAddSeconds(peer->m_last_getpaymasters, 60) > now) return;
+        peer->m_last_getpaymasters = now;
+        requested = std::min<uint16_t>(requested, 16);
+        const uint64_t rotation{
+            pfrom.nKeyedNetGroup + static_cast<uint64_t>(now / 60)};
+        const auto announcements = m_opts.paymaster->GetDirectory().List(
+            now, requested, rotation);
+        for (const auto& announcement : announcements) {
+            if (!peer->m_paymaster_announcement_budget.Consume(
+                    GetSerializeSize(announcement, PROTOCOL_VERSION), now)) break;
+            m_connman.PushMessage(
+                &pfrom, msgMaker.Make(NetMsgType::PMANNOUNCE, announcement));
+        }
+        return;
+    }
+
+    if (msg_type == NetMsgType::PMANNOUNCE) {
+        if (!pfrom.fSuccessfullyConnected || !peer->m_paymaster_negotiated || !m_opts.paymaster ||
+            !IsPaymasterP2PActive(m_chainman) ||
+            vRecv.size() > DigiDollar::Paymaster::MAX_ANNOUNCEMENT_BYTES) return;
+        const int64_t now = GetTime();
+        DigiDollar::Paymaster::Announcement announcement;
+        vRecv >> announcement;
+        if (!vRecv.empty()) return;
+        // Store and relay only the canonical witness-free encoding.
+        DigiDollar::Paymaster::NormalizeAnnouncementTransport(announcement);
+        const DigiDollar::Paymaster::PaymasterId provider_id{
+            DigiDollar::Paymaster::GetPaymasterId(announcement.identity_key)};
+        // A signed announcement arrives over several relay paths. Drop stale
+        // or exact sequence duplicates before charging any window and before
+        // the identity-signature check, so honest relay copies cannot starve
+        // new announcements. This check can only reject and changes no state,
+        // so it is safe before authentication.
+        if (!m_opts.paymaster->GetDirectory().AcceptsSequence(
+                provider_id, announcement.sequence)) return;
+        // Before the signature check only the sender's own peer and netgroup
+        // windows are charged; unsigned garbage cannot exhaust a shared window.
+        if (!m_opts.paymaster->AdmitAnnouncementTransport(
+                pfrom.GetId(), pfrom.nKeyedNetGroup, now)) return;
+        std::string error;
+        if (!DigiDollar::Paymaster::ValidateAnnouncementEnvelope(
+                announcement, m_chainparams.GenesisBlock().GetHash(), now, error,
+                m_chainparams.GetChainType() == ChainType::REGTEST)) {
+            // Relays forward the exact signed encoding, so a bad identity
+            // signature is never honest traffic.
+            if (error == "PAYMASTER_INVALID_ANNOUNCEMENT_SIGNATURE") pfrom.fDisconnect = true;
+            return;
+        }
+        // The shared windows are charged only for a verified identity, and an
+        // identity already listed renews from its own window. Both precede the
+        // substantially more expensive chainstate/control-proof work.
+        const bool renewal{m_opts.paymaster->GetDirectory().Contains(provider_id)};
+        if (!m_opts.paymaster->GetDirectory().AcceptsAdmissionOutpoints(announcement, now) ||
+            !m_opts.paymaster->AdmitAnnouncementProvider(provider_id, renewal, now) ||
+            !DigiDollar::Paymaster::ValidateAdmissionProofs(announcement, m_chainman, error) ||
+            !m_opts.paymaster->GetDirectory().AddValidated(announcement, now)) {
+            return;
+        }
+
+        RelayPaymasterAnnouncement(announcement, pfrom.GetId());
+        return;
+    }
+
+    if (msg_type == NetMsgType::PMAUTHREQ || msg_type == NetMsgType::PMAUTHRESP) {
+        const auto transport = pfrom.m_transport->GetInfo();
+        if (!pfrom.IsPaymasterDirectConn() || !pfrom.fSuccessfullyConnected ||
+            (pfrom.m_paymaster_lease && pfrom.m_paymaster_lease->key.purpose == DigiDollar::Paymaster::DirectPurpose::DIAGNOSTIC) ||
+            !peer->m_paymaster_negotiated || pfrom.m_paymaster_negotiated ||
+            transport.transport_type != TransportProtocolType::V2 || !transport.session_id ||
+            !m_opts.paymaster || !m_opts.paymaster->Enabled() ||
+            !IsPaymasterP2PActive(m_chainman) ||
+            (m_chainparams.GetChainType() == ChainType::MAIN && m_opts.capture_messages)) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        if (msg_type == NetMsgType::PMAUTHREQ) {
+            DigiDollar::Paymaster::ChannelChallenge challenge;
+            if (!pfrom.IsInboundConn() || peer->m_paymaster_challenge ||
+                vRecv.size() != GetSerializeSize(challenge, PROTOCOL_VERSION)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            vRecv >> challenge;
+            // Validate against our cipher's session id, not the peer's claim.
+            // A two-leg decrypting relay has a different id on each leg.
+            if (!vRecv.empty() || !DigiDollar::Paymaster::ValidateChannelChallenge(
+                    challenge, m_chainparams.GenesisBlock().GetHash(), *transport.session_id) ||
+                !m_opts.paymaster->QueueChannelChallenge(pfrom.GetId(), challenge, DigiDollar::Paymaster::DirectNow())) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            peer->m_paymaster_challenge = challenge;
+        } else {
+            DigiDollar::Paymaster::ChannelProof proof;
+            if (pfrom.IsInboundConn() || !peer->m_paymaster_challenge ||
+                !pfrom.m_paymaster_lease || pfrom.m_paymaster_lease->canceled ||
+                vRecv.size() != GetSerializeSize(proof, PROTOCOL_VERSION)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            vRecv >> proof;
+            if (!vRecv.empty() || !DigiDollar::Paymaster::ValidateChannelProof(proof, *peer->m_paymaster_challenge)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            pfrom.m_paymaster_negotiated = true;
+        }
+        return;
+    }
+
+    const bool direct_paymaster_message{NetMsgType::IsPaymasterDirectMessage(msg_type)};
+    if (direct_paymaster_message) {
+        // The client always opens the dedicated connection. Its outbound half
+        // receives provider responses; the provider's inbound half receives
+        // client requests. Reject the opposite direction before deserialization
+        // or shared-inbox admission so it cannot consume protocol capacity.
+        const bool expected_direction{
+            pfrom.IsInboundConn()
+                ? NetMsgType::IsPaymasterDirectRequest(msg_type)
+                : NetMsgType::IsPaymasterDirectResponse(msg_type)};
+        // Direct messages may contain payment metadata and authorization
+        // artifacts, so plaintext V1, capture-enabled mainnet operation, and
+        // over-sized frames fail closed before deserialization.
+        if (!pfrom.IsPaymasterDirectConn() || !pfrom.fSuccessfullyConnected ||
+            !expected_direction ||
+            !peer->m_paymaster_negotiated || !pfrom.m_paymaster_negotiated ||
+            pfrom.m_transport->GetInfo().transport_type != TransportProtocolType::V2 ||
+            (m_chainparams.GetChainType() == ChainType::MAIN && m_opts.capture_messages) ||
+            !m_opts.paymaster || !m_opts.paymaster->Enabled() || vRecv.empty() ||
+            !IsPaymasterP2PActive(m_chainman) ||
+            vRecv.size() > DigiDollar::Paymaster::MAX_DIRECT_MESSAGE_BYTES) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+
+        // This content hash is evidence for the manager's protocol-slot replay
+        // check. Do not reject it in a connection-local raw-message cache:
+        // exact retries must reach semantic idempotency on both the same and a
+        // replacement direct connection.
+        using DigiDollar::Paymaster::DirectAdmissionClass;
+        const auto& lease = pfrom.m_paymaster_lease;
+        if (!pfrom.IsInboundConn() && (!lease || lease->canceled)) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        const DirectAdmissionClass admission = pfrom.IsInboundConn()
+            ? DirectAdmissionClass::REQUEST
+            : (lease->key.recovery ? DirectAdmissionClass::RECOVERY : DirectAdmissionClass::RESPONSE);
+
+        const uint256 genesis_hash{m_chainparams.GenesisBlock().GetHash()};
+        const int64_t now{GetTime()};
+        const std::vector<unsigned char> canonical_netgroup =
+            m_connman.GetCanonicalNetGroup(pfrom.addr);
+        // An onion forwarding socket does not reveal a client IP. Keep the
+        // durable financial bucket unchanged, but use per-socket transport
+        // fairness under the existing hard global limits.
+        const uint64_t direct_group = pfrom.m_inbound_onion
+            ? uint64_t(pfrom.GetId()) : pfrom.nKeyedNetGroup;
+        if (canonical_netgroup.empty()) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        if (!m_opts.paymaster->AdmitDirectTransport(
+                pfrom.GetId(), direct_group, now, admission)) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        const uint256 message_id{Hash(msg_type, vRecv)};
+        const size_t serialized_size{vRecv.size()};
+        const bool provider_first_channel{peer->m_paymaster_challenge &&
+            peer->m_paymaster_challenge->version == DigiDollar::Paymaster::ChannelChallenge::PROVIDER_FIRST_VERSION};
+        const auto signing_order{provider_first_channel
+            ? DigiDollar::Paymaster::CollaborativeSigningOrder::PROVIDER_FIRST
+            : DigiDollar::Paymaster::CollaborativeSigningOrder::USER_FIRST};
+        const auto matches_channel_provider = [&](const uint256& provider_id) {
+            return !provider_first_channel || provider_id == peer->m_paymaster_challenge->provider_id;
+        };
+        std::string error;
+        bool valid{false};
+        std::optional<DigiDollar::Paymaster::DirectPayload> direct_payload;
+        if (msg_type == NetMsgType::PMCAPREQ) {
+            DigiDollar::Paymaster::PaymasterCapacityRequest request;
+            vRecv >> request;
+            valid = vRecv.empty() && matches_channel_provider(request.provider_id) &&
+                DigiDollar::Paymaster::ValidateCapacityRequestEnvelope(
+                                         request, genesis_hash, now, signing_order, error);
+            if (valid) direct_payload.emplace(std::move(request));
+        } else if (msg_type == NetMsgType::PMCAPRESP) {
+            DigiDollar::Paymaster::PaymasterCapacityProof proof;
+            vRecv >> proof;
+            valid = vRecv.empty() && matches_channel_provider(proof.provider_id) &&
+                DigiDollar::Paymaster::ValidateCapacityProofEnvelope(
+                                         proof, genesis_hash, now, signing_order, error);
+            if (valid) direct_payload.emplace(std::move(proof));
+        } else if (msg_type == NetMsgType::PMQUOTEREQ) {
+            DigiDollar::Paymaster::PaymasterQuoteRequest request;
+            vRecv >> request;
+            valid = vRecv.empty() && matches_channel_provider(request.intent.provider_id) &&
+                DigiDollar::Paymaster::ValidateQuoteRequestEnvelope(
+                                         request, genesis_hash, now, signing_order, error);
+            if (valid) direct_payload.emplace(std::move(request));
+        } else if (msg_type == NetMsgType::PMQUOTERESP) {
+            DigiDollar::Paymaster::PaymasterQuoteResponse response;
+            vRecv >> response;
+            valid = vRecv.empty() && matches_channel_provider(response.quote.provider_id) &&
+                DigiDollar::Paymaster::ValidateQuoteResponseEnvelope(
+                                         response, genesis_hash, now, signing_order, error);
+            if (valid) direct_payload.emplace(std::move(response));
+        } else if (msg_type == NetMsgType::PMSUBMIT) {
+            if (provider_first_channel) {
+                DigiDollar::Paymaster::ProviderFirstSignatureRequest request;
+                vRecv >> request;
+                valid = vRecv.empty() && matches_channel_provider(request.provider_id) &&
+                    DigiDollar::Paymaster::ValidateProviderFirstSignatureRequestEnvelope(request, genesis_hash);
+                if (valid) direct_payload.emplace(std::move(request));
+            } else {
+                DigiDollar::Paymaster::PaymasterSubmit submit;
+                vRecv >> submit;
+                valid = vRecv.empty() && DigiDollar::Paymaster::ValidateSubmitEnvelope(submit, genesis_hash, error);
+                if (valid) direct_payload.emplace(std::move(submit));
+            }
+        } else if (msg_type == NetMsgType::PMRESULT) {
+            if (provider_first_channel) {
+                DigiDollar::Paymaster::ProviderFirstSignatureResponse response;
+                vRecv >> response;
+                valid = vRecv.empty() && matches_channel_provider(response.provider_id) &&
+                    DigiDollar::Paymaster::ValidateProviderFirstSignatureResponseEnvelope(response, genesis_hash, now);
+                if (valid) direct_payload.emplace(std::move(response));
+            } else {
+                DigiDollar::Paymaster::PaymasterResultMessage result;
+                vRecv >> result;
+                valid = vRecv.empty() && DigiDollar::Paymaster::ValidateResultMessageEnvelope(result, genesis_hash, now, error);
+                if (valid) direct_payload.emplace(std::move(result));
+            }
+        } else if (msg_type == NetMsgType::PMRECOVERYREQ) {
+            DigiDollar::Paymaster::AlternativeRecoveryRequest recovery;
+            vRecv >> recovery;
+            valid = vRecv.empty() &&
+                    DigiDollar::Paymaster::ValidateAlternativeRecoveryRequestEnvelope(
+                        recovery, genesis_hash, now, error);
+            if (valid) direct_payload.emplace(std::move(recovery));
+        } else if (msg_type == NetMsgType::PMRECOVERYRESP) {
+            DigiDollar::Paymaster::AlternativeRecoveryResponse recovery;
+            vRecv >> recovery;
+            valid = vRecv.empty() &&
+                    DigiDollar::Paymaster::ValidateAlternativeRecoveryResponseEnvelope(
+                        recovery, genesis_hash, now, error);
+            if (valid) direct_payload.emplace(std::move(recovery));
+        } else if (msg_type == NetMsgType::PMRECOVERYSUBMIT) {
+            DigiDollar::Paymaster::AlternativeRecoverySubmit recovery;
+            vRecv >> recovery;
+            valid = vRecv.empty() &&
+                    DigiDollar::Paymaster::ValidateAlternativeRecoverySubmitEnvelope(
+                        recovery, genesis_hash, error);
+            if (valid) direct_payload.emplace(std::move(recovery));
+        } else {
+            DigiDollar::Paymaster::AlternativeRecoveryResultMessage recovery;
+            vRecv >> recovery;
+            valid = vRecv.empty() &&
+                    DigiDollar::Paymaster::ValidateAlternativeRecoveryResultEnvelope(
+                        recovery, genesis_hash, now, error);
+            if (valid) direct_payload.emplace(std::move(recovery));
+        }
+        if (!valid || !direct_payload) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        const uint16_t version{std::visit([](const auto& payload) { return payload.version; }, *direct_payload)};
+        if (DigiDollar::Paymaster::SigningOrderForDirectVersion(version) != signing_order ||
+            (DigiDollar::Paymaster::IsRegtestOnlyDirectProtocolVersion(version) &&
+             m_chainparams.GetChainType() != ChainType::REGTEST)) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        if (!m_opts.paymaster->CanReceiveDirectMessage(pfrom.GetId(), *direct_payload, admission, now) ||
+            (pfrom.IsInboundConn() && !m_connman.PromotePaymasterConnection(pfrom))) {
+            pfrom.fDisconnect = true;
+            return;
+        }
+        const auto enqueue_result = m_opts.paymaster->EnqueueNetworkDirectMessage(
+            pfrom.GetId(), message_id, serialized_size, std::move(*direct_payload), now,
+            direct_group, canonical_netgroup, admission,
+            pfrom.ConnectedThroughNetwork() == NET_ONION);
+        if (enqueue_result == DigiDollar::Paymaster::DirectEnqueueResult::ACCEPTED) {
+            pfrom.m_direct_progress = DigiDollar::Paymaster::DirectNow();
+        }
+        if (!DigiDollar::Paymaster::IsBenignDirectEnqueueResult(enqueue_result)) {
+            if (enqueue_result == DigiDollar::Paymaster::DirectEnqueueResult::CONFLICT) {
+                Misbehaving(*peer, 100, "conflicting paymaster direct-message replay");
+            }
+            pfrom.fDisconnect = true;
+            return;
+        }
         return;
     }
 
@@ -5413,7 +5886,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             sProblem = "Short payload";
         }
 
-        if (!(sProblem.empty())) {
+        if (!(sProblem.empty()) && !pfrom.IsPaymasterDirectConn()) {
             LogPrint(BCLog::NET, "pong peer=%d: %s, %x expected, %x received, %u bytes\n",
                 pfrom.GetId(),
                 sProblem,
@@ -6562,16 +7035,22 @@ bool PeerManagerImpl::ProcessMessages(CNode* pfrom, std::atomic<bool>& interrupt
     CNetMessage& msg{poll_result->first};
     bool fMoreWork = poll_result->second;
 
-    TRACE6(net, inbound_message,
-        pfrom->GetId(),
-        pfrom->m_addr_name.c_str(),
-        pfrom->ConnectionTypeAsString().c_str(),
-        msg.m_type.c_str(),
-        msg.m_recv.size(),
-        msg.m_recv.data()
-    );
-
-    if (m_opts.capture_messages) {
+    // Never expose private direct-session payloads through raw capture or
+    // tracing, even if a future routing bug delivers one on a wrong socket.
+    const bool paymaster_private_transport{
+        pfrom->IsPaymasterDirectConn() ||
+        NetMsgType::IsPaymasterDirectMessage(msg.m_type)};
+    if (!paymaster_private_transport) {
+        TRACE6(net, inbound_message,
+            pfrom->GetId(),
+            pfrom->m_addr_name.c_str(),
+            pfrom->ConnectionTypeAsString().c_str(),
+            msg.m_type.c_str(),
+            msg.m_recv.size(),
+            msg.m_recv.data()
+        );
+    }
+    if (m_opts.capture_messages && !paymaster_private_transport) {
         CaptureMessage(pfrom->addr, msg.m_type, MakeUCharSpan(msg.m_recv), /*is_incoming=*/true);
     }
 
@@ -6591,9 +7070,19 @@ bool PeerManagerImpl::ProcessMessages(CNode* pfrom, std::atomic<bool>& interrupt
         //  unnecessary 100ms delay)
         if (m_orphanage.HaveTxToReconsider(peer->m_id)) fMoreWork = true;
     } catch (const std::exception& e) {
-        LogPrint(BCLog::NET, "%s(%s, %u bytes): Exception '%s' (%s) caught\n", __func__, SanitizeString(msg.m_type), msg.m_message_size, e.what(), typeid(e).name());
+        if (paymaster_private_transport) {
+            LogPrint(BCLog::NET,
+                     "Exception while processing isolated Paymaster traffic\n");
+        } else {
+            LogPrint(BCLog::NET, "%s(%s, %u bytes): Exception '%s' (%s) caught\n", __func__, SanitizeString(msg.m_type), msg.m_message_size, e.what(), typeid(e).name());
+        }
     } catch (...) {
-        LogPrint(BCLog::NET, "%s(%s, %u bytes): Unknown exception caught\n", __func__, SanitizeString(msg.m_type), msg.m_message_size);
+        if (paymaster_private_transport) {
+            LogPrint(BCLog::NET,
+                     "Unknown exception while processing isolated Paymaster traffic\n");
+        } else {
+            LogPrint(BCLog::NET, "%s(%s, %u bytes): Unknown exception caught\n", __func__, SanitizeString(msg.m_type), msg.m_message_size);
+        }
     }
 
     return fMoreWork;
@@ -6988,6 +7477,7 @@ public:
 
 bool PeerManagerImpl::RejectIncomingTxs(const CNode& peer) const
 {
+    if (peer.IsPaymasterDirectConn()) return true;
     // block-relay-only peers may never send txs to us
     if (peer.IsBlockOnlyConn()) return true;
     if (peer.IsFeelerConn()) return true;
@@ -7001,7 +7491,7 @@ bool PeerManagerImpl::SetupAddressRelay(const CNode& node, Peer& peer)
     // We don't participate in addr relay with outbound block-relay-only
     // connections to prevent providing adversaries with the additional
     // information of addr traffic to infer the link.
-    if (node.IsBlockOnlyConn()) return false;
+    if (node.IsBlockOnlyConn() || node.IsPaymasterDirectConn()) return false;
 
     if (!peer.m_addr_relay_enabled.exchange(true)) {
         // During version message processing (non-block-relay-only outbound peers)
@@ -7011,6 +7501,35 @@ bool PeerManagerImpl::SetupAddressRelay(const CNode& node, Peer& peer)
     }
 
     return true;
+}
+
+void PeerManagerImpl::RelayPaymasterAnnouncement(const DigiDollar::Paymaster::Announcement& announcement,
+                                                 std::optional<NodeId> source)
+{
+    AssertLockHeld(g_msgproc_mutex);
+    const uint64_t bytes{GetSerializeSize(announcement, PROTOCOL_VERSION)};
+    std::vector<NodeId> candidates;
+    m_connman.ForEachNode([&](CNode* pnode) {
+        if ((source && pnode->GetId() == *source) || !pnode->fSuccessfullyConnected ||
+            pnode->fDisconnect || !CanCarryPaymasterGossip(*pnode)) return;
+        const PeerRef relay_peer = GetPeerRef(pnode->GetId());
+        if (relay_peer && relay_peer->m_paymaster_negotiated) candidates.push_back(pnode->GetId());
+    });
+    Shuffle(candidates.begin(), candidates.end(), m_rng);
+    const int64_t now{GetTime()};
+    size_t sent{0};
+    for (const NodeId id : candidates) {
+        if (sent == DigiDollar::Paymaster::MAX_ANNOUNCEMENT_RELAY_PEERS) break;
+        const PeerRef relay_peer = GetPeerRef(id);
+        if (!relay_peer || !relay_peer->m_paymaster_announcement_budget.Consume(bytes, now)) continue;
+        if (m_connman.ForNode(id, [&](CNode* pnode) {
+                m_connman.PushMessage(pnode, CNetMsgMaker{pnode->GetCommonVersion()}.Make(
+                                                 NetMsgType::PMANNOUNCE, announcement));
+                return true;
+            })) {
+            ++sent;
+        }
+    }
 }
 
 bool PeerManagerImpl::SendMessages(CNode* pto)
@@ -7029,8 +7548,136 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
     if (!pto->fSuccessfullyConnected || pto->fDisconnect)
         return true;
 
+    // Locally published Paymaster announcements use the same gossip path and
+    // budgets as relayed ones. The queue is drained by whichever peer is
+    // serviced first; an empty queue costs one uncontended mutex.
+    if (m_opts.paymaster) {
+        const auto local_announcements = m_opts.paymaster->TakeAnnouncementRelays();
+        if (!local_announcements.empty() && IsPaymasterP2PActive(m_chainman)) {
+            const int64_t now{GetTime()};
+            for (const auto& announcement : local_announcements) {
+                if (announcement.expires_at > now) RelayPaymasterAnnouncement(announcement, std::nullopt);
+            }
+        }
+    }
+
     // If we get here, the outgoing message serialization version is set and can't change.
     const CNetMsgMaker msgMaker(pto->GetCommonVersion());
+
+    if (pto->IsPaymasterDirectConn()) {
+        if (pto->m_transport->GetInfo().transport_type != TransportProtocolType::V2 ||
+            (m_chainparams.GetChainType() == ChainType::MAIN && m_opts.capture_messages) ||
+            !m_opts.paymaster || !m_opts.paymaster->Enabled()) {
+            pto->fDisconnect = true;
+            return true;
+        }
+        if (!peer->m_paymaster_negotiated) {
+            MaybeSendPing(*pto, *peer, GetTime<std::chrono::microseconds>());
+            return true;
+        }
+        if (pto->m_paymaster_lease &&
+            pto->m_paymaster_lease->key.purpose == DigiDollar::Paymaster::DirectPurpose::DIAGNOSTIC) {
+            // This locally requested probe ends at capability negotiation.
+            // Keep m_paymaster_negotiated false: no authentication challenge,
+            // capacity request, payment or recovery metadata may be sent.
+            const auto& lease = pto->m_paymaster_lease;
+            if (!lease->canceled) {
+                lease->diagnostic_v2 = true;
+                lease->diagnostic_negotiated = true;
+                lease->state = DigiDollar::Paymaster::DirectState::TRANSPORT_READY;
+            }
+            return true;
+        }
+        if (!pto->m_paymaster_negotiated) {
+            const auto transport = pto->m_transport->GetInfo();
+            if (!transport.session_id) {
+                pto->fDisconnect = true;
+                return true;
+            }
+            if (pto->IsInboundConn()) {
+                const auto proof = m_opts.paymaster->TakeChannelProof(pto->GetId(), DigiDollar::Paymaster::DirectNow());
+                if (proof) {
+                    if (!peer->m_paymaster_challenge ||
+                        !DigiDollar::Paymaster::ValidateChannelChallenge(proof->challenge,
+                            m_chainparams.GenesisBlock().GetHash(), *transport.session_id) ||
+                        !DigiDollar::Paymaster::ValidateChannelProof(*proof, *peer->m_paymaster_challenge)) {
+                        pto->fDisconnect = true;
+                        return true;
+                    }
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMAUTHRESP, *proof));
+                    pto->m_paymaster_negotiated = true;
+                }
+            } else if (!peer->m_paymaster_challenge) {
+                const auto& lease = pto->m_paymaster_lease;
+                if (!lease || lease->canceled || lease->key.provider_id.IsNull()) {
+                    pto->fDisconnect = true;
+                    return true;
+                }
+                DigiDollar::Paymaster::ChannelChallenge challenge;
+                if (lease->key.purpose == DigiDollar::Paymaster::DirectPurpose::PROVIDER_FIRST_PAYMENT) {
+                    if (!m_opts.paymaster->GetDirectory().SupportsProviderFirst(lease->key.provider_id, GetTime())) {
+                        pto->fDisconnect = true;
+                        return true;
+                    }
+                    challenge.version = DigiDollar::Paymaster::ChannelChallenge::PROVIDER_FIRST_VERSION;
+                }
+                challenge.genesis_hash = m_chainparams.GenesisBlock().GetHash();
+                challenge.provider_id = lease->key.provider_id;
+                challenge.transport_session_id = *transport.session_id;
+                challenge.nonce = GetRandHash();
+                peer->m_paymaster_challenge = challenge;
+                m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMAUTHREQ, challenge));
+            }
+            // Never dequeue payment metadata while authenticating, even when
+            // a caller has already queued it. Responses precede later traffic.
+            MaybeSendPing(*pto, *peer, GetTime<std::chrono::microseconds>());
+            return true;
+        }
+        auto outbound = m_opts.paymaster->TakeOutboundDirectMessages(
+            pto->GetId(), /*maximum=*/2, GetTime());
+        const bool provider_first_channel{peer->m_paymaster_challenge &&
+            peer->m_paymaster_challenge->version == DigiDollar::Paymaster::ChannelChallenge::PROVIDER_FIRST_VERSION};
+        const auto signing_order{provider_first_channel
+            ? DigiDollar::Paymaster::CollaborativeSigningOrder::PROVIDER_FIRST
+            : DigiDollar::Paymaster::CollaborativeSigningOrder::USER_FIRST};
+        for (auto& message : outbound) {
+            std::visit([&](const auto& payload) {
+                if (DigiDollar::Paymaster::SigningOrderForDirectVersion(payload.version) != signing_order ||
+                    (DigiDollar::Paymaster::IsRegtestOnlyDirectProtocolVersion(payload.version) &&
+                     m_chainparams.GetChainType() != ChainType::REGTEST)) {
+                    pto->fDisconnect = true;
+                    return;
+                }
+                using Payload = std::decay_t<decltype(payload)>;
+                if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterCapacityRequest>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMCAPREQ, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterCapacityProof>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMCAPRESP, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterQuoteRequest>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMQUOTEREQ, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterQuoteResponse>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMQUOTERESP, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterSubmit> ||
+                                     std::is_same_v<Payload, DigiDollar::Paymaster::ProviderFirstSignatureRequest>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMSUBMIT, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::PaymasterResultMessage> ||
+                                     std::is_same_v<Payload, DigiDollar::Paymaster::ProviderFirstSignatureResponse>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRESULT, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::AlternativeRecoveryRequest>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRECOVERYREQ, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::AlternativeRecoveryResponse>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRECOVERYRESP, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::AlternativeRecoverySubmit>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRECOVERYSUBMIT, payload));
+                } else if constexpr (std::is_same_v<Payload, DigiDollar::Paymaster::AlternativeRecoveryResultMessage>) {
+                    m_connman.PushMessage(pto, msgMaker.Make(NetMsgType::PMRECOVERYRESULT, payload));
+                }
+            }, message.payload);
+            if (pto->fDisconnect) return true;
+        }
+        MaybeSendPing(*pto, *peer, GetTime<std::chrono::microseconds>());
+        return true;
+    }
 
     // Send Dandelion discovery message if needed
     if (pto->m_send_dandelion_discovery.exchange(false)) {

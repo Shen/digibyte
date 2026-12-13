@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <boost/test/unit_test.hpp>
+#include <util/int128.h>
 
 #include <chainparams.h>
 #include <consensus/amount.h>
@@ -95,11 +96,11 @@ struct DigiDollarLockTierTestSetup : public TestingSetup {
 
     CAmount RequiredCollateralAtRatio(int ratio) const
     {
-        const __int128 numerator = static_cast<__int128>(DD_AMOUNT) *
-                                   static_cast<__int128>(COIN) *
-                                   static_cast<__int128>(ratio) *
-                                   static_cast<__int128>(100);
-        const __int128 denominator = ORACLE_PRICE_MICRO_USD;
+        const util::int128_t numerator = static_cast<util::int128_t>(DD_AMOUNT) *
+                                   static_cast<util::int128_t>(COIN) *
+                                   static_cast<util::int128_t>(ratio) *
+                                   static_cast<util::int128_t>(100);
+        const util::int128_t denominator = ORACLE_PRICE_MICRO_USD;
         return static_cast<CAmount>((numerator + denominator - 1) / denominator);
     }
 

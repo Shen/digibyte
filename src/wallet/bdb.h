@@ -99,7 +99,7 @@ public:
 
     /** Rewrite the entire database on disk, with the exception of key pszSkip if non-zero
      */
-    bool Rewrite(const char* pszSkip=nullptr) override;
+    bool Rewrite(const char* pszSkip = nullptr) override;
 
     /** Indicate that a new database user has begun using the database. */
     void AddRef() override;
@@ -158,12 +158,16 @@ class BerkeleyCursor : public DatabaseCursor
 private:
     Dbc* m_cursor;
     std::vector<std::byte> m_key_prefix;
+    std::vector<std::byte> m_range_start;
+    std::vector<std::byte> m_range_end;
     bool m_first{true};
 
 public:
     // Constructor for cursor for records matching the prefix
     // To match all records, an empty prefix may be provided.
-    explicit BerkeleyCursor(BerkeleyDatabase& database, const BerkeleyBatch& batch, Span<const std::byte> prefix = {});
+    explicit BerkeleyCursor(BerkeleyDatabase& database, const BerkeleyBatch& batch,
+                            Span<const std::byte> prefix = {}, Span<const std::byte> begin = {},
+                            Span<const std::byte> end = {});
     ~BerkeleyCursor() override;
 
     Status Next(DataStream& key, DataStream& value) override;
@@ -174,7 +178,7 @@ public:
 class BerkeleyBatch : public DatabaseBatch
 {
 private:
-    bool ReadKey(DataStream&& key, DataStream& value) override;
+    DatabaseReadStatus ReadKey(DataStream&& key, DataStream& value) override;
     bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override;
     bool EraseKey(DataStream&& key) override;
     bool HasKey(DataStream&& key) override;
@@ -186,11 +190,11 @@ protected:
     DbTxn* activeTxn{nullptr};
     bool fReadOnly;
     bool fFlushOnClose;
-    BerkeleyEnvironment *env;
+    BerkeleyEnvironment* env;
     BerkeleyDatabase& m_database;
 
 public:
-    explicit BerkeleyBatch(BerkeleyDatabase& database, const bool fReadOnly, bool fFlushOnCloseIn=true);
+    explicit BerkeleyBatch(BerkeleyDatabase& database, const bool fReadOnly, bool fFlushOnCloseIn = true);
     ~BerkeleyBatch() override;
 
     BerkeleyBatch(const BerkeleyBatch&) = delete;
@@ -201,6 +205,7 @@ public:
 
     std::unique_ptr<DatabaseCursor> GetNewCursor() override;
     std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(Span<const std::byte> prefix) override;
+    std::unique_ptr<DatabaseCursor> GetNewRangeCursor(Span<const std::byte> begin, Span<const std::byte> end) override;
     bool TxnBegin() override;
     bool TxnCommit() override;
     bool TxnAbort() override;

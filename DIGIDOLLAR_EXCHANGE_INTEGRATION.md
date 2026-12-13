@@ -168,14 +168,24 @@ digibyte-cli senddigidollar "DDcustomerAddress..." 25000
 }
 ```
 
-### Critical: You Need DGB for Fees
+### Direct withdrawals need wallet DGB for fees
 
-Every DD send requires DGB to pay the miner fee (minimum 0.1 DGB). **Always maintain a DGB balance in your hot wallet.** If you run out of DGB, DD withdrawals will fail.
+Every DD send requires DGB to pay the miner fee (minimum 0.1 DGB). The direct
+withdrawal command above funds that fee from the hot wallet and fails when its
+DGB fee inputs are insufficient. Maintain DGB funding for that existing workflow.
 
 **Check your DGB fee balance:**
 ```bash
 digibyte-cli getbalance
 ```
+
+### Optional Paymaster integration
+
+For provider-funded DGB fees on a single-recipient withdrawal, follow the
+[client contract](doc/digidollar-paymaster-integration.md). It defines durable
+request identity, exact authorization and confirmed-recipient success; a lost
+response never permits an automatic replacement withdrawal. Batch Paymaster
+withdrawals are not supported.
 
 ### Withdrawal Limits
 
@@ -314,7 +324,7 @@ For exchange deposits and withdrawals, prefer the wallet RPCs unless you are del
 | **Generate deposit address** | `getdigidollaraddress` | One per customer |
 | **Check deposit balance** | `getdigidollarbalance "addr" 6` | Use minconf |
 | **Detect deposits** | `listdigidollartxs 100 0 "" "receive"` | Poll regularly |
-| **Process withdrawal** | `senddigidollar "addr" <cents>` | Need DGB for fees |
+| **Process withdrawal** | `senddigidollar "addr" <cents>` | Direct path needs wallet DGB; optional single-recipient Paymaster flow requires preparation and explicit acceptance |
 | **Batch withdrawals** | `sendmanydigidollar "" {"addr":<cents>,...}` | One DD transaction, one DGB fee input set |
 | **Inspect DD UTXOs** | `listdigidollarunspent` / `listdigidollarutxos` | Hot-wallet inventory and selected-input withdrawals |
 | **Check DGB fee balance** | `getbalance` | Keep funded! |

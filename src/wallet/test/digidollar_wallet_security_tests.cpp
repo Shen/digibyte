@@ -20,6 +20,7 @@
 #include <base58.h>
 #include <hash.h>
 #include <key.h>
+#include <key_io.h>
 #include <util/time.h>
 #include <util/strencodings.h>
 #include <streams.h>
@@ -27,14 +28,48 @@
 #include <test/util/source_root.h>
 #include <random.h>
 #include <script/script.h>
+#include <script/descriptor.h>
 #include <script/standard.h>
+#include <digidollar/scripts.h>
 
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <set>
 #include <vector>
 
 namespace wallet {
+
+namespace {
+struct DDRegtestWalletSetup : WalletTestingSetup {
+    DDRegtestWalletSetup() : WalletTestingSetup(ChainType::REGTEST) {}
+};
+
+// Delegate to a real parsed descriptor; count expensive private expansion
+// without adding test hooks to wallet or descriptor production code.
+struct DDDescriptorProbe final : Descriptor {
+    std::unique_ptr<Descriptor> descriptor;
+    mutable size_t private_expansions{0};
+    explicit DDDescriptorProbe(std::unique_ptr<Descriptor> desc) : descriptor(std::move(desc)) {}
+    bool IsRange() const override { return descriptor->IsRange(); }
+    bool IsSolvable() const override { return descriptor->IsSolvable(); }
+    std::string ToString(bool compat = false) const override { return descriptor->ToString(compat); }
+    bool IsSingleType() const override { return descriptor->IsSingleType(); }
+    bool ToPrivateString(const SigningProvider& provider, std::string& out) const override { return descriptor->ToPrivateString(provider, out); }
+    bool ToNormalizedString(const SigningProvider& provider, std::string& out, const DescriptorCache* cache = nullptr) const override { return descriptor->ToNormalizedString(provider, out, cache); }
+    bool Expand(int pos, const SigningProvider& provider, std::vector<CScript>& scripts, FlatSigningProvider& out, DescriptorCache* cache = nullptr) const override { return descriptor->Expand(pos, provider, scripts, out, cache); }
+    bool ExpandFromCache(int pos, const DescriptorCache& cache, std::vector<CScript>& scripts, FlatSigningProvider& out) const override { return descriptor->ExpandFromCache(pos, cache, scripts, out); }
+    void ExpandPrivate(int pos, const SigningProvider& provider, FlatSigningProvider& out) const override
+    {
+        ++private_expansions;
+        descriptor->ExpandPrivate(pos, provider, out);
+    }
+    std::optional<OutputType> GetOutputType() const override { return descriptor->GetOutputType(); }
+    std::optional<int64_t> ScriptSize() const override { return descriptor->ScriptSize(); }
+    std::optional<int64_t> MaxSatisfactionWeight(bool use_max_sig) const override { return descriptor->MaxSatisfactionWeight(use_max_sig); }
+    std::optional<int64_t> MaxSatisfactionElems() const override { return descriptor->MaxSatisfactionElems(); }
+};
+} // namespace
 
 BOOST_FIXTURE_TEST_SUITE(digidollar_wallet_security_tests, WalletTestingSetup)
 
@@ -280,18 +315,346 @@ BOOST_AUTO_TEST_CASE(rh08_03_watch_only_output_excluded_from_dd_ownership)
 
     CTxOut dd_output(0, p2tr_script);
 
-    // This output is NOT in our wallet at all — IsDDOutputMine should return false
+    // Import the exact P2TR script as watch-only so this test distinguishes
+    // ISMINE_WATCH_ONLY from an unrelated ISMINE_NO output.
+    LegacyScriptPubKeyMan* spk_man = m_wallet.GetOrCreateLegacyScriptPubKeyMan();
+    {
+        LOCK(spk_man->cs_KeyStore);
+        BOOST_REQUIRE(spk_man->LoadWatchOnly(p2tr_script));
+    }
+    BOOST_REQUIRE(m_wallet.IsMine(dd_output) & ISMINE_WATCH_ONLY);
+
+    // Watch-only ownership must not make a DD output spendable.
     uint256 fake_txid;
     GetRandBytes(fake_txid);
+    BOOST_CHECK(!dd_wallet.IsDDOutputMine(dd_output, fake_txid));
+
+    BOOST_TEST_MESSAGE("RH-08-03: Watch-only contamination properly blocked via ISMINE_SPENDABLE checks.");
+}
+
+BOOST_AUTO_TEST_CASE(rh08_03a_foreign_descriptor_output_miss_is_cached)
+{
+    // The negative ownership cache exists specifically to avoid repeating the
+    // wallet-wide fallback scan for foreign outputs in descriptor wallets.
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        m_wallet.SetupDescriptorScriptPubKeyMans();
+    }
+
+    DigiDollarWallet dd_wallet(&m_wallet);
+
+    CKey foreign_key;
+    foreign_key.MakeNewKey(true);
+    XOnlyPubKey foreign_xonly(foreign_key.GetPubKey());
+    CScript foreign_script;
+    foreign_script << OP_1 << std::vector<unsigned char>(foreign_xonly.begin(), foreign_xonly.end());
+    CTxOut foreign_output(0, foreign_script);
+
+    uint256 foreign_txid;
+    GetRandBytes(foreign_txid);
     BOOST_CHECK_EQUAL(dd_wallet.GetCachedForeignDDOutputCount(), 0u);
-    BOOST_CHECK(!dd_wallet.IsDDOutputMine(dd_output, fake_txid));
+    BOOST_CHECK(!dd_wallet.IsDDOutputMine(foreign_output, foreign_txid));
     BOOST_CHECK_EQUAL(dd_wallet.GetCachedForeignDDOutputCount(), 1u);
-    BOOST_CHECK(!dd_wallet.IsDDOutputMine(dd_output, fake_txid));
+    BOOST_CHECK(!dd_wallet.IsDDOutputMine(foreign_output, foreign_txid));
+    BOOST_CHECK_EQUAL(dd_wallet.GetCachedForeignDDOutputCount(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(dd_history_preserves_full_ownership_checks_for_foreign_outputs)
+{
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.m_keypool_size = 2;
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        m_wallet.SetupDescriptorScriptPubKeyMans();
+    }
+
+    CKey foreign_key;
+    foreign_key.MakeNewKey(true);
+    CMutableTransaction tx;
+    tx.SetDigiDollarType(DD_TX_TRANSFER);
+    tx.vin.emplace_back(COutPoint{GetRandHash(), 0});
+    tx.vout.emplace_back(0, DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{foreign_key.GetPubKey()}, 123));
+    tx.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<unsigned char>{'D', 'D'}
+                                    << CScriptNum(DD_TX_TRANSFER) << CScriptNum(123));
+    const auto tx_ref = MakeTransactionRef(tx);
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_REQUIRE(m_wallet.AddToWallet(tx_ref, TxStateInactive{}));
+    }
+    DDTransaction send;
+    send.txid = tx_ref->GetHash().GetHex();
+    send.category = "send";
+    send.amount = 123;
+    send.fee = 1;
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WriteDDTransaction(send));
+
+    DigiDollarWallet dd_wallet(&m_wallet);
+    BOOST_REQUIRE_EQUAL(dd_wallet.GetCachedForeignDDOutputCount(), 0u);
+    for (int read = 0; read < 2; ++read) {
+        const auto history = dd_wallet.GetDDTransactionHistory();
+        BOOST_REQUIRE_EQUAL(history.size(), 1u);
+        BOOST_CHECK_EQUAL(history.front().category, "send");
+        // The original complete ownership path must still reject a foreign
+        // output and remember that miss across subsequent history reads.
+        BOOST_CHECK_EQUAL(dd_wallet.GetCachedForeignDDOutputCount(), 1u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(dd_history_recovers_missing_descriptor_address_key)
+{
+    CKey internal_key, leaf_key;
+    internal_key.MakeNewKey(true);
+    leaf_key.MakeNewKey(true);
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        FlatSigningProvider provider;
+        std::string error;
+        // The descriptor's script tree makes its standard output differ from
+        // DD's key-only tweak. Recovering this DD output needs the original
+        // internal-key search, not standard wallet script ownership alone.
+        auto descriptor = Parse("tr(" + EncodeSecret(internal_key) + ",pk(" +
+                                    HexStr(leaf_key.GetPubKey()) + "))",
+                                provider, error, false);
+        BOOST_REQUIRE_MESSAGE(descriptor, error);
+        WalletDescriptor wallet_descriptor(std::move(descriptor), 0, 0, 1, 0);
+        BOOST_REQUIRE(m_wallet.AddWalletDescriptor(wallet_descriptor, provider, "", false));
+    }
+
+    CMutableTransaction tx;
+    tx.SetDigiDollarType(DD_TX_TRANSFER);
+    tx.vin.emplace_back(COutPoint{GetRandHash(), 0});
+    tx.vout.emplace_back(0, DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{internal_key.GetPubKey()}, 123));
+    tx.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<unsigned char>{'D', 'D'}
+                                    << CScriptNum(DD_TX_TRANSFER) << CScriptNum(123));
+    const auto tx_ref = MakeTransactionRef(tx);
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_CHECK(!m_wallet.IsMine(tx.vout.front().scriptPubKey));
+        BOOST_REQUIRE(m_wallet.AddToWallet(tx_ref, TxStateInactive{}));
+    }
+    DDTransaction received;
+    received.txid = tx_ref->GetHash().GetHex();
+    received.category = "receive";
+    received.incoming = true;
+    received.amount = 123;
+    BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WriteDDTransaction(received));
+
+    DigiDollarWallet dd_wallet(&m_wallet);
+    const XOnlyPubKey output_key{Span{tx.vout.front().scriptPubKey}.subspan(2, 32)};
+    CKey recovered;
+    BOOST_CHECK(!dd_wallet.GetAddressKey(output_key, recovered));
+    const auto history = dd_wallet.GetDDTransactionHistory();
+    BOOST_REQUIRE_EQUAL(history.size(), 1u);
+    BOOST_CHECK_EQUAL(history.front().amount, 123);
+    BOOST_REQUIRE(dd_wallet.GetAddressKey(output_key, recovered));
+    BOOST_CHECK(recovered.GetPubKey() == internal_key.GetPubKey());
+    dd_wallet.LoadFromDatabase();
+    BOOST_REQUIRE(dd_wallet.GetAddressKey(output_key, recovered));
+    BOOST_CHECK(recovered.GetPubKey() == internal_key.GetPubKey());
+}
+
+BOOST_AUTO_TEST_CASE(dd_history_preserves_owned_output_rows_when_wallet_is_locked)
+{
+    CScript descriptor_script;
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.m_keypool_size = 2;
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        m_wallet.SetupDescriptorScriptPubKeyMans();
+        const auto destination = m_wallet.GetNewDestination(OutputType::BECH32M, "history");
+        BOOST_REQUIRE(destination);
+        descriptor_script = GetScriptForDestination(*destination);
+    }
+
+    CKey owner_key, address_key, foreign_key;
+    owner_key.MakeNewKey(true);
+    address_key.MakeNewKey(true);
+    foreign_key.MakeNewKey(true);
+    const auto owner_script = DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{owner_key.GetPubKey()}, 100);
+    const auto address_script = DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{address_key.GetPubKey()}, 200);
+    const auto foreign_script = DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{foreign_key.GetPubKey()}, 400);
+
+    for (int kind = 0; kind < 3; ++kind) {
+        const auto type = kind == 2 ? DD_TX_REDEEM : DD_TX_TRANSFER;
+        CMutableTransaction tx;
+        tx.SetDigiDollarType(type);
+        tx.vin.emplace_back(COutPoint{GetRandHash(), 0});
+        tx.vout.emplace_back(0, owner_script);
+        tx.vout.emplace_back(0, address_script);
+        tx.vout.emplace_back(0, descriptor_script);
+        tx.vout.emplace_back(0, foreign_script);
+        tx.vout.emplace_back(1, owner_script); // DGB output: never a DD row.
+        tx.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<unsigned char>{'D', 'D'}
+                                        << CScriptNum(type) << CScriptNum(100) << CScriptNum(200)
+                                        << CScriptNum(300) << CScriptNum(400));
+        const auto tx_ref = MakeTransactionRef(tx);
+        {
+            LOCK(m_wallet.cs_wallet);
+            BOOST_REQUIRE(m_wallet.AddToWallet(tx_ref, TxStateInactive{}));
+        }
+        DDTransaction row;
+        row.txid = tx_ref->GetHash().GetHex();
+        row.category = kind == 0 ? "send" : kind == 1 ? "receive" : "redeem";
+        row.incoming = kind == 1;
+        row.amount = kind == 0 ? 1000 : 600;
+        row.fee = row.incoming ? 0 : 1;
+        BOOST_REQUIRE(WalletBatch{m_wallet.GetDatabase()}.WriteDDTransaction(row));
+    }
+    m_wallet.EnsureDDWallet();
+    auto* dd_wallet = m_wallet.GetDDWallet();
+    BOOST_REQUIRE(dd_wallet);
+    // Change can reuse an owner key recorded under a different transaction.
+    BOOST_REQUIRE(dd_wallet->StoreOwnerKey(GetRandHash(), owner_key));
+    const XOnlyPubKey address_output{Span{address_script}.subspan(2, 32)};
+    BOOST_REQUIRE(dd_wallet->StoreAddressKey(address_output, address_key));
+
+    auto check_history = [&] {
+        const auto history = dd_wallet->GetDDTransactionHistory();
+        BOOST_REQUIRE_EQUAL(history.size(), 11u); // 2 outgoing + 3 owned outputs for each transaction.
+        std::multiset<CAmount> received, change;
+        for (const auto& row : history) {
+            if (row.category == "receive") received.insert(row.amount);
+            if (row.category == "redeem_change") change.insert(row.amount);
+        }
+        const std::multiset<CAmount> expected_received{100, 100, 200, 200, 300, 300};
+        const std::multiset<CAmount> expected_change{100, 200, 300};
+        BOOST_CHECK(received == expected_received);
+        BOOST_CHECK(change == expected_change);
+        BOOST_CHECK_EQUAL(dd_wallet->GetCachedForeignDDOutputCount(), 1u);
+    };
+    check_history();
+
+    SecureString passphrase{"history-read-test"};
+    BOOST_REQUIRE(m_wallet.EncryptWallet(passphrase));
+    BOOST_REQUIRE(m_wallet.IsLocked());
+    CKey secret;
+    BOOST_CHECK(!dd_wallet->GetAddressKey(address_output, secret));
+    check_history();
+    // Reading persisted encrypted DD public keys must also work after reload.
+    dd_wallet->LoadFromDatabase();
+    check_history();
+}
+
+BOOST_FIXTURE_TEST_CASE(dd_descriptor_foreign_scan_does_not_expand_private_keys, DDRegtestWalletSetup)
+{
+    CKey internal_key, leaf_key, foreign_key;
+    CExtKey master_key, branch_key, child_key;
+    const auto seed = GetRandHash();
+    master_key.SetSeed(MakeByteSpan(seed));
+    BOOST_REQUIRE(master_key.Derive(branch_key, 0));
+    BOOST_REQUIRE(branch_key.Derive(child_key, 31));
+    internal_key = child_key.key;
+    leaf_key.MakeNewKey(true);
+    foreign_key.MakeNewKey(true);
+    FlatSigningProvider provider;
+    std::string error;
+    auto descriptor = Parse("tr(" + EncodeExtKey(master_key) + "/0/*,pk(" +
+                                HexStr(leaf_key.GetPubKey()) + "))", provider, error, false);
+    BOOST_REQUIRE_MESSAGE(descriptor, error);
+    auto probe = std::make_shared<DDDescriptorProbe>(std::move(descriptor));
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.m_keypool_size = 32;
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        WalletDescriptor wallet_descriptor(probe, 0, 0, 32, 0);
+        BOOST_REQUIRE(m_wallet.AddWalletDescriptor(wallet_descriptor, provider, "", false));
+    }
+    probe->private_expansions = 0;
+    DigiDollarWallet dd_wallet(&m_wallet);
+    const auto foreign = DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{foreign_key.GetPubKey()}, 123);
+    BOOST_CHECK(!dd_wallet.IsDDOutputMine(CTxOut{0, foreign}, GetRandHash()));
+    BOOST_CHECK_EQUAL(probe->private_expansions, 0u);
     BOOST_CHECK_EQUAL(dd_wallet.GetCachedForeignDDOutputCount(), 1u);
 
-    // Verify the function checks ISMINE_SPENDABLE (code inspection confirms this,
-    // but this test ensures the behavior holds)
-    BOOST_TEST_MESSAGE("RH-08-03: Watch-only contamination properly blocked via ISMINE_SPENDABLE checks.");
+    // The script-tree descriptor differs from DD's key-only output. The full
+    // fallback must still retrieve and persist its missing private DD key.
+    const auto owned = DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{internal_key.GetPubKey()}, 123);
+    BOOST_CHECK(!m_wallet.IsMine(owned));
+    BOOST_REQUIRE(dd_wallet.IsDDOutputMine(CTxOut{0, owned}, GetRandHash()));
+    BOOST_CHECK_EQUAL(probe->private_expansions, 1u);
+    CKey recovered;
+    const XOnlyPubKey output_key{Span{owned}.subspan(2, 32)};
+    BOOST_REQUIRE(dd_wallet.GetAddressKey(output_key, recovered));
+    BOOST_CHECK(recovered.GetPubKey() == internal_key.GetPubKey());
+    BOOST_CHECK(dd_wallet.IsDDOutputMine(CTxOut{0, owned}, GetRandHash()));
+    BOOST_CHECK_EQUAL(probe->private_expansions, 1u);
+}
+
+BOOST_FIXTURE_TEST_CASE(dd_descriptor_public_match_requires_private_internal_key, DDRegtestWalletSetup)
+{
+    CKey internal_key, leaf_key;
+    internal_key.MakeNewKey(true);
+    leaf_key.MakeNewKey(true);
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        FlatSigningProvider provider;
+        std::string error;
+        // A public internal key can match the DD tweak, but an unrelated
+        // private script-leaf key must never turn it into spendable DD.
+        auto descriptor = Parse("tr(" + HexStr(internal_key.GetPubKey()) + ",pk(" +
+                                    EncodeSecret(leaf_key) + "))", provider, error, false);
+        BOOST_REQUIRE_MESSAGE(descriptor, error);
+        WalletDescriptor wallet_descriptor(std::move(descriptor), 0, 0, 1, 0);
+        BOOST_REQUIRE(m_wallet.AddWalletDescriptor(wallet_descriptor, provider, "", false));
+    }
+    DigiDollarWallet dd_wallet(&m_wallet);
+    for (const auto& key : {internal_key, leaf_key}) {
+        const auto script = DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{key.GetPubKey()}, 123);
+        BOOST_CHECK(!m_wallet.IsMine(script));
+        const XOnlyPubKey output_key{Span{script}.subspan(2, 32)};
+        BOOST_CHECK(!dd_wallet.IsDDOutputMine(CTxOut{0, script}, GetRandHash()));
+        CKey recovered;
+        BOOST_CHECK(!dd_wallet.GetAddressKey(output_key, recovered));
+    }
+    // Only the unrelated leaf output is a proven descriptor miss. The public
+    // internal-key match must remain eligible for a later private-key import.
+    BOOST_CHECK_EQUAL(dd_wallet.GetCachedForeignDDOutputCount(), 1u);
+}
+
+BOOST_FIXTURE_TEST_CASE(dd_descriptor_locked_probe_recovers_after_unlock, DDRegtestWalletSetup)
+{
+    CKey internal_key, leaf_key;
+    internal_key.MakeNewKey(true);
+    leaf_key.MakeNewKey(true);
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.m_keypool_size = 2;
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        FlatSigningProvider provider;
+        std::string error;
+        auto descriptor = Parse("tr(" + EncodeSecret(internal_key) + ",pk(" +
+                                    HexStr(leaf_key.GetPubKey()) + "))", provider, error, false);
+        BOOST_REQUIRE_MESSAGE(descriptor, error);
+        WalletDescriptor wallet_descriptor(std::move(descriptor), 0, 0, 1, 0);
+        BOOST_REQUIRE(m_wallet.AddWalletDescriptor(wallet_descriptor, provider, "", false));
+    }
+    m_wallet.EnsureDDWallet();
+    auto* dd_wallet = m_wallet.GetDDWallet();
+    BOOST_REQUIRE(dd_wallet);
+    const auto script = DigiDollar::CreateDigiDollarP2TR(XOnlyPubKey{internal_key.GetPubKey()}, 123);
+    const CTxOut output{0, script};
+    const XOnlyPubKey output_key{Span{script}.subspan(2, 32)};
+    const auto txid = GetRandHash();
+    BOOST_CHECK(!m_wallet.IsMine(script));
+
+    const SecureString passphrase{"dd-descriptor-recovery-test"};
+    BOOST_REQUIRE(m_wallet.EncryptWallet(passphrase));
+    BOOST_REQUIRE(m_wallet.IsLocked());
+    BOOST_CHECK(!dd_wallet->IsDDOutputMine(output, txid));
+    // The descriptor matches, but its private key is temporarily unavailable.
+    // Remembering this as a foreign output would suppress recovery on unlock.
+    BOOST_CHECK_EQUAL(dd_wallet->GetCachedForeignDDOutputCount(), 0u);
+    BOOST_REQUIRE(m_wallet.Unlock(passphrase));
+    BOOST_CHECK(dd_wallet->IsDDOutputMine(output, txid));
+    CKey recovered;
+    BOOST_REQUIRE(dd_wallet->GetAddressKey(output_key, recovered));
+    BOOST_CHECK(recovered.GetPubKey() == internal_key.GetPubKey());
+    dd_wallet->LoadFromDatabase();
+    BOOST_REQUIRE(dd_wallet->GetAddressKey(output_key, recovered));
+    BOOST_CHECK(recovered.GetPubKey() == internal_key.GetPubKey());
 }
 
 BOOST_AUTO_TEST_CASE(rh08_03b_foreign_mint_with_wallet_dgb_output_not_claimed)

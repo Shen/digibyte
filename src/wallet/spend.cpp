@@ -27,6 +27,7 @@
 #include <wallet/spend.h>
 #include <wallet/transaction.h>
 #include <wallet/wallet.h>
+#include <wallet/paymasterstore.h>
 #include <primitives/transaction.h> // for IsDigiDollarTransaction, GetDigiDollarTxType
 
 #include <cmath>
@@ -262,7 +263,16 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
     PreSelectedInputs result;
     const bool can_grind_r = wallet.CanGrindR();
     std::map<COutPoint, CAmount> map_of_bump_fees = wallet.chain().CalculateIndividualBumpFees(coin_control.ListSelected(), coin_selection_params.m_effective_feerate);
+    PaymasterInputReservations paymaster_inputs{&wallet};
     for (const COutPoint& outpoint : coin_control.ListSelected()) {
+        // Internal pool maintenance may spend protected pool inputs, but never
+        // an input bound by a payment or provider reservation.
+        const DatabaseReadStatus paymaster_status = coin_control.m_allow_paymaster_pool_inputs
+            ? paymaster_inputs.GetInputReservationStatus(outpoint)
+            : paymaster_inputs.GetReservationStatus(outpoint);
+        if (paymaster_status != DatabaseReadStatus::NOT_FOUND) {
+            return util::Error{_("Pre-selected input is reserved by an active Paymaster session")};
+        }
         if (const DigiDollarWallet* dd_wallet = wallet.GetDDWallet()) {
             if (dd_wallet->IsLockedByDD(outpoint)) {
                 return util::Error{strprintf(_("Pre-selected input %s is locked by DigiDollar; use DigiDollar transfer or redeem RPCs"), outpoint.ToString())};
@@ -335,6 +345,14 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                            std::optional<CFeeRate> feerate,
                            const CoinFilterParams& params)
 {
+    PaymasterInputReservations reservations{&wallet};
+    return AvailableCoins(wallet, coinControl, feerate, params, reservations);
+}
+
+CoinsResult AvailableCoins(const CWallet& wallet, const CCoinControl* coinControl,
+                           std::optional<CFeeRate> feerate, const CoinFilterParams& params,
+                           PaymasterInputReservations& reservations)
+{
     AssertLockHeld(wallet.cs_wallet);
 
     CoinsResult result;
@@ -346,6 +364,17 @@ CoinsResult AvailableCoins(const CWallet& wallet,
     const bool only_safe = {coinControl ? !coinControl->m_include_unsafe_inputs : true};
     const bool can_grind_r = wallet.CanGrindR();
     std::vector<COutPoint> outpoints;
+    std::set<COutPoint> paymaster_pool_inputs;
+    const DatabaseReadStatus paymaster_pool_status{
+        reservations.GetProtectedPoolInputs(wallet, paymaster_pool_inputs)};
+    if (paymaster_pool_status != DatabaseReadStatus::FOUND &&
+        paymaster_pool_status != DatabaseReadStatus::NOT_FOUND) {
+        // An unreadable safety record cannot safely be interpreted as an empty
+        // pool. Return no automatically selectable coins and mark the result
+        // unknown; explicit recovery of the Paymaster data remains an operator action.
+        result.paymaster_safety_unavailable = true;
+        return result;
+    }
 
     std::set<uint256> trusted_parents;
     for (const auto& entry : wallet.mapWallet)
@@ -417,6 +446,13 @@ CoinsResult AvailableCoins(const CWallet& wallet,
 
             // Skip manually selected coins (the caller can fetch them directly)
             if (coinControl && coinControl->HasSelected() && coinControl->IsSelected(outpoint))
+                continue;
+
+            // Dedicated provider-pool liquidity is never eligible for
+            // automatic wallet funding. The narrow maintenance override is
+            // honored only by FetchSelectedInputs() for inputs explicitly
+            // selected by the internal rebalance path.
+            if (paymaster_pool_inputs.count(outpoint) != 0)
                 continue;
 
             if (wallet.IsLockedCoin(outpoint) && params.skip_locked)
@@ -1015,12 +1051,23 @@ static void DiscourageFeeSniping(CMutableTransaction& tx, FastRandomContext& rng
     }
 }
 
+std::optional<CAmount> GetWalletFundedFee(const CWallet& wallet, const CTransaction& tx)
+{
+    LOCK(wallet.cs_wallet);
+    const CAmount debit = wallet.GetDebit(tx, ISMINE_ALL);
+    const CAmount value_out = tx.GetValueOut();
+    if (debit < value_out || !MoneyRange(debit - value_out)) return std::nullopt;
+    return debit - value_out;
+}
+
 static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         CWallet& wallet,
         const std::vector<CRecipient>& vecSend,
         int change_pos,
         const CCoinControl& coin_control,
-        bool sign) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+        bool sign,
+        std::optional<CAmount> maximum_fee,
+        TransactionCreationError* creation_error = nullptr) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
 
@@ -1166,6 +1213,9 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     CoinsResult available_coins;
     if (coin_control.m_allow_other_inputs) {
         available_coins = AvailableCoins(wallet, &coin_control, coin_selection_params.m_effective_feerate);
+        if (available_coins.paymaster_safety_unavailable) {
+            return util::Error{_("Coin availability is unknown: protected Paymaster reserve records are unreadable. Repair or restore the wallet's Paymaster data before sending.")};
+        }
     }
 
     // Choose coins to use
@@ -1173,6 +1223,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     if (!select_coins_res) {
         // 'SelectCoins' either returns a specific error message or, if empty, means a general "Insufficient funds".
         const bilingual_str& err = util::ErrorString(select_coins_res);
+        if (creation_error && err.empty()) *creation_error = TransactionCreationError::INSUFFICIENT_FUNDS;
         return util::Error{err.empty() ?_("Insufficient funds") : err};
     }
     const SelectionResult& result = *select_coins_res;
@@ -1285,6 +1336,16 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         return util::Error{error};
     }
 
+    // Distinguish the caller's approval from an independent wallet policy
+    // failure. Raising a maintenance allowance cannot override the latter.
+    if (current_fee > wallet.m_default_max_tx_fee) {
+        return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
+    }
+    if (maximum_fee && (current_fee <= 0 || current_fee > *maximum_fee)) {
+        if (creation_error) *creation_error = TransactionCreationError::FEE_LIMIT;
+        return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
+    }
+
     if (sign && !wallet.SignTransaction(txNew)) {
         return util::Error{_("Signing transaction failed")};
     }
@@ -1297,10 +1358,6 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         (!sign && tx_sizes.weight > MAX_STANDARD_TX_WEIGHT))
     {
         return util::Error{_("Transaction too large")};
-    }
-
-    if (current_fee > wallet.m_default_max_tx_fee) {
-        return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
     }
 
     if (gArgs.GetBoolArg("-walletrejectlongchains", DEFAULT_WALLET_REJECT_LONG_CHAINS)) {
@@ -1333,6 +1390,20 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         const CCoinControl& coin_control,
         bool sign)
 {
+    TransactionCreationError error;
+    return CreateTransaction(wallet, vecSend, change_pos, coin_control, sign, error);
+}
+
+util::Result<CreatedTransactionResult> CreateTransaction(
+        CWallet& wallet,
+        const std::vector<CRecipient>& vecSend,
+        int change_pos,
+        const CCoinControl& coin_control,
+        bool sign,
+        TransactionCreationError& error,
+        std::optional<CAmount> maximum_fee)
+{
+    error = TransactionCreationError::OTHER;
     if (vecSend.empty()) {
         return util::Error{_("Transaction must have at least one recipient")};
     }
@@ -1343,10 +1414,11 @@ util::Result<CreatedTransactionResult> CreateTransaction(
 
     LOCK(wallet.cs_wallet);
 
-    auto res = CreateTransactionInternal(wallet, vecSend, change_pos, coin_control, sign);
+    auto res = CreateTransactionInternal(wallet, vecSend, change_pos, coin_control, sign, maximum_fee, &error);
     TRACE4(coin_selection, normal_create_tx_internal, wallet.GetName().c_str(), bool(res),
            res ? res->fee : 0, res ? res->change_pos : 0);
     if (!res) return res;
+    error = TransactionCreationError::NONE;
     const auto& txr_ungrouped = *res;
     // try with avoidpartialspends unless it's enabled already
     if (txr_ungrouped.fee > 0 /* 0 means non-functional fee rate estimation */ && wallet.m_max_aps_fee > -1 && !coin_control.m_avoid_partial_spends) {
@@ -1360,7 +1432,7 @@ util::Result<CreatedTransactionResult> CreateTransaction(
             ExtractDestination(txr_ungrouped.tx->vout[ungrouped_change_pos].scriptPubKey, tmp_cc.destChange);
         }
 
-        auto txr_grouped = CreateTransactionInternal(wallet, vecSend, change_pos, tmp_cc, sign);
+        auto txr_grouped = CreateTransactionInternal(wallet, vecSend, change_pos, tmp_cc, sign, maximum_fee);
         // if fee of this alternative one is within the range of the max fee, we use this one
         const bool use_aps{txr_grouped.has_value() ? (txr_grouped->fee <= txr_ungrouped.fee + wallet.m_max_aps_fee) : false};
         TRACE5(coin_selection, aps_create_tx_internal, wallet.GetName().c_str(), use_aps, txr_grouped.has_value(),

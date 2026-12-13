@@ -1418,8 +1418,8 @@ background-color:rgba(255, 255, 255, 0.15);
     min-width:160px;
     background-color:transparent;
     color:#003366;
-    margin-left:20px;
-    margin-top:10px;
+    margin-left:0px;
+    margin-top:0px;
     margin-right:5px;
     padding-right:5px;
     font-weight:bold;
@@ -1431,116 +1431,63 @@ background-color:rgba(255, 255, 255, 0.15);
     margin-left:3px;
     }
 
-    QWidget .QFrame#frame .QLabel#labelSpendable { /* Spendable Header */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:9pt;
-    margin-left:18px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelWatchonly { /* Watch-only Header */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:9pt;
-    margin-left:16px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelBalanceText { /* Available Balance Label */
+    /* Balance columns: equal type sizes keep amounts and units aligned. */
+    QWidget .QFrame#frame .QLabel#labelSpendable,
+    QWidget .QFrame#frame .QLabel#labelWatchonly {
     qproperty-alignment: 'AlignVCenter | AlignRight';
-    min-width:160px;
-    background-color:#003366;
-    color:#ffffff;
-    margin-right:5px;
-    padding-right:5px;
-    font-size:10pt;
+    font-size: 9pt;
+    margin: 0px;
+    }
+
+    QWidget .QFrame#frame .QLabel#labelBalanceText,
+    QWidget .QFrame#frame .QLabel#labelPaymasterReservedText,
+    QWidget .QFrame#frame .QLabel#labelOtherUnavailableText,
+    QWidget .QFrame#frame .QLabel#labelPendingText,
+    QWidget .QFrame#frame .QLabel#labelImmatureText,
+    QWidget .QFrame#frame .QLabel#labelTotalText {
+    qproperty-alignment: 'AlignVCenter | AlignRight';
+    min-width: 160px;
+    min-height: 28px;
+    font-size: 10pt;
+    font-weight: normal;
+    background-color: #ffffff;
+    color: #003366;
+    margin-right: 5px;
+    padding: 0px 5px;
+    border-radius: 6px;
+    }
+
+    QWidget .QFrame#frame .QLabel#labelBalanceText {
+    background-color: #003366;
+    color: #ffffff;
     font-weight: bold;
-    min-height:35px;
-    border-radius: 6px;
     }
 
-    QWidget .QFrame#frame .QLabel#labelBalance { /* Available Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:14pt;
-    color:#003366;
-    margin-left:0px;
+    QWidget .QFrame#frame .QLabel#labelBalance,
+    QWidget .QFrame#frame .QLabel#labelPaymasterReserved,
+    QWidget .QFrame#frame .QLabel#labelOtherUnavailable,
+    QWidget .QFrame#frame .QLabel#labelUnconfirmed,
+    QWidget .QFrame#frame .QLabel#labelImmature,
+    QWidget .QFrame#frame .QLabel#labelTotal,
+    QWidget .QFrame#frame .QLabel#labelWatchAvailable,
+    QWidget .QFrame#frame .QLabel#labelWatchPaymasterReserved,
+    QWidget .QFrame#frame .QLabel#labelWatchOtherUnavailable,
+    QWidget .QFrame#frame .QLabel#labelWatchPending,
+    QWidget .QFrame#frame .QLabel#labelWatchImmature,
+    QWidget .QFrame#frame .QLabel#labelWatchTotal {
+    qproperty-alignment: 'AlignVCenter | AlignRight';
+    min-height: 28px;
+    font-size: 11pt;
+    font-weight: normal;
+    color: #003366;
+    background-color: transparent;
+    margin: 0px;
+    padding: 0px;
+    }
+
+    QWidget .QFrame#frame .QLabel#labelBalance,
+    QWidget .QFrame#frame .QLabel#labelWatchAvailable {
     font-weight: bold;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelWatchAvailable { /* Watch-only Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:9pt;
-    color:#003366;
-    margin-left:16px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelPendingText { /* Pending Balance Label */
-    qproperty-alignment: 'AlignVCenter | AlignRight';
-    min-width:160px;
-    font-size:11pt;
-    background-color:#fff;
-    color:#003366;
-    margin-right:5px;
-    padding-right:5px;
-    border-radius: 6px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelUnconfirmed { /* Pending Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:13pt;
-    color:#003366;
-    margin-left:0px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelWatchPending { /* Watch-only Pending Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:11pt;
-    margin-left:16px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelImmatureText { /* Immature Balance Label */
-    qproperty-alignment: 'AlignVCenter | AlignRight';
-    min-width:160px;
-    font-size:11pt;
-    background-color:#fff;
-    color:#003366;
-    margin-right:5px;
-    padding-right:5px;
-    border-radius: 6px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelImmature { /* Immature Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:13pt;
-    color:#003366;
-    margin-left:0px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelWatchImmature { /* Watch-only Immature Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:11pt;
-    margin-left:16px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelTotalText { /* Total Balance Label */
-    qproperty-alignment: 'AlignVCenter | AlignRight';
-    min-width:160px;
-    font-size:11pt;
-    background-color:#fff;
-    color:#003366;
-    margin-right:5px;
-    padding-right:5px;
-    border-radius: 6px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelTotal { /* Total Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:13pt;
-    color:#003366;
-    margin-left:0px;
-    }
-
-    QWidget .QFrame#frame .QLabel#labelWatchTotal { /* Watch-only Total Balance */
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size:11pt;
-    margin-left:16px;
     }
 
     /* PRIVATESEND WIDGET */
@@ -2741,23 +2688,14 @@ QRadioButton::indicator {
     height: 16px;
     background-color: #003366;
     border: 2px solid #0066cc;
-    border-radius: 8px;
+    border-radius: 10px;
 }
 
+/* Qt style sheets have no browser-style ::after pseudo-element. */
 QRadioButton::indicator:checked {
-    background-color: #0066cc;
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+        stop: 0 #003366, stop: 0.42 #003366, stop: 0.5 #0066cc, stop: 1 #0066cc);
     border-color: #0066cc;
-}
-
-QRadioButton::indicator:checked::after {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: 3px;
-    background-color: #003366;
-    position: absolute;
-    top: 5px;
-    left: 5px;
 }
 
 QRadioButton::indicator:unchecked:hover {
@@ -4595,80 +4533,55 @@ DigiDollarOverviewWidget .QFrame#balanceFrame > .QLabel {
     min-height: 20px;
 }
 
-/* Balance Labels - Match main Overview tab styling */
-DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddBalanceLabel {
-    qproperty-alignment: 'AlignVCenter | AlignRight';
-    min-width: 160px;
-    background-color: #123f2b;
-    color: #ffffff;
-    margin-right: 5px;
-    padding-right: 5px;
-    font-size: 10pt;
-    font-weight: bold;
-    min-height: 35px;
-    border-radius: 6px;
-}
-
-DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddBalanceValue {
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
+/* Balance columns use the same typography and spacing as the DGB overview. */
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#balanceTitle {
+    min-height: 30px;
     font-size: 14pt;
-    color: #123f2b;
-    margin-left: 0px;
     font-weight: bold;
 }
 
-DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPendingLabel {
-    qproperty-alignment: 'AlignVCenter | AlignRight';
-    min-width: 160px;
-    font-size: 11pt;
-    background-color: #ffffff;
-    color: #123f2b;
-    margin-right: 5px;
-    padding-right: 5px;
-    border-radius: 6px;
-}
-
-DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPendingValue {
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size: 13pt;
-    color: #123f2b;
-    margin-left: 0px;
-}
-
-DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#dgbCollateralLabel {
-    qproperty-alignment: 'AlignVCenter | AlignRight';
-    min-width: 160px;
-    font-size: 11pt;
-    background-color: #ffffff;
-    color: #123f2b;
-    margin-right: 5px;
-    padding-right: 5px;
-    border-radius: 6px;
-}
-
-DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#dgbCollateralValue {
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size: 13pt;
-    color: #123f2b;
-    margin-left: 0px;
-}
-
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddBalanceLabel,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPaymasterReservedLabel,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddWalletTotalLabel,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPendingLabel,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#dgbCollateralLabel,
 DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#usdValueLabel {
     qproperty-alignment: 'AlignVCenter | AlignRight';
     min-width: 160px;
-    font-size: 11pt;
+    min-height: 28px;
+    font-size: 10pt;
+    font-weight: normal;
     background-color: #ffffff;
     color: #123f2b;
     margin-right: 5px;
-    padding-right: 5px;
+    padding: 0px 5px;
     border-radius: 6px;
 }
 
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddBalanceLabel {
+    background-color: #123f2b;
+    color: #ffffff;
+    font-weight: bold;
+}
+
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddBalanceValue,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPaymasterReservedValue,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddWalletTotalValue,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPendingValue,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#dgbCollateralValue,
 DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#usdValueValue {
-    qproperty-alignment: 'AlignVCenter | AlignLeft';
-    font-size: 13pt;
+    qproperty-alignment: 'AlignVCenter | AlignRight';
+    min-height: 28px;
+    font-size: 11pt;
+    font-weight: normal;
     color: #123f2b;
-    margin-left: 0px;
+    background-color: transparent;
+    margin: 0px;
+    padding: 0px;
+}
+
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddBalanceValue {
+    font-weight: bold;
 }
 
 /* System Health Frame - Compact */
@@ -5179,7 +5092,6 @@ DigiDollarMintWidget QLabel#availableDGBLabel {
 /* Value labels - emphasized bold */
 DigiDollarMintWidget QLabel#usdValueValue,
 DigiDollarMintWidget QLabel#lockTierInfoValue,
-DigiDollarMintWidget QLabel#oraclePriceValue,
 DigiDollarMintWidget QLabel#collateralValue,
 DigiDollarMintWidget QLabel#ratioValue,
 DigiDollarMintWidget QLabel#availableDGBValue {
@@ -5478,10 +5390,8 @@ DigiDollarRedeemWidget QProgressBar#healthBar {
     min-height: 20px;
 }
 
-/* Validation labels - info styling */
+/* Compact validation hints use the shared semantic status colours below. */
 DigiDollarRedeemWidget QLabel#positionValidationLabel {
-    color: #666666;
-    font-weight: normal;
     font-size: 10pt;
 }
 
@@ -6092,6 +6002,8 @@ DigiDollarRedeemWidget QFrame#positionInfoFrame {
 }
 
 DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddBalanceLabel,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPaymasterReservedLabel,
+DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddWalletTotalLabel,
 DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#ddPendingLabel,
 DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#dgbCollateralLabel,
 DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#usdValueLabel,
@@ -6112,7 +6024,6 @@ DigiDollarOverviewWidget .QFrame#systemHealthFrame .QLabel#systemHealthValue,
 DigiDollarOverviewWidget .QFrame#systemHealthFrame .QLabel#dcaLevelValue,
 DigiDollarOverviewWidget .QFrame#systemHealthFrame .QLabel#errLevelValue {
     background-color: transparent;
-    color: #123f2b !important;
 }
 
 DigiDollarOverviewWidget .QFrame#networkTotalsFrame {
@@ -6297,6 +6208,1075 @@ DigiDollarMintWidget QProgressBar#ratioBar::chunk {
     background-color: #35b86b;
 }
 
+/* Send $DD: clear hierarchy and unmistakable fee-funding selection. */
+DigiDollarSendWidget QLabel#feeFundingHeading {
+    color: #123f2b;
+    font-size: 16pt;
+    font-weight: 700;
+    padding: 0 0 4px 0;
+}
+
+DigiDollarSendWidget QLabel#feeFundingIntroduction {
+    color: #416553;
+    font-size: 10pt;
+    font-weight: normal;
+    padding: 0 0 6px 0;
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"] {
+    background-color: #f7fcf9;
+    border: 1px solid #9bcbb0;
+    border-radius: 8px;
+    padding: 2px;
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"]:hover {
+    background-color: #edf8f1;
+    border-color: #35a969;
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"][feeSelected="true"] {
+    background-color: #dff5e7;
+    border: 2px solid #1f9d57;
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"] QRadioButton {
+    color: #123f2b;
+    font-size: 11pt;
+    font-weight: 700;
+    spacing: 10px;
+}
+
+/* Keep the indicator's border width stable; draw the selected dot separately. */
+DigiDollarSendWidget QFrame[feeChoice="true"] QRadioButton::indicator {
+    width: 18px;
+    height: 18px;
+    border: 2px solid #6fa889;
+    border-radius: 11px;
+    background-color: #ffffff;
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"] QRadioButton::indicator:checked {
+    border-color: #1f9d57;
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+        stop: 0 #1f9d57, stop: 0.42 #1f9d57, stop: 0.5 #ffffff, stop: 1 #ffffff);
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"] QRadioButton::indicator:disabled {
+    border-color: #789184;
+    background: #edf2ef;
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"] QRadioButton::indicator:checked:disabled {
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+        stop: 0 #789184, stop: 0.42 #789184, stop: 0.5 #edf2ef, stop: 1 #edf2ef);
+}
+
+DigiDollarSendWidget QFrame[feeChoice="true"] QRadioButton:disabled {
+    color: #65786d;
+}
+
+DigiDollarSendWidget QLabel[feeChoiceDescription="true"] {
+    color: #416553;
+    font-size: 10pt;
+    font-weight: normal;
+    padding-left: 30px;
+}
+
+DigiDollarSendWidget QLabel[feeChoiceBadge="true"] {
+    background-color: #1f9d57;
+    color: #ffffff;
+    border-radius: 9px;
+    font-size: 8pt;
+    font-weight: 700;
+    padding: 3px 9px;
+}
+
+DigiDollarSendWidget QLabel#feeFundingModeExplanation {
+    background-color: #edf8f1;
+    color: #123f2b;
+    border-left: 4px solid #1f9d57;
+    border-radius: 3px;
+    font-size: 10pt;
+    font-weight: 600;
+    padding: 8px 10px;
+}
+
+DigiDollarSendWidget QLabel#feeFundingSummary {
+    background-color: #ffffff;
+    color: #123f2b;
+    border: 1px solid #9bcbb0;
+    border-radius: 6px;
+    font-size: 10pt;
+    font-weight: normal;
+    padding: 10px;
+}
+
+/* Include the Paymaster privacy/selection controls in the DD send palette. */
+DigiDollarSendWidget QAbstractSpinBox,
+DigiDollarSendWidget QAbstractSpinBox QLineEdit {
+    background-color: #ffffff;
+    color: #123f2b;
+    selection-background-color: #147a42;
+    selection-color: #ffffff;
+}
+
+DigiDollarSendWidget QComboBox {
+    background-color: #ffffff;
+    color: #123f2b;
+    border: 1px solid #9bcbb0;
+}
+
+DigiDollarSendWidget QComboBox QAbstractItemView {
+    background-color: #ffffff;
+    color: #123f2b;
+    selection-background-color: #147a42;
+    selection-color: #ffffff;
+    border: 1px solid #9bcbb0;
+}
+
+DigiDollarSendWidget QComboBox::item {
+    background-color: #ffffff;
+    color: #123f2b;
+}
+
+DigiDollarSendWidget QComboBox::item:selected,
+DigiDollarSendWidget QComboBox::item:hover,
+DigiDollarSendWidget QComboBox QAbstractItemView::item:selected,
+DigiDollarSendWidget QComboBox QAbstractItemView::item:hover {
+    background-color: #147a42;
+    color: #ffffff;
+}
+
+/* Keep the Paymaster offer preview inside the DigiDollar palette instead of
+   inheriting the global blue DGB table styling. */
+DigiDollarSendWidget QTableWidget#paymasterOffers {
+    background-color: #ffffff;
+    alternate-background-color: #e6f7ec;
+    color: #123f2b;
+    gridline-color: #c8ead6;
+    border: 1px solid #1f9d57;
+}
+
+DigiDollarSendWidget QTableWidget#paymasterOffers::item {
+    background-color: #ffffff;
+    color: #123f2b;
+    padding: 6px;
+}
+
+DigiDollarSendWidget QTableWidget#paymasterOffers::item:alternate {
+    background-color: #e6f7ec;
+}
+
+QHeaderView#paymasterOffersHeader::section,
+QTableWidget#paymasterOffers QTableCornerButton::section {
+    background-color: #1f9d57;
+    color: #ffffff;
+    border: none;
+    border-right: 1px solid #c8ead6;
+    border-bottom: 1px solid #c8ead6;
+    padding: 7px;
+    font-weight: 700;
+}
+
+/* Send $DD: focused protected Paymaster session. */
+DigiDollarSendWidget QFrame#paymasterSessionFrame {
+    background-color: #f7fcf9;
+    border: 2px solid #1f9d57;
+    border-radius: 9px;
+    padding: 8px;
+}
+
+DigiDollarSendWidget QLabel#paymasterSessionHeading {
+    color: #123f2b;
+    font-size: 16pt;
+    font-weight: 700;
+}
+
+DigiDollarSendWidget QLabel#paymasterSessionNextStep {
+    background-color: #edf8f1;
+    color: #123f2b;
+    border-left: 4px solid #1f9d57;
+    border-radius: 4px;
+    font-size: 11pt;
+    font-weight: 600;
+    padding: 10px;
+}
+
+DigiDollarSendWidget QPushButton#paymasterSessionPrimaryAction {
+    background-color: #16894d;
+    color: #ffffff;
+    border: 1px solid #147a42;
+    border-radius: 5px;
+    font-size: 11pt;
+    font-weight: 700;
+    padding: 10px 18px;
+}
+
+DigiDollarSendWidget QPushButton#paymasterSessionPrimaryAction:hover {
+    background-color: #1f9d57;
+}
+
+DigiDollarSendWidget QFrame#paymasterSessionSecondaryActions,
+DigiDollarSendWidget QFrame#paymasterSessionTechnicalDetails {
+    background-color: #ffffff;
+    border: 1px solid #9bcbb0;
+    border-radius: 6px;
+    padding: 6px;
+}
+
+DigiDollarSendWidget QLineEdit[paymasterSessionLocked="true"] {
+    background-color: #eef4f0;
+    color: #4b6658;
+    border: 1px solid #9bcbb0;
+}
+
+DigiDollarSendWidget QPushButton#paymasterExplanationButton {
+    background-color: transparent;
+    color: #147a42 !important;
+    border: 1px solid #1f9d57;
+    padding: 4px 10px;
+    font-size: 9pt;
+}
+
+DigiDollarSendWidget QPushButton#paymasterExplanationButton:hover {
+    background-color: #1f9d57;
+    color: #ffffff !important;
+}
+
+/* Explicit Paymaster scroll surfaces avoid platform-palette leaks and keep
+   the operator pages consistent when switching between themes. */
+QWidget#paymasterWidget,
+QWidget#paymasterWidget QDialog,
+DigiDollarSendWidget QMessageBox,
+QWidget#paymasterWidget QStackedWidget#paymasterSettingsPages,
+QWidget#paymasterWidget QStackedWidget#paymasterOperatorPages,
+QWidget#paymasterWidget QScrollArea#paymasterOverviewPage,
+QWidget#paymasterWidget QScrollArea#paymasterConnectionPage,
+QWidget#paymasterWidget QScrollArea#paymasterDiagnosticsPage,
+QWidget#paymasterWidget QScrollArea#paymasterManagementPage,
+QWidget#paymasterWidget QScrollArea#paymasterLifecyclePage,
+QWidget#paymasterWidget QScrollArea#paymasterAutomationPage,
+QWidget#paymasterWidget QScrollArea#paymasterSettingsHome,
+QWidget#paymasterWidget QScrollArea#paymasterConfigurationPage,
+QWidget#paymasterWidget QScrollArea#paymasterSafetyPolicyPage,
+QWidget#paymasterWidget QScrollArea#paymasterLiquidityPage,
+QWidget#paymasterWidget QScrollArea#paymasterFinancesPage,
+QWidget#paymasterWidget QScrollArea#paymasterActivityPage,
+QWidget#paymasterWidget QWidget#paymasterOverviewContents,
+QWidget#paymasterWidget QWidget#paymasterConnectionContents,
+QWidget#paymasterWidget QWidget#paymasterNodeConfigEditor,
+QWidget#paymasterWidget QWidget#paymasterDiagnosticsContents,
+QWidget#paymasterWidget QWidget#paymasterManagementContents,
+QWidget#paymasterWidget QWidget#paymasterLifecycleContents,
+QWidget#paymasterWidget QWidget#paymasterSettingsContents,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents,
+QWidget#paymasterWidget QWidget#paymasterFinancesContents,
+QWidget#paymasterWidget QWidget#paymasterActivityContents {
+    background-color: #eef9f2;
+    color: #123f2b;
+}
+
+QWidget#paymasterWidget QWidget#paymasterConnectionContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterDiagnosticsContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterManagementContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterLifecycleContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents QGroupBox,
+QWidget#paymasterWidget QWidget#paymasterActivityContents QGroupBox {
+    background-color: #f7fcf9;
+    color: #123f2b;
+    border: 1px solid #9bcbb0;
+    border-radius: 6px;
+    margin-top: 10px;
+    padding-top: 8px;
+}
+
+QWidget#paymasterWidget QDialog QLabel,
+DigiDollarSendWidget QMessageBox QLabel,
+QWidget#paymasterWidget QWidget#paymasterConnectionContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterDiagnosticsContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterManagementContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterLifecycleContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterActivityContents QLabel,
+QWidget#paymasterWidget QWidget#paymasterConnectionContents QCheckBox,
+QWidget#paymasterWidget QWidget#paymasterManagementContents QCheckBox,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents QCheckBox,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents QCheckBox,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents QCheckBox,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents QCheckBox,
+QWidget#paymasterWidget QWidget#paymasterActivityContents QCheckBox {
+    color: #123f2b;
+}
+
+QWidget#paymasterWidget QWidget#paymasterConnectionContents QLineEdit,
+QWidget#paymasterWidget QWidget#paymasterManagementContents QLineEdit,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents QLineEdit,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents QLineEdit,
+QWidget#paymasterWidget QWidget#paymasterConnectionContents QSpinBox,
+QWidget#paymasterWidget QWidget#paymasterManagementContents QSpinBox,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents QSpinBox,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents QSpinBox,
+QWidget#paymasterWidget QWidget#paymasterConnectionContents QDoubleSpinBox,
+QWidget#paymasterWidget QWidget#paymasterManagementContents QDoubleSpinBox,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents QDoubleSpinBox,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents QDoubleSpinBox,
+QWidget#paymasterWidget QWidget#paymasterConnectionContents QComboBox,
+QWidget#paymasterWidget QWidget#paymasterManagementContents QComboBox,
+QWidget#paymasterWidget QWidget#paymasterAutomationContents QComboBox,
+QWidget#paymasterWidget QWidget#paymasterConfigurationContents QComboBox,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents QLineEdit,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents QSpinBox,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents QDoubleSpinBox,
+QWidget#paymasterWidget QWidget#paymasterSafetyPolicyContents QComboBox,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents QLineEdit,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents QSpinBox,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents QDoubleSpinBox,
+QWidget#paymasterWidget QWidget#paymasterLiquidityContents QComboBox {
+    background-color: #ffffff;
+    color: #123f2b;
+    border: 1px solid #1f9d57;
+    selection-background-color: #1f9d57;
+    selection-color: #ffffff;
+}
+
+QWidget#paymasterWidget QLabel#paymasterEnableStatus {
+    background-color: #e3f5e9;
+    color: #123f2b;
+    border-left: 4px solid #1f9d57;
+    border-radius: 3px;
+    padding: 8px 10px;
+    font-weight: 600;
+}
+
+/* Task-oriented Paymaster operator console. */
+QWidget#paymasterWidget QLabel[paymasterRole="pageHeading"] {
+    color: #123f2b;
+    font-size: 20pt;
+    font-weight: 700;
+    padding-top: 4px;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="pageIntroduction"] {
+    color: #416553;
+    font-size: 11pt;
+    padding-bottom: 4px;
+}
+
+QWidget#paymasterWidget QFrame[paymasterRole="statusCard"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="card"] {
+    background-color: #ffffff;
+    border: 1px solid #9bcbb0;
+    border-radius: 8px;
+    padding: 12px;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="cardHeading"] {
+    color: #123f2b;
+    font-size: 13pt;
+    font-weight: 700;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"] {
+    color: #345b47;
+    font-size: 10pt;
+    min-height: 34px;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="ready"] { color: #08753c; }
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="waiting"] { color: #8a5a00; }
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="action"] { color: #945000; }
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="error"] { color: #b42318; }
+
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="neutral"] {
+    color: #415c50;
+    border-left: 3px solid #91a89b;
+    background-color: transparent;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="capitalMetric"] { color: #415c50; }
+QWidget#paymasterWidget QLabel[paymasterRole="capitalMetric"][statusKind="ready"] { color: #08753c; }
+QWidget#paymasterWidget QLabel[paymasterRole="capitalMetric"][statusKind="waiting"] { color: #8a5a00; }
+QWidget#paymasterWidget QLabel[paymasterRole="capitalMetric"][statusKind="error"] { color: #b42318; }
+
+QWidget#paymasterWidget QPushButton[paymasterRole="disclosure"],
+QWidget#paymasterWidget QPushButton[paymasterRole="secondaryAction"] {
+    background-color: transparent;
+    color: #147a42;
+    border: 1px solid #9bcbb0;
+    border-radius: 5px;
+    padding: 7px 12px;
+    font-weight: 600;
+}
+
+QWidget#paymasterWidget QPushButton[paymasterRole="primaryAction"] {
+    background-color: #16894d;
+    color: #ffffff;
+    border: 1px solid #147a42;
+    border-radius: 5px;
+    padding: 9px 16px;
+    font-size: 10pt;
+    font-weight: 700;
+}
+
+QWidget#paymasterWidget QCheckBox[paymasterRole="choiceCard"] {
+    background-color: #f7fcf9;
+    border: 1px solid #9bcbb0;
+    border-radius: 6px;
+    padding: 10px;
+    font-weight: 650;
+}
+
+QWidget#paymasterWidget QCheckBox[paymasterRole="choiceCard"]:checked {
+    border: 2px solid #1f9d57;
+    background-color: #e3f5e9;
+}
+
+QWidget#paymasterWidget QFrame[paymasterRole="notice"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="notice"] {
+    background-color: #edf8f1;
+    border: 1px solid #9bcbb0;
+    border-left: 4px solid #1f9d57;
+    border-radius: 6px;
+    padding: 10px;
+}
+
+QWidget#paymasterWidget QLineEdit,
+QWidget#paymasterWidget QSpinBox,
+QWidget#paymasterWidget QDoubleSpinBox,
+QWidget#paymasterWidget QComboBox {
+    min-height: 30px;
+    border-radius: 4px;
+    padding-left: 8px;
+}
+
+QWidget#paymasterWidget QLineEdit:focus,
+QWidget#paymasterWidget QSpinBox:focus,
+QWidget#paymasterWidget QDoubleSpinBox:focus,
+QWidget#paymasterWidget QComboBox:focus,
+QWidget#paymasterWidget QPushButton:focus {
+    border-color: #8a5a00;
+}
+
+/* Paymaster operator console — DigiDollar visual system v2. */
+QWidget#paymasterWidget {
+    background-color: #f2f8f4;
+    color: #173c2a;
+}
+
+QWidget#paymasterWidget QLabel {
+    color: #173c2a;
+    font-size: 10pt;
+    font-weight: 400;
+}
+
+QWidget#paymasterWidget QFrame#paymasterOperatorHeader {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 #e1f4e8, stop:1 #f1faf4);
+    border: 1px solid #8bc9a6;
+    border-radius: 12px;
+}
+
+QWidget#paymasterWidget QLabel#paymasterOperatorHeading {
+    color: #123f2b;
+    font-size: 20pt;
+    font-weight: 700;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="walletHeading"] {
+    color: #25704a;
+    font-size: 10pt;
+    font-weight: 600;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="globalStatus"] {
+    color: #345b47;
+    font-size: 10pt;
+    font-weight: 400;
+}
+
+QWidget#paymasterWidget QStackedWidget#paymasterOperatorPages {
+    background-color: transparent;
+    border: 0px;
+    border-top: 1px solid #a6cfb7;
+    top: -1px;
+}
+
+QWidget#paymasterWidget QWidget#paymasterPageColumn {
+    background-color: transparent;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="pageHeading"] {
+    color: #123f2b;
+    font-size: 19pt;
+    font-weight: 700;
+    padding: 4px 0px 0px 0px;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="pageIntroduction"] {
+    color: #4c705d;
+    font-size: 10pt;
+    font-weight: 400;
+    padding: 0px 0px 8px 0px;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="mutedText"] {
+    color: #557562;
+    font-size: 9pt;
+    font-weight: 400;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="summaryText"] {
+    color: #244d37;
+    background-color: #edf8f1;
+    border-left: 3px solid #1f9d57;
+    border-radius: 4px;
+    padding: 9px 11px;
+    font-weight: 500;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="card"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="technicalCard"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="heroCard"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="maintenanceCard"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="nextStepCard"] {
+    background-color: #ffffff;
+    color: #173c2a;
+    border: 1px solid #a9cfb9;
+    border-radius: 10px;
+    margin-top: 16px;
+    padding: 17px 16px 14px 16px;
+    font-size: 11pt;
+    font-weight: 650;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="card"]::title,
+QWidget#paymasterWidget QGroupBox[paymasterRole="technicalCard"]::title,
+QWidget#paymasterWidget QGroupBox[paymasterRole="heroCard"]::title,
+QWidget#paymasterWidget QGroupBox[paymasterRole="maintenanceCard"]::title,
+QWidget#paymasterWidget QGroupBox[paymasterRole="nextStepCard"]::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 14px;
+    padding: 0px 7px;
+    color: #123f2b;
+    background-color: #f2f8f4;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="heroCard"] {
+    background-color: #edf8f1;
+    border-color: #7fbe9a;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="nextStepCard"][statusKind="ready"] {
+    background-color: #f4fbf6;
+    border-left: 5px solid #1f9d57;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="nextStepCard"][statusKind="waiting"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="nextStepCard"][statusKind="action"] {
+    background-color: #fff8e6;
+    border-color: #d6ad43;
+    border-left: 5px solid #c88900;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="nextStepCard"][statusKind="error"] {
+    background-color: #fff0f0;
+    border-color: #d98b8b;
+    border-left: 5px solid #c62828;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="maintenanceCard"][statusKind="waiting"],
+QWidget#paymasterWidget QGroupBox[paymasterRole="maintenanceCard"][statusKind="action"] {
+    background-color: #fff9e9;
+    border-color: #d5bd70;
+    border-left: 5px solid #c99a20;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="maintenanceCard"][statusKind="ready"] {
+    background-color: #edf8f1;
+    border-color: #7fbe9a;
+    border-left: 5px solid #1f9d57;
+}
+
+QWidget#paymasterWidget QGroupBox[paymasterRole="maintenanceCard"][statusKind="error"] {
+    background-color: #fff0f0;
+    border-color: #dfa1a1;
+    border-left: 5px solid #c83a3a;
+}
+
+QWidget#paymasterWidget QFrame[paymasterRole="statusCard"] {
+    background-color: #ffffff;
+    border: 1px solid #a9cfb9;
+    border-radius: 11px;
+}
+
+QWidget#paymasterWidget QFrame[paymasterRole="statusCard"]:hover {
+    background-color: #f4fbf6;
+    border-color: #4eaa76;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="cardHeading"] {
+    color: #123f2b;
+    font-size: 13pt;
+    font-weight: 650;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"] {
+    color: #345b47;
+    background-color: #f1f8f4;
+    border-radius: 5px;
+    padding: 8px 10px;
+    min-height: 32px;
+    font-size: 9pt;
+    font-weight: 500;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="ready"] {
+    color: #08753c;
+    border-left: 3px solid #1f9d57;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="waiting"] {
+    color: #77540a;
+    border-left: 3px solid #c99a20;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="action"] {
+    color: #8a4b0b;
+    border-left: 3px solid #d1842c;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="statusText"][statusKind="error"] {
+    color: #a83232;
+    border-left: 3px solid #d35656;
+}
+
+QWidget#paymasterWidget QFrame[paymasterRole="choicePanel"] {
+    background-color: #f8fcf9;
+    border: 1px solid #a9cfb9;
+    border-radius: 9px;
+}
+
+QWidget#paymasterWidget QFrame[paymasterRole="choicePanel"][selected="true"] {
+    background-color: #e3f5e9;
+    border: 2px solid #1f9d57;
+}
+
+QWidget#paymasterWidget QCheckBox[paymasterRole="choiceCard"] {
+    background-color: transparent;
+    border: 0px;
+    padding: 2px;
+    color: #123f2b;
+    font-size: 11pt;
+    font-weight: 650;
+}
+
+QWidget#paymasterWidget QCheckBox[paymasterRole="choiceCard"]:checked {
+    background-color: transparent;
+    border: 0px;
+}
+
+QWidget#paymasterWidget QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    background-color: #ffffff;
+    border: 2px solid #1f9d57;
+    border-radius: 3px;
+}
+
+QWidget#paymasterWidget QCheckBox::indicator:checked {
+    background-color: #1f9d57;
+    border: 2px solid #146c3a;
+}
+
+QWidget#paymasterWidget QCheckBox::indicator:unchecked:hover {
+    background-color: #e8f7ed;
+    border-color: #146c3a;
+}
+
+QWidget#paymasterWidget QCheckBox::indicator:disabled {
+    background-color: #dce9e1;
+    border-color: #9bb6a5;
+}
+
+QWidget#paymasterWidget QPushButton[paymasterRole="primaryAction"] {
+    background-color: #16894d;
+    color: #ffffff;
+    border: 1px solid #147a42;
+    border-radius: 6px;
+    padding: 8px 15px;
+    min-height: 18px;
+    font-size: 9pt;
+    font-weight: 650;
+}
+
+QWidget#paymasterWidget QPushButton[paymasterRole="primaryAction"]:hover {
+    background-color: #1da75f;
+}
+
+QWidget#paymasterWidget QPushButton[paymasterRole="secondaryAction"],
+QWidget#paymasterWidget QPushButton[paymasterRole="disclosure"] {
+    background-color: #edf8f1;
+    color: #147a42;
+    border: 1px solid #8bc9a6;
+    border-radius: 6px;
+    padding: 7px 12px;
+    min-height: 17px;
+    font-size: 9pt;
+    font-weight: 550;
+}
+
+QWidget#paymasterWidget QPushButton[paymasterRole="secondaryAction"]:hover,
+QWidget#paymasterWidget QPushButton[paymasterRole="disclosure"]:hover {
+    background-color: #d8efe1;
+    border-color: #1f9d57;
+    color: #0e5f32;
+}
+
+QWidget#paymasterWidget QPushButton[paymasterRole="dangerAction"] {
+    background-color: #fff1f1;
+    color: #a83232;
+    border: 1px solid #dc9999;
+    border-radius: 6px;
+    padding: 8px 15px;
+    font-size: 9pt;
+    font-weight: 600;
+}
+
+QWidget#paymasterWidget QPushButton:disabled {
+    background-color: #e8eeea;
+    color: #85988d;
+    border-color: #c5d1ca;
+}
+
+QWidget#paymasterWidget QLineEdit,
+QWidget#paymasterWidget QSpinBox,
+QWidget#paymasterWidget QDoubleSpinBox,
+QWidget#paymasterWidget QComboBox {
+    background-color: #ffffff;
+    color: #173c2a;
+    border: 1px solid #83b99a;
+    border-radius: 6px;
+    min-height: 30px;
+    padding: 2px 9px;
+    selection-background-color: #16894d;
+}
+
+/* Preserve visible green increment/decrement arrows after styling the native
+   spin boxes. Without explicit subcontrols Windows renders an empty strip. */
+QWidget#paymasterWidget QSpinBox,
+QWidget#paymasterWidget QDoubleSpinBox {
+    padding-right: 32px;
+}
+
+QWidget#paymasterWidget QSpinBox::up-button,
+QWidget#paymasterWidget QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 27px;
+    background-color: #e8f7ed;
+    border-left: 1px solid #1f9d57;
+    border-bottom: 1px solid #9bcbb0;
+    border-top-right-radius: 5px;
+}
+
+QWidget#paymasterWidget QSpinBox::down-button,
+QWidget#paymasterWidget QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 27px;
+    background-color: #e8f7ed;
+    border-left: 1px solid #1f9d57;
+    border-bottom-right-radius: 5px;
+}
+
+QWidget#paymasterWidget QSpinBox::up-button:hover,
+QWidget#paymasterWidget QSpinBox::down-button:hover,
+QWidget#paymasterWidget QDoubleSpinBox::up-button:hover,
+QWidget#paymasterWidget QDoubleSpinBox::down-button:hover {
+    background-color: #c9ecd5;
+}
+
+QWidget#paymasterWidget QSpinBox::up-arrow,
+QWidget#paymasterWidget QDoubleSpinBox::up-arrow {
+    image: url(:/icons/spin_up);
+    width: 9px;
+    height: 6px;
+}
+
+QWidget#paymasterWidget QSpinBox::down-arrow,
+QWidget#paymasterWidget QDoubleSpinBox::down-arrow {
+    image: url(:/icons/spin_down);
+    width: 9px;
+    height: 6px;
+}
+
+QWidget#paymasterWidget QComboBox {
+    padding-right: 32px;
+}
+
+QWidget#paymasterWidget QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 27px;
+    background-color: #e8f7ed;
+    border-left: 1px solid #1f9d57;
+    border-top-right-radius: 5px;
+    border-bottom-right-radius: 5px;
+}
+
+QWidget#paymasterWidget QComboBox::drop-down:hover {
+    background-color: #c9ecd5;
+}
+
+QWidget#paymasterWidget QComboBox::down-arrow {
+    image: url(:/icons/spin_down);
+    width: 9px;
+    height: 6px;
+}
+
+QWidget#paymasterWidget QLineEdit:focus,
+QWidget#paymasterWidget QSpinBox:focus,
+QWidget#paymasterWidget QDoubleSpinBox:focus,
+QWidget#paymasterWidget QComboBox:focus,
+QWidget#paymasterWidget QPushButton:focus {
+    border: 2px solid #a66f00;
+}
+
+QWidget#paymasterWidget QPlainTextEdit {
+    background-color: #f7fbf8;
+    color: #345b47;
+    border: 1px solid #a9cfb9;
+    border-radius: 6px;
+    padding: 8px;
+    font-family: Consolas, monospace;
+    font-size: 9pt;
+}
+
+QWidget#paymasterWidget QTabWidget#paymasterFundingSafetyModels::pane {
+    background-color: #f8fcf9;
+    border: 1px solid #a9cfb9;
+    border-radius: 6px;
+}
+
+QWidget#paymasterWidget QTabWidget#paymasterFundingSafetyModels QTabBar::tab {
+    background-color: #e5f3ea;
+    color: #315f48;
+    border: 1px solid #a9cfb9;
+    padding: 7px 13px;
+}
+
+QWidget#paymasterWidget QTabWidget#paymasterFundingSafetyModels QTabBar::tab:selected {
+    background-color: #16894d;
+    color: #ffffff;
+}
+
+QWidget#paymasterWidget QScrollBar:vertical {
+    background-color: #f2f8f4;
+    width: 11px;
+    margin: 0px;
+}
+QWidget#paymasterWidget QScrollBar::handle:vertical {
+    background-color: #7fb697;
+    border-radius: 5px;
+    min-height: 32px;
+}
+QWidget#paymasterWidget QScrollBar::add-line:vertical,
+QWidget#paymasterWidget QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+/* Shared DigiDollar status language. Persistent messages use the same
+   success/waiting/action/error hierarchy throughout every $DD page. */
+QFrame[digidollarRole="statusBanner"],
+QLabel[digidollarRole="statusBanner"] {
+    background-color: #f1f7f3;
+    color: #234d38;
+    border: 1px solid #9bcbb0;
+    border-left: 5px solid #5e9d79;
+    border-radius: 7px;
+    padding: 9px 11px;
+}
+
+QFrame[digidollarRole="statusBanner"][statusKind="ready"],
+QLabel[digidollarRole="statusBanner"][statusKind="ready"] {
+    background-color: #edf8f1;
+    color: #0b6134;
+    border-color: #86c79f;
+    border-left-color: #1f9d57;
+}
+
+QFrame[digidollarRole="statusBanner"][statusKind="waiting"],
+QLabel[digidollarRole="statusBanner"][statusKind="waiting"] {
+    background-color: #fff8df;
+    color: #755000;
+    border-color: #d7b758;
+    border-left-color: #d99c17;
+}
+
+DigiDollarSendWidget QLabel#feeFundingSummary[statusKind="action"],
+QFrame[digidollarRole="statusBanner"][statusKind="action"],
+QLabel[digidollarRole="statusBanner"][statusKind="action"] {
+    background-color: #fff2d6;
+    color: #7b4300;
+    border-color: #dfa44e;
+    border-left-color: #d97706;
+}
+
+QFrame[digidollarRole="statusBanner"][statusKind="error"],
+QLabel[digidollarRole="statusBanner"][statusKind="error"] {
+    background-color: #fdecec;
+    color: #8f1d1d;
+    border-color: #df8e8e;
+    border-left-color: #c93636;
+}
+
+QFrame[digidollarRole="statusBanner"] QLabel {
+    background-color: transparent;
+    border: 0;
+}
+
+QFrame[digidollarRole="statusBanner"][statusKind="info"] QLabel { color: #234d38; }
+QFrame[digidollarRole="statusBanner"][statusKind="waiting"] QLabel { color: #755000; }
+QFrame[digidollarRole="statusBanner"][statusKind="ready"] QLabel { color: #0b6134; }
+QFrame[digidollarRole="statusBanner"][statusKind="action"] QLabel { color: #7b4300; }
+QFrame[digidollarRole="statusBanner"][statusKind="error"] QLabel { color: #8f1d1d; }
+
+QLabel[digidollarRole="statusText"] {
+    font-weight: 600;
+}
+QLabel[digidollarRole="statusText"][statusKind="info"] { color: #416553; }
+QLabel[digidollarRole="statusText"][statusKind="waiting"] { color: #8a5a00; }
+QLabel[digidollarRole="statusText"][statusKind="ready"] { color: #08753c; }
+QLabel[digidollarRole="statusText"][statusKind="action"] { color: #945000; }
+QLabel[digidollarRole="statusText"][statusKind="error"] { color: #b42318; }
+
+/* DigiDollar action controls must never fall back to the application's blue
+   DigiByte palette. The root selector covers current and future DD buttons. */
+QWidget#paymasterWidget QDialog QPushButton,
+DigiDollarSendWidget QMessageBox QPushButton,
+QWidget#digiDollarTab QPushButton,
+QDialog#digiDollarClientSafetyDialog QPushButton {
+    background-color: #1f9d57;
+    color: #ffffff !important;
+    border: 1px solid #147a42;
+    border-radius: 4px;
+    padding: 6px 12px;
+    font-weight: 600;
+}
+
+QWidget#paymasterWidget QDialog QPushButton:hover,
+DigiDollarSendWidget QMessageBox QPushButton:hover,
+QWidget#digiDollarTab QPushButton:hover,
+QDialog#digiDollarClientSafetyDialog QPushButton:hover {
+    background-color: #16894d;
+    border-color: #0f633c;
+    color: #ffffff !important;
+}
+
+QWidget#paymasterWidget QDialog QPushButton:pressed,
+DigiDollarSendWidget QMessageBox QPushButton:pressed,
+QWidget#digiDollarTab QPushButton:pressed,
+QDialog#digiDollarClientSafetyDialog QPushButton:pressed {
+    background-color: #0f633c;
+    border-color: #0f633c;
+}
+
+QWidget#paymasterWidget QDialog QPushButton:disabled,
+DigiDollarSendWidget QMessageBox QPushButton:disabled,
+QWidget#digiDollarTab QPushButton:disabled,
+QDialog#digiDollarClientSafetyDialog QPushButton:disabled {
+    background-color: #c9ddd1;
+    color: #71897b !important;
+    border-color: #aac8b7;
+}
+
+QDialog#digiDollarClientSafetyDialog {
+    background-color: #eef9f2;
+    color: #123f2b;
+}
+
+QDialog#digiDollarClientSafetyDialog QLabel {
+    background-color: transparent;
+    color: #123f2b;
+}
+
+QDialog#digiDollarClientSafetyDialog QSpinBox,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox {
+    background-color: #ffffff;
+    color: #123f2b;
+    border: 1px solid #1f9d57;
+    border-radius: 4px;
+    padding: 5px 30px 5px 8px;
+    min-height: 24px;
+    selection-background-color: #bfe8ce;
+}
+
+QWidget#digiDollarTab QSpinBox::up-button,
+QWidget#digiDollarTab QSpinBox::down-button,
+QWidget#digiDollarTab QDoubleSpinBox::up-button,
+QWidget#digiDollarTab QDoubleSpinBox::down-button,
+QDialog#digiDollarClientSafetyDialog QSpinBox::up-button,
+QDialog#digiDollarClientSafetyDialog QSpinBox::down-button,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::up-button,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 26px;
+    background-color: #e6f7ec;
+    border-left: 1px solid #1f9d57;
+}
+
+QWidget#digiDollarTab QSpinBox::up-button,
+QWidget#digiDollarTab QDoubleSpinBox::up-button,
+QDialog#digiDollarClientSafetyDialog QSpinBox::up-button,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 4px;
+}
+
+QWidget#digiDollarTab QSpinBox::down-button,
+QWidget#digiDollarTab QDoubleSpinBox::down-button,
+QDialog#digiDollarClientSafetyDialog QSpinBox::down-button,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-top: 1px solid #9bcbb0;
+    border-bottom-right-radius: 4px;
+}
+
+QWidget#digiDollarTab QSpinBox::up-button:hover,
+QWidget#digiDollarTab QSpinBox::down-button:hover,
+QWidget#digiDollarTab QDoubleSpinBox::up-button:hover,
+QWidget#digiDollarTab QDoubleSpinBox::down-button:hover,
+QDialog#digiDollarClientSafetyDialog QSpinBox::up-button:hover,
+QDialog#digiDollarClientSafetyDialog QSpinBox::down-button:hover,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::up-button:hover,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::down-button:hover {
+    background-color: #c9ecd5;
+}
+
+QWidget#digiDollarTab QSpinBox::up-arrow,
+QWidget#digiDollarTab QDoubleSpinBox::up-arrow,
+QDialog#digiDollarClientSafetyDialog QSpinBox::up-arrow,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::up-arrow {
+    image: url(:/icons/spin_up);
+    width: 9px;
+    height: 6px;
+}
+
+QWidget#digiDollarTab QSpinBox::down-arrow,
+QWidget#digiDollarTab QDoubleSpinBox::down-arrow,
+QDialog#digiDollarClientSafetyDialog QSpinBox::down-arrow,
+QDialog#digiDollarClientSafetyDialog QDoubleSpinBox::down-arrow {
+    image: url(:/icons/spin_down);
+    width: 9px;
+    height: 6px;
+}
+
 /* Keep headings and recent amounts readable in the selected theme. */
 DigiDollarOverviewWidget .QFrame#balanceFrame .QLabel#balanceTitle,
 DigiDollarOverviewWidget .QFrame#systemHealthFrame .QLabel#healthTitle {
@@ -6322,4 +7302,279 @@ DigiDollarSendWidget .QLineEdit#noteEdit {
 QFileDialog QDialogButtonBox QPushButton:disabled {
     background-color: #dbe3eb;
     color: #536477;
+}
+
+/* Daily Paymaster operation: clear hierarchy, detail on demand. */
+QWidget#paymasterWidget QGroupBox#paymasterOperatorCard {
+    background-color: #edf8f1;
+    border-left: 4px solid #1f8750;
+}
+QWidget#paymasterWidget QGroupBox#paymasterOperatorCard[statusKind="waiting"] {
+    border-left-color: #986100;
+}
+QWidget#paymasterWidget QLabel#paymasterOperatorHeadline {
+    color: #143a28;
+    font-size: 20pt;
+    font-weight: 600;
+    padding: 6px 0px;
+}
+QWidget#paymasterWidget QLabel#paymasterOperatorHint {
+    color: #456650;
+    font-size: 11pt;
+    font-weight: 400;
+    padding: 2px 0px 12px 0px;
+}
+QWidget#paymasterWidget QLabel#paymasterOperatorConnection,
+QWidget#paymasterWidget QLabel#paymasterOperatorWallet {
+    color: #456650;
+    font-size: 9pt;
+    font-weight: 400;
+    padding: 2px 0px;
+}
+/* Operator finance summaries use aligned values rather than prose banners. */
+QWidget#paymasterWidget QLabel#paymasterFinanceSelectedSummary {
+    background: transparent;
+    color: #143a28;
+    font-size: 12pt;
+    font-weight: 600;
+    padding: 8px 0px 2px 0px;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="financeAmount"] {
+    background: transparent;
+    color: #143a28;
+    font-size: 20pt;
+    font-weight: 600;
+    padding: 4px 0px;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="financeValue"] {
+    background: transparent;
+    color: #143a28;
+    font-size: 11pt;
+    font-weight: 500;
+    padding: 5px 0px;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="financeRowTitle"] {
+    background: transparent;
+    color: #143a28;
+    font-size: 10pt;
+    padding: 5px 0px;
+}
+QWidget#paymasterWidget QLabel[paymasterRole="financeColumnHeading"] {
+    background: transparent;
+    color: #143a28;
+    font-size: 10pt;
+    font-weight: 600;
+    padding: 6px 0px;
+    border-bottom: 1px solid #b6d6c2;
+}
+
+QWidget#paymasterWidget QLabel[paymasterRole="financeTotal"] {
+    background: transparent;
+    color: #143a28;
+    font-size: 11pt;
+    font-weight: 600;
+    padding: 6px 0px;
+    border-top: 1px solid #b6d6c2;
+}
+
+/* Indeterminate provider-status activity, distinct from a percentage estimate. */
+QWidget#paymasterWidget QProgressBar#paymasterOperatorProgress {
+    border: 1px solid #9bcbb0;
+    border-radius: 3px;
+    background-color: #eef9f2;
+}
+QWidget#paymasterWidget QProgressBar#paymasterOperatorProgress::chunk {
+    background-color: #168b55;
+    width: 16px;
+    margin: 0 2px;
+}
+
+/* Client offer discovery: a short status, secondary timing and one preparation hint. */
+DigiDollarSendWidget QLabel#paymasterOffersStatus {
+    font-size: 16pt;
+    font-weight: 700;
+    padding: 0;
+}
+
+DigiDollarSendWidget QLabel#paymasterOfferStateIcon {
+    font-size: 30pt;
+    font-weight: 700;
+    padding: 0;
+}
+
+DigiDollarSendWidget QLabel#sendPaymasterClientSafetyStatus {
+    font-size: 10pt;
+    font-weight: 500;
+}
+
+DigiDollarSendWidget QLabel#paymasterOffersUpdated,
+DigiDollarSendWidget QLabel#paymasterOfferCheckHelp {
+    color: #39634b;
+    font-size: 10pt;
+    font-weight: normal;
+    padding: 0;
+}
+
+/* Provider activity and finance tables: cells, empty space and selection. */
+QWidget#paymasterWidget QTableWidget#paymasterActivityReservations,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceDailyTotals,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceEvents {
+    background-color: #ffffff;
+    alternate-background-color: #edf7f0;
+    color: #163e28;
+    gridline-color: #b5d4bf;
+    border: 1px solid #b5d4bf;
+    selection-background-color: #c6ead4;
+    selection-color: #163e28;
+}
+QWidget#paymasterWidget QTableWidget#paymasterActivityReservations::item,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceDailyTotals::item,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceEvents::item {
+    background-color: #ffffff;
+    color: #163e28;
+    padding: 6px 10px;
+}
+QWidget#paymasterWidget QTableWidget#paymasterActivityReservations::item:alternate,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceDailyTotals::item:alternate,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceEvents::item:alternate {
+    background-color: #edf7f0;
+}
+QWidget#paymasterWidget QTableWidget#paymasterActivityReservations::item:selected,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceDailyTotals::item:selected,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceEvents::item:selected {
+    background-color: #c6ead4;
+    color: #163e28;
+}
+QWidget#paymasterWidget QTableWidget#paymasterActivityReservations QHeaderView::section,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceDailyTotals QHeaderView::section,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceEvents QHeaderView::section {
+    background-color: #16804f;
+    color: #ffffff;
+    padding: 8px 10px;
+    border: none;
+    border-right: 1px solid #b5d4bf;
+    font-weight: 600;
+}
+QWidget#paymasterWidget QTableWidget#paymasterActivityReservations QTableCornerButton::section,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceDailyTotals QTableCornerButton::section,
+QWidget#paymasterWidget QTableWidget#paymasterFinanceEvents QTableCornerButton::section {
+    background-color: #16804f;
+    border: none;
+}
+
+
+/* Task-oriented Paymaster operator navigation. Keep these rules local. */
+QWidget#paymasterWidget QStackedWidget#paymasterOperatorPages,
+QWidget#paymasterWidget QStackedWidget#paymasterSettingsPages {
+    background-color: #f5faf7;
+    border: none;
+}
+QWidget#paymasterWidget QListWidget#paymasterNavigation {
+    background-color: #f5faf7;
+    color: #143526;
+    border: none;
+    padding: 4px;
+    outline: 0;
+}
+QWidget#paymasterWidget QListWidget#paymasterNavigation::item {
+    padding: 14px 10px;
+    margin: 3px 0;
+    border-radius: 6px;
+}
+QWidget#paymasterWidget QListWidget#paymasterNavigation::item:selected {
+    background-color: #d9f2e4;
+    color: #143526;
+    font-weight: bold;
+}
+QWidget#paymasterWidget QListWidget#paymasterNavigation::item:disabled {
+    color: #466454;
+}
+QWidget#paymasterWidget QListWidget#paymasterNavigation::item:focus,
+QWidget#paymasterWidget QPushButton:focus,
+QWidget#paymasterWidget QComboBox#paymasterNavigationSelect:focus {
+    border: 2px solid #187843;
+}
+QWidget#paymasterWidget QPushButton[paymasterRole="settingsAction"] {
+    text-align: left;
+    background-color: #ffffff;
+    color: #143526;
+    border: 1px solid #c5ddd0;
+    border-radius: 6px;
+    padding: 12px;
+    font-weight: bold;
+}
+QWidget#paymasterWidget QWidget#paymasterAutostartPanel {
+    border-top: 1px solid #c5ddd0;
+}
+QWidget#paymasterWidget QComboBox#paymasterNavigationSelect {
+    min-height: 32px;
+}
+
+QWidget#paymasterWidget QProgressBar#paymasterTaskProgress {
+    background: #e5f4eb;
+    border: 1px solid #a6d8b8;
+    border-radius: 4px;
+    min-height: 6px;
+    max-height: 8px;
+}
+QWidget#paymasterWidget QProgressBar#paymasterTaskProgress::chunk {
+    background: #14884a;
+    border-radius: 3px;
+}
+
+/* Native public-offer cards follow the DigiDollar theme, including the scroll viewport. */
+DigiDollarSendWidget QScrollArea#paymasterOfferCardsScroll,
+DigiDollarSendWidget QWidget#paymasterOfferCards {
+    background-color: #f7fcf9;
+    color: #123f2b;
+    border: none;
+}
+
+DigiDollarSendWidget QWidget#paymasterOfferCards QLabel[offerCardText="true"] {
+    font-size: 10pt;
+    font-weight: normal;
+}
+DigiDollarSendWidget QWidget#paymasterOfferCards QLabel[offerCardEmphasis="true"] {
+    font-weight: 700;
+}
+DigiDollarSendWidget QScrollArea#paymasterOfferCardsScroll QScrollBar:vertical {
+    background-color: #edf8f1;
+    width: 11px;
+    margin: 0px;
+}
+DigiDollarSendWidget QScrollArea#paymasterOfferCardsScroll QScrollBar::handle:vertical {
+    background-color: #93c9a8;
+    border-radius: 5px;
+    min-height: 32px;
+}
+DigiDollarSendWidget QScrollArea#paymasterOfferCardsScroll QScrollBar::add-line:vertical,
+DigiDollarSendWidget QScrollArea#paymasterOfferCardsScroll QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+DigiDollarSendWidget QScrollArea#paymasterOfferCardsScroll QScrollBar::add-page:vertical,
+DigiDollarSendWidget QScrollArea#paymasterOfferCardsScroll QScrollBar::sub-page:vertical {
+    background-color: #edf8f1;
+}
+
+/* Grouped node settings: distinguish the value from its source. */
+QWidget#paymasterWidget QWidget#paymasterNodeConfigEditor QLabel[paymasterRole="nodeSettingName"] {
+    color: #123f2b;
+    font-size: 10pt;
+    font-weight: 600;
+}
+
+QWidget#paymasterWidget QWidget#paymasterNodeConfigEditor QLabel[paymasterRole="nodeSettingValue"] {
+    color: #123f2b;
+    font-size: 11pt;
+    font-weight: 700;
+}
+
+QWidget#paymasterWidget QWidget#paymasterNodeConfigEditor QLabel[paymasterRole="nodeSettingSource"] {
+    color: #426650;
+    background-color: #edf8f1;
+    border: 1px solid #b8d9c7;
+    border-radius: 4px;
+    padding: 3px 7px;
+    font-size: 8pt;
+    font-weight: 400;
 }

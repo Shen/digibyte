@@ -11,6 +11,7 @@
 
 #include <qt/addresstablemodel.h>
 #include <qt/clientmodel.h>
+#include <qt/digibyteunits.h>
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
@@ -20,6 +21,7 @@
 #include <qt/transactiontablemodel.h>
 
 #include <common/args.h> // for GetBoolArg
+#include <core_io.h>
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <key_io.h>
@@ -49,17 +51,89 @@
 #include <stdint.h>
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <utility>
 
 #include <QDebug>
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSet>
+#include <QPointer>
+#include <QThread>
 #include <QTimer>
 
 using wallet::CCoinControl;
 using wallet::CRecipient;
 using wallet::DEFAULT_DISABLE_WALLET;
+
+namespace {
+
+UniValue SerializeDigiDollarHistory(const std::vector<DDTransaction>& transactions, bool live_status = true)
+{
+    UniValue result{UniValue::VARR};
+    for (const DDTransaction& tx : transactions) {
+        UniValue tx_info{UniValue::VOBJ};
+        tx_info.pushKV("txid", tx.txid);
+        tx_info.pushKV("category", tx.category);
+        tx_info.pushKV("amount", tx.incoming ? tx.amount : -tx.amount);
+        tx_info.pushKV("address", tx.address);
+        tx_info.pushKV("confirmations", tx.confirmations);
+        tx_info.pushKV("blockheight", tx.blockheight);
+        tx_info.pushKV("blockhash", tx.blockhash);
+        tx_info.pushKV("time", static_cast<int64_t>(tx.timestamp));
+        tx_info.pushKV("fee", ValueFromAmount(tx.fee));
+        tx_info.pushKV("comment", tx.comment);
+        tx_info.pushKV("abandoned", tx.abandoned);
+        tx_info.pushKV("lock_tier", tx.lock_tier);
+        tx_info.pushKV("in_mempool", tx.in_mempool);
+        tx_info.pushKV("wallet_state", !live_status ? "checking" : tx.is_expired_mint ? "expired_mint" :
+            (tx.is_local ? "local" :
+             (tx.abandoned ? "abandoned" :
+              (tx.confirmations < 0 ? "conflicted" :
+               (tx.confirmations > 0 ? "confirmed" : "pending")))));
+        result.push_back(std::move(tx_info));
+    }
+    return result;
+}
+
+UniValue SliceDigiDollarHistory(const UniValue& history, int count, int skip)
+{
+    UniValue result{UniValue::VARR};
+    if (!history.isArray() || count < 0 || skip < 0) return result;
+
+    const size_t begin = std::min<size_t>(static_cast<size_t>(skip), history.size());
+    const size_t end = std::min(history.size(), begin + static_cast<size_t>(count));
+    for (size_t index = begin; index < end; ++index) {
+        result.push_back(history[index]);
+    }
+    return result;
+}
+
+// Notifications run on Qt's event thread; construction may run on the wallet
+// loader's thread before moveToThread(), so protect registry access. Count the worker, not the view:
+// unloading a model must not declare its still-running scan finished. Node
+// scope includes other wallets sharing chain locks without mixing their rows.
+std::map<const interfaces::Node*, size_t> g_dd_history_reads;
+std::vector<QPointer<WalletModel>> g_dd_history_models;
+std::mutex g_dd_history_mutex;
+
+void NotifyDigiDollarHistoryReaders(const interfaces::Node* node)
+{
+    const auto models = [] {
+        std::lock_guard<std::mutex> lock(g_dd_history_mutex);
+        return g_dd_history_models;
+    }();
+    for (const auto& model : models) {
+        if (model && &model->node() == node) Q_EMIT model->digiDollarHistoryRefreshStateChanged();
+    }
+}
+
+} // namespace
 
 WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel& client_model, const PlatformStyle *platformStyle, QObject *parent) :
     QObject(parent),
@@ -67,7 +141,8 @@ WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel
     m_client_model(&client_model),
     m_node(client_model.node()),
     optionsModel(client_model.getOptionsModel()),
-    timer(new QTimer(this))
+    timer(new QTimer(this)),
+    m_async_work_queue(std::make_unique<WalletAsync::WorkQueue>(this))
 {
     fHaveWatchOnly = m_wallet->haveWatchOnly();
     addressTableModel = new AddressTableModel(this);
@@ -75,10 +150,26 @@ WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel
     recentRequestsTableModel = new RecentRequestsTableModel(this);
 
     subscribeToCoreSignals();
+
+    // WalletDB has already populated transaction_history at this point. Seed
+    // the model with only the rows that can be visible immediately, without
+    // performing descriptor ownership recovery on Qt's event thread. Persisted
+    // confirmations are not live status; the worker will replace this seed.
+    if (DigiDollarWallet* const dd_wallet = m_wallet->getDigiDollarWallet()) {
+        m_digi_dollar_history_cache =
+            SerializeDigiDollarHistory(dd_wallet->GetStoredDDTransactionHistory(/*count=*/50), /*live_status=*/false);
+    }
+    std::lock_guard<std::mutex> lock(g_dd_history_mutex);
+    g_dd_history_models.push_back(this);
 }
 
 WalletModel::~WalletModel()
 {
+    m_async_work_queue->stop();
+    {
+        std::lock_guard<std::mutex> lock(g_dd_history_mutex);
+        g_dd_history_models.erase(std::remove(g_dd_history_models.begin(), g_dd_history_models.end(), this), g_dd_history_models.end());
+    }
     unsubscribeFromCoreSignals();
 }
 
@@ -114,38 +205,82 @@ void WalletModel::updateStatus()
 
 void WalletModel::pollBalanceChanged()
 {
-    // Avoid recomputing wallet balances unless a TransactionChanged or
-    // BlockTip notification was received.
-    if (!fForceCheckBalanceChanged && m_cached_last_update_tip == getLastBlockProcessed()) return;
-
-    // Try to get balances and return early if locks can't be acquired. This
-    // avoids the GUI from getting stuck on periodical polls if the core is
-    // holding the locks for a longer time - for example, during a wallet
-    // rescan.
-    interfaces::WalletBalances new_balances;
-    uint256 block_hash;
-    if (!m_wallet->tryGetBalances(new_balances, block_hash)) {
-        return;
-    }
-
-    if (fForceCheckBalanceChanged || block_hash != m_cached_last_update_tip) {
-        fForceCheckBalanceChanged = false;
-
-        // Balance and number of transactions might have changed
-        m_cached_last_update_tip = block_hash;
-
-        checkBalanceChanged(new_balances);
-        if(transactionTableModel)
-            transactionTableModel->updateConfirmations();
-    }
+    if (m_balance_refresh_in_flight) return;
+    const bool changed = fForceCheckBalanceChanged || m_cached_last_update_tip != getLastBlockProcessed();
+    // Pool reservations and lockunspent can change without a new transaction or
+    // block. Bound this additional read to once per five seconds, off the GUI thread.
+    if (!changed && m_balance_refresh_timer.isValid() && m_balance_refresh_timer.elapsed() < 5000) return;
+    m_balance_refresh_timer.start();
+    m_balance_refresh_in_flight = true;
+    fForceCheckBalanceChanged = false;
+    const auto revision = m_balance_revision;
+    const auto wallet = m_wallet;
+    QPointer<WalletModel> guard{this};
+    QThread* thread = QThread::create([guard, wallet, changed, revision] {
+        interfaces::WalletBalances balances;
+        uint256 block_hash;
+        bool read{false};
+        try {
+            // Keep the existing non-blocking lock acquisition during rescans.
+            read = wallet->tryGetBalances(balances, block_hash);
+        } catch (const std::exception& e) {
+            LogPrint(BCLog::QT, "DGB balance snapshot failed: %s\n", e.what());
+        } catch (...) {
+            LogPrint(BCLog::QT, "DGB balance snapshot failed\n");
+        }
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard, [guard, balances, block_hash, read, changed, revision] {
+            if (!guard) return;
+            guard->m_balance_refresh_in_flight = false;
+            // A synchronous send or a newer notification may have overtaken this read.
+            if (!read || revision != guard->m_balance_revision || guard->fForceCheckBalanceChanged) {
+                guard->fForceCheckBalanceChanged = true;
+                return;
+            }
+            const bool update_confirmations = changed || block_hash != guard->m_cached_last_update_tip;
+            guard->m_cached_last_update_tip = block_hash;
+            guard->checkBalanceChanged(balances);
+            if (update_confirmations && guard->transactionTableModel) guard->transactionTableModel->updateConfirmations();
+        }, Qt::QueuedConnection);
+    });
+    asyncWorkQueue().schedule(thread, {WalletAsync::TaskKind::READ, false});
 }
 
 void WalletModel::checkBalanceChanged(const interfaces::WalletBalances& new_balances)
 {
-    if (new_balances.balanceChanged(m_cached_balances)) {
+    ++m_balance_revision;
+    const bool ownership_changed = new_balances.balanceChanged(m_cached_balances);
+    const bool availability_changed = new_balances.spendable != m_cached_balances.spendable ||
+        new_balances.watch_only != m_cached_balances.watch_only;
+    if (ownership_changed || availability_changed) {
         m_cached_balances = new_balances;
-        Q_EMIT balanceChanged(new_balances);
+        if (ownership_changed) Q_EMIT balanceChanged(new_balances);
+        Q_EMIT dgbBalanceChanged(new_balances);
     }
+}
+
+QString WalletModel::getDGBBalanceSummary(bool include_available) const
+{
+    const bool watch = m_wallet->isLegacy() && m_wallet->privateKeysDisabled();
+    const auto& balances = m_cached_balances;
+    const auto& part = watch ? balances.watch_only : balances.spendable;
+    const auto format = [this](CAmount amount) {
+        return DigiByteUnits::formatWithUnit(optionsModel->getDisplayUnit(), amount);
+    };
+    QStringList lines;
+    if (include_available) lines << tr("Available: %1").arg(part.valid ? format(part.available) : tr("Unavailable"));
+    if (!part.valid) {
+        lines << tr("Availability is unknown. Reserved funds remain protected.");
+    } else {
+        if (part.paymaster_reserved) lines << tr("Reserved for Paymaster: %1").arg(format(part.paymaster_reserved));
+        if (part.other_unavailable) lines << tr("Other unavailable: %1").arg(format(part.other_unavailable));
+    }
+    const CAmount pending = watch ? balances.unconfirmed_watch_only_balance : balances.unconfirmed_balance;
+    const CAmount immature = watch ? balances.immature_watch_only_balance : balances.immature_balance;
+    if (pending) lines << tr("Pending: %1").arg(format(pending));
+    if (immature) lines << tr("Immature: %1").arg(format(immature));
+    lines << tr("Wallet total: %1").arg(format((watch ? balances.watch_only_balance : balances.balance) + pending + immature));
+    return lines.join(QLatin1Char('\n'));
 }
 
 interfaces::WalletBalances WalletModel::getCachedBalance() const
@@ -220,7 +355,7 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
         return DuplicateAddress;
     }
 
-    // If no coin was manually selected, use the cached balance
+    // Use the same eligible inputs as funding, including provider-pool locks.
     // Future: can merge this call with 'createTransaction'.
     CAmount nBalance = getAvailableBalance(&coinControl);
 
@@ -479,11 +614,11 @@ WalletModel::UnlockContext WalletModel::requestUnlock()
     // If wallet is still locked, unlock was failed or cancelled, mark context as invalid
     bool valid = getEncryptionStatus() != Locked;
 
-    return UnlockContext(this, valid, was_locked);
+    return UnlockContext(m_wallet, valid, was_locked);
 }
 
-WalletModel::UnlockContext::UnlockContext(WalletModel *_wallet, bool _valid, bool _relock):
-        wallet(_wallet),
+WalletModel::UnlockContext::UnlockContext(std::shared_ptr<interfaces::Wallet> _wallet, bool _valid, bool _relock):
+        wallet(std::move(_wallet)),
         valid(_valid),
         relock(_relock)
 {
@@ -493,7 +628,7 @@ WalletModel::UnlockContext::~UnlockContext()
 {
     if(valid && relock)
     {
-        wallet->setWalletLocked(true);
+        wallet->lock();
     }
 }
 
@@ -636,19 +771,11 @@ uint256 WalletModel::getLastBlockProcessed() const
 
 CAmount WalletModel::getAvailableBalance(const CCoinControl* control)
 {
-    // No selected coins, return the cached balance
-    if (!control || !control->HasSelected()) {
-        const interfaces::WalletBalances& balances = getCachedBalance();
-        CAmount available_balance = balances.balance;
-        // if wallet private keys are disabled, this is a watch-only wallet
-        // so, let's include the watch-only balance.
-        if (balances.have_watch_only && m_wallet->privateKeysDisabled()) {
-            available_balance += balances.watch_only_balance;
-        }
-        return available_balance;
-    }
-    // Fetch balance from the wallet, taking into account the selected coins
-    return wallet().getAvailableBalance(*control);
+    // Max/Send must use current eligibility even if reservations changed since
+    // the last background display snapshot.
+    CCoinControl default_control;
+    default_control.fAllowWatchOnly = m_wallet->privateKeysDisabled();
+    return wallet().getAvailableBalance(control ? *control : default_control);
 }
 
 // DigiDollar method implementations
@@ -692,12 +819,15 @@ WalletModel::DigiDollarSendResult WalletModel::sendDigiDollar(const QString& add
         return DigiDollarSendResult(InvalidAmount, "", "Send amount must be positive");
     }
 
-    // Check if we have sufficient DigiDollar balance
-    CAmount currentBalance = getDigiDollarBalance();
-    if (amount > currentBalance) {
+    const auto balances = getDigiDollarBalanceSummary();
+    if (!balances.availability_known) {
+        return DigiDollarSendResult(TransactionCreationFailed, "",
+            tr("DigiDollar balance is currently unavailable. Refresh the wallet status and retry."));
+    }
+    if (amount > balances.available) {
         return DigiDollarSendResult(AmountExceedsBalance, "",
             QString("Insufficient DigiDollar balance. Available: %1, Requested: %2")
-                .arg(QString::number(currentBalance / 100.0, 'f', 2))
+                .arg(QString::number(balances.available / 100.0, 'f', 2))
                 .arg(QString::number(amount / 100.0, 'f', 2)));
     }
 
@@ -715,18 +845,15 @@ WalletModel::DigiDollarSendResult WalletModel::sendDigiDollar(const QString& add
         // Call backend to create and send transaction
         std::string txid;
         std::string error;
-        bool success = ddWallet->TransferDigiDollar(recipientAddr, amount, txid, error,
-                                                    nullptr, preset_dd_inputs, comment.toStdString());
+        bool submitted{false};
+        const bool success = ddWallet->TransferDigiDollar(recipientAddr, amount, txid, error,
+                                                         nullptr, preset_dd_inputs, comment.toStdString(), &submitted);
 
         if (!success) {
             // Transaction creation or sending failed
             LogPrintf("DigiDollar Qt: Send failed - %s\n", error);
             return DigiDollarSendResult(TransactionCreationFailed, "", QString::fromStdString(error));
         }
-
-        // Transaction successfully created and broadcast
-        LogPrint(BCLog::DIGIDOLLAR, "DigiDollar Qt: Send successful - %d cents to %s, txid: %s\n",
-                  amount, address.toStdString(), txid);
 
         // PHASE 7.4-7.6: Emit signals for UI updates
         // Force balance refresh to update all widgets
@@ -736,7 +863,7 @@ WalletModel::DigiDollarSendResult WalletModel::sendDigiDollar(const QString& add
         Q_EMIT pollBalanceChanged();
         Q_EMIT digiDollarChanged();
 
-        return DigiDollarSendResult(OK, QString::fromStdString(txid), "");
+        return DigiDollarSendResult(OK, QString::fromStdString(txid), "", submitted);
 
     } catch (const std::exception& e) {
         LogPrintf("DigiDollar Qt: Send exception - %s\n", e.what());
@@ -785,7 +912,12 @@ WalletModel::DigiDollarMintResult WalletModel::mintDigiDollar(CAmount ddAmount, 
 
     // Calculate required collateral
     CAmount requiredCollateral = calculateRequiredCollateral(ddAmount, lockTier);
-    CAmount availableDGBBalance = getAvailableDGBBalance();
+    const auto available = getSpendableDGBBalance();
+    if (!available) {
+        return DigiDollarMintResult(TransactionCreationFailed, "", "",
+            "Available DGB balance could not be read. Wait for a valid wallet balance before minting.");
+    }
+    const CAmount availableDGBBalance = *available;
 
     LogPrint(BCLog::DIGIDOLLAR, "DigiDollar Qt: Required collateral: %d sats (%.8f DGB)\n",
               requiredCollateral, requiredCollateral / 100000000.0);
@@ -1237,35 +1369,102 @@ WalletModel::DigiDollarRedeemResult WalletModel::redeemDigiDollar(const QString&
     }
 }
 
-CAmount WalletModel::getDigiDollarBalance() const
+void WalletModel::getDigiDollarBalanceAsync(DigiDollarBalanceCallback callback)
 {
-    // Query actual DigiDollar balance from wallet
-    // DD balance is tracked separately from regular DGB balance
-    // Balance is stored in cents (e.g., 10000 = $100.00 DD)
+    const std::shared_ptr<interfaces::Wallet> wallet = m_wallet;
+    QPointer<WalletModel> guard{this};
+    QThread* thread = QThread::create([guard, wallet, callback = std::move(callback)]() mutable {
+        CAmount balance{0};
+        QString error;
+        try {
+            if (!wallet->privateKeysDisabled()) {
+                DigiDollarWallet* const dd_wallet = wallet->getDigiDollarWallet();
+                if (!dd_wallet) throw std::runtime_error("DigiDollar wallet not initialized");
+                const auto summary = dd_wallet->GetDDBalanceSummary();
+                if (!summary.availability_known) throw std::runtime_error("DigiDollar availability unknown: Paymaster safety data could not be read");
+                balance = summary.spendable;
+            }
+        } catch (const std::exception& exception) {
+            error = QString::fromUtf8(exception.what());
+        } catch (...) {
+            error = QStringLiteral("Unknown DigiDollar balance error");
+        }
 
+        if (!guard) return;
+        QMetaObject::invokeMethod(
+            guard,
+            [guard, callback = std::move(callback), balance, error = std::move(error)]() mutable {
+                if (guard && callback) callback(balance, std::move(error));
+            },
+            Qt::QueuedConnection);
+    });
+    asyncWorkQueue().schedule(thread, {WalletAsync::TaskKind::READ, false});
+}
+
+void WalletModel::getDigiDollarOverviewAsync(DigiDollarOverviewCallback callback)
+{
+    const auto wallet = m_wallet;
+    QPointer<WalletModel> guard{this};
+    QThread* thread = QThread::create([guard, wallet, callback = std::move(callback)]() mutable {
+        DigiDollarBalanceSummary balances;
+        CAmount collateral{0};
+        QString mint_error, error;
+        try {
+            auto* dd_wallet = wallet->getDigiDollarWallet();
+            if (dd_wallet && !wallet->privateKeysDisabled()) {
+                const auto summary = dd_wallet->GetDDBalanceSummary();
+                balances.available = summary.spendable;
+                balances.confirmed_total = summary.confirmed_total;
+                balances.paymaster_reserved = summary.paymaster_reserved;
+                balances.pending = summary.pending;
+                balances.availability_known = summary.availability_known;
+            } else if (!dd_wallet && !wallet->privateKeysDisabled()) {
+                // The DigiDollar wallet is not attached yet (startup race);
+                // this is unknown, not a known zero balance, as in the
+                // synchronous summary.
+                balances.availability_known = false;
+            }
+            if (dd_wallet) collateral = dd_wallet->GetLockedCollateral();
+            const auto* core_wallet = wallet->wallet();
+            if (!core_wallet) throw std::runtime_error("Wallet not available");
+            mint_error = QString::fromStdString(wallet::GetDigiDollarMintWalletError(*core_wallet).translated);
+        } catch (const std::exception& exception) {
+            error = QString::fromUtf8(exception.what());
+        } catch (...) {
+            error = QStringLiteral("Unknown DigiDollar overview error");
+        }
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard,
+            [guard, callback = std::move(callback), balances, collateral, mint_error = std::move(mint_error), error = std::move(error)]() mutable {
+                if (guard && callback) callback(balances, collateral, std::move(mint_error), std::move(error));
+            }, Qt::QueuedConnection);
+    });
+    asyncWorkQueue().schedule(thread, {WalletAsync::TaskKind::READ, false});
+}
+
+WalletModel::DigiDollarBalanceSummary WalletModel::getDigiDollarBalanceSummary() const
+{
+    DigiDollarBalanceSummary result;
     try {
-        if (m_wallet->privateKeysDisabled()) {
-            LogPrint(BCLog::DIGIDOLLAR, "DigiDollar Qt: getDigiDollarBalance returning 0 for private-key-disabled wallet\n");
-            return 0;
+        if (m_wallet->privateKeysDisabled()) return result;
+        DigiDollarWallet* dd_wallet = m_wallet->getDigiDollarWallet();
+        if (!dd_wallet) {
+            result.availability_known = false;
+            return result;
         }
 
-        // Get DigiDollar wallet instance from wallet interface
-        DigiDollarWallet* ddWallet = m_wallet->getDigiDollarWallet();
-        if (!ddWallet) {
-            LogPrintf("DigiDollar Qt: DD wallet not available\n");
-            return 0;
-        }
-
-        // Get the total DD balance
-        CAmount balance = ddWallet->GetTotalDDBalance();
-
-        LogPrint(BCLog::DIGIDOLLAR, "DigiDollar Qt: getDigiDollarBalance returning %d cents\n", balance);
-        return balance;
-
+        const ::DigiDollarBalanceSummary wallet_summary =
+            dd_wallet->GetDDBalanceSummary();
+        result.available = wallet_summary.spendable;
+        result.confirmed_total = wallet_summary.confirmed_total;
+        result.paymaster_reserved = wallet_summary.paymaster_reserved;
+        result.pending = wallet_summary.pending;
+        result.availability_known = wallet_summary.availability_known;
     } catch (const std::exception& e) {
-        LogPrintf("DigiDollar Qt: getDigiDollarBalance exception - %s\n", e.what());
-        return 0;
+        result.availability_known = false;
+        LogPrintf("DigiDollar Qt: getDigiDollarBalanceSummary exception - %s\n", e.what());
     }
+    return result;
 }
 
 CAmount WalletModel::getPendingDigiDollarBalance() const
@@ -1309,11 +1508,11 @@ CAmount WalletModel::getLockedCollateral() const
     }
 }
 
-CAmount WalletModel::getAvailableDGBBalance() const
+std::optional<CAmount> WalletModel::getSpendableDGBBalance() const
 {
-    // Get the regular DGB balance from the wallet
-    const interfaces::WalletBalances& balances = getCachedBalance();
-    return balances.balance;
+    const auto& balances = getCachedBalance();
+    if (!balances.spendable.valid) return std::nullopt;
+    return balances.spendable.available;
 }
 
 bool WalletModel::validateDigiDollarAddress(const QString& address) const
@@ -1383,6 +1582,206 @@ UniValue WalletModel::executeRpc(const std::string& command, const UniValue& par
     QByteArray encodedName = QUrl::toPercentEncoding(getWalletName());
     std::string uri = "/wallet/" + std::string(encodedName.constData(), encodedName.length());
     return m_node.executeRpc(command, params, uri);
+}
+
+WalletAsync::WorkQueue& WalletModel::asyncWorkQueue()
+{
+    return *m_async_work_queue;
+}
+
+void WalletModel::executeRpcAsync(std::string command, UniValue params, RpcCallback callback)
+{
+    executeRpcAsyncDetailed(std::move(command), std::move(params),
+        [callback = std::move(callback)](UniValue result, RpcError error) mutable {
+            if (callback) callback(std::move(result), error.failed ? std::move(error.message) : QString{});
+        });
+}
+
+void WalletModel::executeRpcAsyncDetailed(std::string command, UniValue params, DetailedRpcCallback callback)
+{
+    executeRpcAsyncDetailed(std::move(command), std::move(params), std::move(callback), {});
+}
+
+void WalletModel::executeRpcAsyncDetailed(std::string command, UniValue params, DetailedRpcCallback callback,
+                                         WalletAsync::TaskOptions options)
+{
+    const QByteArray encoded_name = QUrl::toPercentEncoding(getWalletName());
+    const std::string uri = "/wallet/" + std::string(encoded_name.constData(), encoded_name.length());
+    interfaces::Node* const node = &m_node;
+    auto& queue = asyncWorkQueue();
+    const bool read = options.kind == WalletAsync::TaskKind::READ && options.coalesce;
+    const std::string key = read ? command + "\n" + params.write() : std::string{};
+    queue.submit(options, key,
+        [&queue, node, wallet = m_wallet, command = std::move(command), params = std::move(params), uri]
+        (WalletAsync::WorkQueue::Completion complete) mutable {
+            queue.run([node, wallet, command = std::move(command), params = std::move(params), uri]() mutable {
+                // Retain the wallet lease for the entire operation. WorkQueue
+                // joins the worker before WalletModel releases its node access.
+                (void)wallet;
+                return WalletAsync::RpcReply{node->executeRpc(command, params, uri), {}};
+            }, std::move(complete));
+        },
+        [callback = std::move(callback)](WalletAsync::RpcReply reply) mutable {
+            if (callback) callback(std::move(reply.value), std::move(reply.error));
+        });
+}
+
+bool WalletModel::digiDollarHistoryRefreshInProgress() const
+{
+    std::lock_guard<std::mutex> lock(g_dd_history_mutex);
+    const auto found = g_dd_history_reads.find(&m_node);
+    return found != g_dd_history_reads.end() && found->second != 0;
+}
+
+void WalletModel::getDigiDollarTransactionHistoryAsync(int count, int skip, RpcCallback callback)
+{
+    if (count < 0 || count > 1000 || skip < 0) {
+        QTimer::singleShot(0, this, [callback = std::move(callback)]() mutable {
+            if (callback) callback(UniValue{},
+                                   QStringLiteral("Invalid DigiDollar history range"));
+        });
+        return;
+    }
+
+    m_digi_dollar_history_requests.push_back({count, skip, std::move(callback)});
+    if (m_digi_dollar_history_refresh_in_flight) return;
+    m_digi_dollar_history_refresh_in_flight = true;
+
+    QElapsedTimer history_timer;
+    history_timer.start();
+
+    // Capturing the shared interface keeps CWallet and DigiDollarWallet alive
+    // until the worker has finished, even if the user closes or unloads the
+    // wallet while history reconstruction is in progress.
+    const std::shared_ptr<interfaces::Wallet> wallet = m_wallet;
+    QPointer<WalletModel> guard{this};
+    const interfaces::Node* const node = &m_node;
+    QPointer<QObject> dispatcher{QCoreApplication::instance()};
+    {
+        std::lock_guard<std::mutex> lock(g_dd_history_mutex);
+        ++g_dd_history_reads[node];
+    }
+    // Count queued reads too. The lease also releases the reservation if
+    // shutdown discards a worker before it starts or before delivery.
+    auto history_read = std::shared_ptr<const interfaces::Node>(node, [dispatcher](const interfaces::Node* observed_node) {
+        {
+            std::lock_guard<std::mutex> lock(g_dd_history_mutex);
+            const auto found = g_dd_history_reads.find(observed_node);
+            if (found != g_dd_history_reads.end() && --found->second == 0) g_dd_history_reads.erase(found);
+        }
+        if (dispatcher) QMetaObject::invokeMethod(dispatcher, [observed_node] {
+            NotifyDigiDollarHistoryReaders(observed_node);
+        }, Qt::QueuedConnection);
+    });
+
+    QThread* thread = QThread::create(
+        [guard, wallet, history_timer, node, dispatcher, history_read = std::move(history_read)]() mutable {
+            const qint64 worker_started_ms = history_timer.elapsed();
+            UniValue result;
+            QString error;
+            try {
+                DigiDollarWallet* const dd_wallet = wallet ? wallet->getDigiDollarWallet() : nullptr;
+                if (!dd_wallet) {
+                    throw std::runtime_error("DigiDollar wallet not initialized");
+                }
+
+                result = SerializeDigiDollarHistory(dd_wallet->GetDDTransactionHistory());
+            } catch (const std::exception& exception) {
+                error = QString::fromUtf8(exception.what());
+            } catch (...) {
+                error = QStringLiteral("Unknown DigiDollar history error");
+            }
+
+            const qint64 read_finished_ms = history_timer.elapsed();
+            const std::string wallet_name = wallet ? wallet->getWalletName() : std::string{};
+            if (!dispatcher) return;
+            QMetaObject::invokeMethod(
+                dispatcher,
+                [guard, result = std::move(result), error = std::move(error),
+                 history_timer, worker_started_ms, read_finished_ms, wallet_name,
+                 history_read = std::move(history_read)]() mutable {
+                    history_read.reset();
+                    if (!guard) return;
+
+                    const qint64 delivered_ms = history_timer.elapsed();
+                    if (delivered_ms >= 1000) {
+                        LogPrint(BCLog::BENCH,
+                                 "[%s] Slow DigiDollar history refresh: worker start=%d ms, wallet read/serialization=%d ms, Qt delivery=%d ms, rows=%u, failed=%d\n",
+                                 wallet_name, worker_started_ms,
+                                 read_finished_ms - worker_started_ms,
+                                 delivered_ms - read_finished_ms,
+                                 result.isArray() ? result.size() : 0, !error.isEmpty());
+                    }
+
+                    guard->m_digi_dollar_history_refresh_in_flight = false;
+                    guard->m_digi_dollar_history_error = error;
+                    if (error.isEmpty() && result.isArray()) {
+                        guard->m_digi_dollar_history_cache = result;
+                    }
+
+                    // Move the batch before invoking callbacks. A callback may
+                    // immediately request another refresh; it must form a new
+                    // batch rather than mutate the range currently delivered.
+                    std::vector<DigiDollarHistoryRequest> requests =
+                        std::move(guard->m_digi_dollar_history_requests);
+                    guard->m_digi_dollar_history_requests.clear();
+                    for (DigiDollarHistoryRequest& request : requests) {
+                        if (!guard || !request.callback) continue;
+                        const UniValue response = error.isEmpty()
+                            ? SliceDigiDollarHistory(guard->m_digi_dollar_history_cache,
+                                                     request.count, request.skip)
+                            : UniValue{};
+                        request.callback(response, error);
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    asyncWorkQueue().schedule(thread, {WalletAsync::TaskKind::READ, false});
+    NotifyDigiDollarHistoryReaders(node);
+}
+
+void WalletModel::getDigiDollarReceiveRequestsAsync(ReceiveRequestsCallback callback)
+{
+    const std::shared_ptr<interfaces::Wallet> wallet = m_wallet;
+    QPointer<WalletModel> guard{this};
+    QThread* thread = QThread::create([guard, wallet, callback = std::move(callback)]() mutable {
+        std::vector<std::string> requests;
+        QString error;
+        try {
+            requests = wallet->getAddressReceiveRequests();
+        } catch (const std::exception& exception) {
+            error = QString::fromUtf8(exception.what());
+        } catch (...) {
+            error = QStringLiteral("Unknown DigiDollar receive history error");
+        }
+
+        if (!guard) return;
+        QMetaObject::invokeMethod(
+            guard,
+            [guard, callback = std::move(callback), requests = std::move(requests), error = std::move(error)]() mutable {
+                if (guard && callback) callback(std::move(requests), std::move(error));
+            },
+            Qt::QueuedConnection);
+    });
+    asyncWorkQueue().schedule(thread, {WalletAsync::TaskKind::READ, false});
+}
+
+UniValue WalletModel::getCachedDigiDollarTransactionHistory(int count, int skip)
+{
+    if (count < 0 || count > 1000 || skip < 0) return UniValue{UniValue::VARR};
+
+    // Some interfaces can construct WalletModel just before DigiDollarWallet
+    // finishes attaching to CWallet. Retry the cheap persisted seed on first
+    // use so that this narrow initialization race cannot leave a populated
+    // wallet looking empty until the full background scan completes.
+    if (m_digi_dollar_history_cache.empty()) {
+        if (DigiDollarWallet* const dd_wallet = m_wallet->getDigiDollarWallet()) {
+            const UniValue stored = SerializeDigiDollarHistory(
+                dd_wallet->GetStoredDDTransactionHistory(/*count=*/50), /*live_status=*/false);
+            if (!stored.empty()) m_digi_dollar_history_cache = stored;
+        }
+    }
+    return SliceDigiDollarHistory(m_digi_dollar_history_cache, count, skip);
 }
 
 QString WalletModel::getNewDigiDollarAddress(const QString& label)

@@ -6,8 +6,11 @@
 
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
+#include <qt/paymasterinvoice.h>
 #include <qt/qrimagewidget.h>
 #include <qt/walletmodel.h>
+
+#include <QInputDialog>
 
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -22,6 +25,7 @@
 #include <QFont>
 #include <QPalette>
 #include <QStyle>
+#include <QVBoxLayout>
 
 namespace {
 
@@ -277,6 +281,34 @@ void DigiDollarReceiveRequestDialog::setupUI()
     buttonLayout->addWidget(m_copyAddressButton);
     buttonLayout->addWidget(m_verifyButton);
     buttonLayout->addWidget(m_saveQRButton);
+    auto* invoice_button = new QPushButton(tr("Show merchant invoice QR…"), this);
+    invoice_button->setAutoDefault(false);
+    buttonLayout->addWidget(invoice_button);
+    connect(invoice_button, &QPushButton::clicked, this, [this] {
+        const QString link = QInputDialog::getText(this, tr("Merchant invoice"),
+            tr("Invoice link returned by issuemerchantpaymastervoucher"));
+        if (link.isEmpty()) return;
+        const auto invoice = PaymasterQt::ParseInvoiceLink(link.trimmed());
+        if (!invoice || invoice->voucher_commitment.IsNull() || invoice->address != m_info.address.toStdString() ||
+            !invoice->amount || (m_info.amount > 0 && invoice->amount->value != m_info.amount)) {
+            QMessageBox::warning(this, tr("Invalid merchant invoice"),
+                tr("Use a merchant invoice for this DigiDollar address and the requested amount."));
+            return;
+        }
+        const QString uri = PaymasterQt::FormatInvoiceLink(*invoice);
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Merchant invoice"));
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* qr = new QRImageWidget(&dialog);
+        qr->setQR(uri, m_info.address, DigiDollar::Paymaster::DigiDollarInvoiceURI::MAX_BYTES);
+        layout->addWidget(qr);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+        auto* copy = buttons->addButton(tr("Copy &URI"), QDialogButtonBox::ActionRole);
+        connect(copy, &QPushButton::clicked, &dialog, [uri] { GUIUtil::setClipboard(uri); });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.exec();
+    });
     buttonLayout->addStretch();
 
     gridLayout->addLayout(buttonLayout, row, 0, 1, 2);

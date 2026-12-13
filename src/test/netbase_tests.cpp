@@ -6,15 +6,19 @@
 #include <netaddress.h>
 #include <netbase.h>
 #include <netgroup.h>
+#include <logging.h>
 #include <protocol.h>
 #include <serialize.h>
 #include <streams.h>
+#include <test/util/net.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
 #include <version.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <boost/test/unit_test.hpp>
 
@@ -22,9 +26,288 @@ using namespace std::literals;
 
 BOOST_FIXTURE_TEST_SUITE(netbase_tests, BasicTestingSetup)
 
+namespace {
+
+class Socks5InterruptGuard
+{
+public:
+    explicit Socks5InterruptGuard(bool interrupt)
+        : m_previous{InterruptSocks5(interrupt)}
+    {
+    }
+    ~Socks5InterruptGuard() { InterruptSocks5(m_previous); }
+
+private:
+    const bool m_previous;
+};
+
+class RecordingSocks5Sock : public StaticContentsSock
+{
+public:
+    using StaticContentsSock::StaticContentsSock;
+
+    ssize_t Send(const void* data, size_t len, int) const override
+    {
+        writes.emplace_back(static_cast<const char*>(data), len);
+        return len;
+    }
+
+    mutable std::vector<std::string> writes;
+};
+
+class FailingConnectSock : public StaticContentsSock
+{
+public:
+    enum class Failure { IMMEDIATE, WAIT, TIMEOUT, GET_OPTION, ASYNC };
+    explicit FailingConnectSock(Failure failure) : StaticContentsSock{""}, m_failure{failure} {}
+    int Connect(const sockaddr*, socklen_t) const override
+    {
+        SetError(m_failure == Failure::IMMEDIATE ? NOT_SOCKET : WSAEWOULDBLOCK);
+        return SOCKET_ERROR;
+    }
+    bool Wait(std::chrono::milliseconds, Event requested, Event* occurred) const override
+    {
+        SetError(NOT_SOCKET);
+        *occurred = m_failure == Failure::TIMEOUT ? 0 : requested;
+        return m_failure != Failure::WAIT;
+    }
+    int GetSockOpt(int, int, void* value, socklen_t*) const override
+    {
+        SetError(NOT_SOCKET);
+        *static_cast<int*>(value) = NOT_SOCKET;
+        return m_failure == Failure::GET_OPTION ? SOCKET_ERROR : 0;
+    }
+private:
+#ifdef WIN32
+    static constexpr int NOT_SOCKET{WSAENOTSOCK};
+#else
+    static constexpr int NOT_SOCKET{ENOTSOCK};
+#endif
+    static void SetError(int error)
+    {
+#ifdef WIN32
+        WSASetLastError(error);
+#else
+        errno = error;
+#endif
+    }
+    const Failure m_failure;
+};
+
+std::string Socks5Response(bool authenticate, uint8_t reply = 0x00)
+{
+    std::string response;
+    response.push_back('\x05');
+    response.push_back(authenticate ? '\x02' : '\x00');
+    if (authenticate) {
+        response.push_back('\x01');
+        response.push_back('\x00');
+    }
+    response.push_back('\x05');
+    response.push_back(static_cast<char>(reply));
+    response.push_back('\x00');
+    response.push_back('\x01');
+    if (reply == 0x00) {
+        response.append(4, '\0');
+        response.append(2, '\0');
+    }
+    return response;
+}
+
+std::pair<bool, std::string> RunSocks5AndCaptureLog(
+    const std::string& response, const std::string& destination, uint16_t port,
+    const ProxyCredentials* credentials, ProxyLogPolicy log_policy)
+{
+    Socks5InterruptGuard interrupt_guard{/*interrupt=*/false};
+    const bool net_was_enabled{LogInstance().WillLogCategory(BCLog::NET)};
+    const bool proxy_was_enabled{LogInstance().WillLogCategory(BCLog::PROXY)};
+    LogInstance().EnableCategory(BCLog::NET);
+    LogInstance().EnableCategory(BCLog::PROXY);
+
+    std::string log;
+    auto callback = LogInstance().PushBackCallback(
+        [&log](const std::string& line) { log += line; });
+    StaticContentsSock sock{response};
+    const bool success{Socks5(destination, port, credentials, sock, log_policy)};
+    LogInstance().DeleteCallback(callback);
+
+    if (!net_was_enabled) LogInstance().DisableCategory(BCLog::NET);
+    if (!proxy_was_enabled) LogInstance().DisableCategory(BCLog::PROXY);
+    return {success, std::move(log)};
+}
+
+} // namespace
+
 static CNetAddr ResolveIP(const std::string& ip)
 {
     return LookupHost(ip, false).value_or(CNetAddr{});
+}
+
+BOOST_AUTO_TEST_CASE(direct_private_logging_redacts_all_connection_failures)
+{
+    const bool net_enabled = LogInstance().WillLogCategory(BCLog::NET);
+    LogInstance().EnableCategory(BCLog::NET);
+    for (const CService& destination : {
+             CService{ResolveIP("198.51.100.45"), 18445},
+             CService{ResolveIP("pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion"), 18445}}) {
+        for (const auto failure : {FailingConnectSock::Failure::IMMEDIATE, FailingConnectSock::Failure::WAIT,
+                                   FailingConnectSock::Failure::TIMEOUT, FailingConnectSock::Failure::GET_OPTION,
+                                   FailingConnectSock::Failure::ASYNC}) {
+            // Tor cannot produce a sockaddr; it exercises the sixth error logger.
+            if (destination.IsTor() && failure != FailingConnectSock::Failure::IMMEDIATE) continue;
+            for (const bool redact : {false, true}) {
+                std::string log;
+                auto callback = LogInstance().PushBackCallback([&log](const std::string& line) { log += line; });
+                FailingConnectSock sock{failure};
+                const bool connected = redact
+                    ? ConnectSocketDirectly(destination, sock, 1, true, ProxyLogPolicy::REDACT_DESTINATION)
+                    : ConnectSocketDirectly(destination, sock, 1, true);
+                LogInstance().DeleteCallback(callback);
+                BOOST_CHECK(!connected);
+                BOOST_CHECK(!log.empty());
+                BOOST_CHECK_EQUAL(log.find(destination.ToStringAddrPort()) == std::string::npos, redact);
+                if (redact) {
+                    BOOST_CHECK(log.find(destination.ToStringAddr()) == std::string::npos);
+                    BOOST_CHECK(log.find("18445") == std::string::npos);
+                    BOOST_CHECK(log.find("private destination") != std::string::npos);
+                }
+            }
+        }
+    }
+    if (!net_enabled) LogInstance().DisableCategory(BCLog::NET);
+}
+
+BOOST_AUTO_TEST_CASE(socks5_private_logging_redacts_destination_and_credentials)
+{
+    // CConnman::Interrupt() can legitimately leave this process-global flag
+    // set between test fixtures. Prove the helper is order-independent and
+    // restore the pre-test state when this case ends.
+    Socks5InterruptGuard interrupted_before_test{/*interrupt=*/true};
+    const std::string destination{"paymaster-private-test.onion"};
+    const uint16_t port{41234};
+    const ProxyCredentials credentials{"isolation-user-secret", "isolation-password-secret"};
+
+    const auto [private_success, private_log] = RunSocks5AndCaptureLog(
+        Socks5Response(/*authenticate=*/true), destination, port, &credentials,
+        ProxyLogPolicy::REDACT_DESTINATION);
+    BOOST_CHECK(private_success);
+    BOOST_CHECK(private_log.find("private destination") != std::string::npos);
+    BOOST_CHECK(private_log.find(destination) == std::string::npos);
+    BOOST_CHECK(private_log.find(std::to_string(port)) == std::string::npos);
+    BOOST_CHECK(private_log.find(credentials.username) == std::string::npos);
+    BOOST_CHECK(private_log.find(credentials.password) == std::string::npos);
+
+    const auto [private_failure, private_failure_log] = RunSocks5AndCaptureLog(
+        Socks5Response(/*authenticate=*/true, /*reply=*/0x05), destination, port,
+        &credentials, ProxyLogPolicy::REDACT_DESTINATION);
+    BOOST_CHECK(!private_failure);
+    BOOST_CHECK(private_failure_log.find("private destination failed") != std::string::npos);
+    BOOST_CHECK(private_failure_log.find(destination) == std::string::npos);
+    BOOST_CHECK(private_failure_log.find(std::to_string(port)) == std::string::npos);
+    BOOST_CHECK(private_failure_log.find(credentials.username) == std::string::npos);
+    BOOST_CHECK(private_failure_log.find(credentials.password) == std::string::npos);
+
+    const auto [private_timeout, private_timeout_log] = RunSocks5AndCaptureLog(
+        /*response=*/{}, destination, port, &credentials,
+        ProxyLogPolicy::REDACT_DESTINATION);
+    BOOST_CHECK(!private_timeout);
+    BOOST_CHECK(private_timeout_log.find("private destination failed") != std::string::npos);
+    BOOST_CHECK(private_timeout_log.find(destination) == std::string::npos);
+    BOOST_CHECK(private_timeout_log.find(std::to_string(port)) == std::string::npos);
+    BOOST_CHECK(private_timeout_log.find(credentials.username) == std::string::npos);
+    BOOST_CHECK(private_timeout_log.find(credentials.password) == std::string::npos);
+
+    const auto [normal_success, normal_log] = RunSocks5AndCaptureLog(
+        Socks5Response(/*authenticate=*/true), destination, port, &credentials,
+        ProxyLogPolicy::NORMAL);
+    BOOST_CHECK(normal_success);
+    BOOST_CHECK(normal_log.find(destination) != std::string::npos);
+    BOOST_CHECK(normal_log.find(credentials.username) == std::string::npos);
+    BOOST_CHECK(normal_log.find(credentials.password) == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(socks5_required_auth_fails_closed_without_connect)
+{
+    Socks5InterruptGuard interrupt_guard{/*interrupt=*/false};
+    const std::string destination{"paymaster-private-test.onion"};
+    const ProxyCredentials credentials{"isolation-user", "isolation-password"};
+    const std::string required_greeting{"\x05\x01\x02", 3};
+
+    RecordingSocks5Sock noauth{Socks5Response(/*authenticate=*/false)};
+    BOOST_CHECK(!Socks5(destination, 12033, &credentials, noauth,
+                       ProxyLogPolicy::REDACT_DESTINATION, ProxyAuthPolicy::REQUIRE_AUTH));
+    BOOST_REQUIRE_EQUAL(noauth.writes.size(), 1);
+    BOOST_CHECK_EQUAL(noauth.writes.front(), required_greeting);
+
+    RecordingSocks5Sock missing_credentials{Socks5Response(/*authenticate=*/true)};
+    BOOST_CHECK(!Socks5(destination, 12033, nullptr, missing_credentials,
+                       ProxyLogPolicy::REDACT_DESTINATION, ProxyAuthPolicy::REQUIRE_AUTH));
+    BOOST_CHECK(missing_credentials.writes.empty());
+
+    RecordingSocks5Sock authenticated{Socks5Response(/*authenticate=*/true)};
+    BOOST_CHECK(Socks5(destination, 12033, &credentials, authenticated,
+                      ProxyLogPolicy::REDACT_DESTINATION, ProxyAuthPolicy::REQUIRE_AUTH));
+    BOOST_REQUIRE_EQUAL(authenticated.writes.size(), 3);
+    BOOST_CHECK_EQUAL(authenticated.writes.front(), required_greeting);
+    BOOST_CHECK(authenticated.writes.back().find(destination) != std::string::npos);
+
+    RecordingSocks5Sock rejected{std::string{"\x05\x02\x01\x01", 4}};
+    BOOST_CHECK(!Socks5(destination, 12033, &credentials, rejected,
+                       ProxyLogPolicy::REDACT_DESTINATION, ProxyAuthPolicy::REQUIRE_AUTH));
+    BOOST_REQUIRE_EQUAL(rejected.writes.size(), 2);
+    BOOST_CHECK_EQUAL(rejected.writes.front(), required_greeting);
+
+    // Ordinary proxy users retain backwards-compatible NOAUTH negotiation.
+    RecordingSocks5Sock compatible{Socks5Response(/*authenticate=*/false)};
+    BOOST_CHECK(Socks5(destination, 12033, &credentials, compatible));
+    BOOST_REQUIRE_EQUAL(compatible.writes.size(), 2);
+    BOOST_CHECK_EQUAL(compatible.writes.front(), (std::string{"\x05\x02\x00\x02", 4}));
+}
+
+BOOST_AUTO_TEST_CASE(socks5_required_auth_uses_fresh_isolation_tokens)
+{
+    Socks5InterruptGuard interrupt_guard{/*interrupt=*/false};
+    const Proxy proxy{CService{LookupHost("127.0.0.1", false).value(), 9050},
+                      /*randomize_credentials=*/true};
+    RecordingSocks5Sock first{Socks5Response(/*authenticate=*/true)};
+    RecordingSocks5Sock second{Socks5Response(/*authenticate=*/true)};
+    bool failed{false};
+    for (const auto* sock : {&first, &second}) {
+        BOOST_CHECK(ConnectThroughProxy(proxy, "paymaster-private-test.onion", 12033,
+                                       *sock, 100, failed, ProxyLogPolicy::REDACT_DESTINATION,
+                                       ProxyAuthPolicy::REQUIRE_AUTH));
+        BOOST_CHECK(!failed);
+        BOOST_REQUIRE_EQUAL(sock->writes.size(), 3);
+        // RFC1929 version, 64-byte username, 64-byte password (independent hashes).
+        BOOST_REQUIRE_EQUAL(sock->writes[1].size(), 131);
+        BOOST_CHECK_EQUAL(static_cast<unsigned char>(sock->writes[1][1]), 64);
+        BOOST_CHECK_EQUAL(static_cast<unsigned char>(sock->writes[1][66]), 64);
+    }
+    BOOST_CHECK_NE(first.writes[1], second.writes[1]);
+
+    RecordingSocks5Sock disabled{Socks5Response(/*authenticate=*/true)};
+    BOOST_CHECK(!ConnectThroughProxy(Proxy{proxy.proxy, /*randomize_credentials=*/false},
+                                    "paymaster-private-test.onion", 12033, disabled,
+                                    100, failed, ProxyLogPolicy::REDACT_DESTINATION,
+                                    ProxyAuthPolicy::REQUIRE_AUTH));
+    BOOST_CHECK(disabled.writes.empty());
+}
+
+BOOST_AUTO_TEST_CASE(socks5_expired_deadline_prevents_writes)
+{
+    Socks5InterruptGuard interrupt_guard{/*interrupt=*/false};
+    const ProxyCredentials credentials{"username", "password"};
+    RecordingSocks5Sock expired{Socks5Response(/*authenticate=*/true)};
+    BOOST_CHECK(!Socks5("private-test.onion", 12033, &credentials, expired,
+                        ProxyLogPolicy::REDACT_DESTINATION, ProxyAuthPolicy::REQUIRE_AUTH,
+                        std::chrono::steady_clock::now()));
+    BOOST_CHECK(expired.writes.empty());
+
+    RecordingSocks5Sock ready{Socks5Response(/*authenticate=*/true)};
+    BOOST_CHECK(Socks5("private-test.onion", 12033, &credentials, ready,
+                       ProxyLogPolicy::REDACT_DESTINATION, ProxyAuthPolicy::REQUIRE_AUTH,
+                       std::chrono::steady_clock::now() + 1s));
+    BOOST_REQUIRE_EQUAL(ready.writes.size(), 3);
 }
 
 static CSubNet ResolveSubNet(const std::string& subnet)

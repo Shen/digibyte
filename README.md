@@ -16,6 +16,17 @@
 
 <img width="450" type="image/svg+xml" src="./doc/logo_horizontal_github.svg" />
 
+## DigiDollar Paymaster development branch
+
+This fork integrates Paymaster with v9.26.7 on `integration/paymaster-v9.26.7`.
+A provider contributes the DGB fee to an ordinary DD transfer, with explicit
+client authorization. Start with the [documentation guide](PAYMASTER.md) for user/operator tasks, scope,
+architecture, security boundaries and revision-specific verification.
+The [operator guide](doc/digidollar-paymaster-operator.md) covers GUI/CLI and
+headless operation; the [client contract](doc/digidollar-paymaster-integration.md)
+covers external wallet-RPC integrations. Release acceptance remains separate
+from selected regression results.
+
 # Development is now occurring on the DigiByte-Core repo
 
 As of 2020, development has now moved to the DigiByte-Core organization, under the digibyte repo

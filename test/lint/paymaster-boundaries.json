@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "owned": [
+    "src/paymaster/*",
+    "src/wallet/paymaster*",
+    "src/wallet/rpc/paymaster*",
+    "src/rpc/paymaster*",
+    "src/qt/paymaster*",
+    "src/test/paymaster_*",
+    "src/test/fuzz/paymaster_*",
+    "src/wallet/test/fuzz/paymaster_persistence.cpp",
+    "src/wallet/test/paymaster_*",
+    "src/qt/test/paymaster*",
+    "test/functional/*paymaster*.py",
+    "test/functional/test_framework/paymaster*.py",
+    "doc/*paymaster*.md",
+    "doc/design/paymaster-change-record.json",
+    "PAYMASTER.md"
+  ],
+  "support": [
+    "src/AGENTS.md",
+    "ARCHITECTURE.md",
+    "REPO_MAP.md",
+    "REPO_MAP_DIGIDOLLAR.md",
+    "test/lint/README.md",
+    ".github/workflows/paymaster-security.yml"
+  ],
+  "shared": [
+    "src/net.cpp",
+    "src/node/transaction.cpp",
+    "src/test/dandelion_tests.cpp",
+    "src/netbase.cpp",
+    "src/netbase.h",
+    "src/test/netbase_tests.cpp",
+    "src/wallet/wallet.cpp",
+    "src/wallet/wallet.h",
+    "src/wallet/walletdb.cpp",
+    "src/wallet/walletdb.h",
+    "src/wallet/rpc/coins.cpp",
+    "src/wallet/interfaces.cpp",
+    "src/wallet/digidollarwallet.cpp",
+    "src/wallet/digidollarwallet.h",
+    "src/interfaces/wallet.h",
+    "src/qt/walletmodel.cpp",
+    "src/qt/walletmodel.h",
+    "src/qt/walletasync.cpp",
+    "src/qt/walletasync.h",
+    "src/qt/clientmodel.cpp",
+    "src/qt/clientmodel.h",
+    "src/qt/digidollaroverviewwidget.cpp",
+    "src/qt/digidollaroverviewwidget.h",
+    "src/qt/digidollarsendwidget.cpp",
+    "src/qt/digidollarreceiverequest.cpp",
+    "src/qt/digidollarreceivewidget.cpp",
+    "src/qt/qrimagewidget.cpp",
+    "src/qt/qrimagewidget.h",
+    "src/qt/paymentserver.cpp",
+    "src/qt/rpcconsole.cpp",
+    "src/qt/paymentserver.h",
+    "src/qt/digibytegui.cpp",
+    "src/qt/digibytegui.h",
+    "src/qt/walletframe.cpp",
+    "src/qt/walletframe.h",
+    "src/qt/walletview.cpp",
+    "src/qt/walletview.h",
+    "src/qt/digidollartab.cpp",
+    "src/qt/digidollartab.h",
+    "src/qt/digidollarsendwidget.h",
+    "src/qt/digidollarmintwidget.cpp",
+    "src/qt/digidollarmintwidget.h",
+    "src/qt/digidollarredeemwidget.cpp",
+    "src/qt/digidollarredeemwidget.h",
+    "src/qt/test/wallettests.cpp",
+    "src/qt/test/wallettests.h",
+    "src/qt/test/digidollarwidgettests.cpp",
+    "src/qt/test/digidollarwidgettests.h",
+    "src/qt/digibyte.cpp",
+    "src/qt/test/test_main.cpp",
+    "src/rpc/client.cpp",
+    "src/Makefile.am",
+    "src/Makefile.qt.include",
+    "src/Makefile.test.include",
+    "src/Makefile.test_util.include",
+    "test/functional/test_runner.py",
+    "test/functional/wallet_v9_26_5_inplace_upgrade.py",
+    "src/wallet/db.h",
+    "src/wallet/sqlite.h",
+    "src/wallet/sqlite.cpp",
+    "src/wallet/bdb.h",
+    "src/wallet/bdb.cpp",
+    "src/wallet/test/util.h",
+    "src/wallet/test/digidollar_mint_cleanup_tests.cpp",
+    "src/wallet/test/digidollar_persistence_wallet_tests.cpp",
+    "src/wallet/test/digidollar_wallet_lock_safety_tests.cpp",
+    "src/wallet/test/db_tests.cpp",
+    "src/wallet/test/digidollar_wave17_spendability_tests.cpp",
+    "depends/packages/qt.mk",
+    "build_msvc/test_digibyte-qt/test_digibyte-qt.vcxproj",
+    "build_msvc/digibyte-cli/digibyte-cli.vcxproj",
+    "src/net_processing.cpp",
+    "src/init.cpp",
+    "src/rpc/digidollar.cpp",
+    "src/qt/digidollarcoincontroldialog.cpp",
+    "src/wallet/rpc/encrypt.cpp",
+    "src/wallet/load.cpp",
+    "src/test/int128_tests.cpp",
+    "src/wallet/spend.cpp",
+    "src/wallet/spend.h",
+    "src/test/util/net.h"
+  ],
+  "forbidden": [
+    "src/consensus/*",
+    "src/crypto/*",
+    "src/script/*",
+    "src/pow.*",
+    "src/validation.*",
+    "src/versionbits.*",
+    "src/deployment*",
+    "src/kernel/chainparams.*",
+    "src/chainparams*",
+    "src/primitives/block.*"
+  ],
+  "controls": [
+    "test/lint/paymaster-boundaries.json",
+    "test/lint/lint-paymaster-boundaries.py",
+    "test/lint/test_paymaster_boundaries.py",
+    "doc/design/paymaster-integration-boundaries.md",
+    "contrib/devtools/circular-dependencies.py"
+  ],
+  "state_assignments": {
+    "sources": [
+      "src/paymaster/*",
+      "src/wallet/paymaster*"
+    ],
+    "maximum": {
+      "src/paymaster/reservation.cpp": 3
+    }
+  },
+  "dependencies": [
+    {
+      "sources": [
+        "src/qt/clientmodel.cpp",
+        "src/qt/clientmodel.h"
+      ],
+      "deny": [
+        "qt/paymaster*",
+        "paymaster/*",
+        "wallet/*",
+        "rpc/*"
+      ]
+    },
+    {
+      "sources": [
+        "src/qt/walletmodel.cpp",
+        "src/qt/walletmodel.h"
+      ],
+      "deny": [
+        "qt/paymaster*",
+        "paymaster/*"
+      ]
+    },
+    {
+      "sources": [
+        "src/qt/walletasync.cpp",
+        "src/qt/walletasync.h"
+      ],
+      "deny": [
+        "qt/paymaster*",
+        "paymaster/*",
+        "wallet/*",
+        "rpc/*"
+      ]
+    },
+    {
+      "sources": [
+        "src/paymaster/*"
+      ],
+      "deny": [
+        "wallet/*",
+        "rpc/*",
+        "qt/*",
+        "qobject",
+        "qwidget",
+        "qthread",
+        "qt*/*"
+      ]
+    },
+    {
+      "sources": [
+        "src/wallet/paymaster*"
+      ],
+      "deny": [
+        "wallet/rpc/*",
+        "rpc/*",
+        "qt/*",
+        "qobject",
+        "qwidget",
+        "qthread",
+        "qt*/*"
+      ]
+    },
+    {
+      "sources": [
+        "src/qt/paymaster*"
+      ],
+      "deny": [
+        "wallet/*"
+      ]
+    }
+  ]
+}

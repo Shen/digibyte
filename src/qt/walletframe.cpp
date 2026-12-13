@@ -23,7 +23,9 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 WalletFrame::WalletFrame(const PlatformStyle* _platformStyle, QWidget* parent)
@@ -84,6 +86,11 @@ bool WalletFrame::addView(WalletView* walletView)
 
     walletStack->addWidget(walletView);
     mapWalletViews[walletView->getWalletModel()] = walletView;
+    const auto update_selection = [this, walletView, model = QPointer<WalletModel>{walletView->getWalletModel()}] {
+        if (model) model->setWalletViewSelected(walletStack->currentWidget() == walletView);
+    };
+    connect(walletStack, &QStackedWidget::currentChanged, walletView, update_selection);
+    update_selection();
 
     return true;
 }
@@ -125,18 +132,15 @@ void WalletFrame::removeWallet(WalletModel* wallet_model)
 
 void WalletFrame::removeAllWallets()
 {
+    // Removing the current widget would briefly reactivate other wallets and
+    // start new status reads while all views are being destroyed.
+    const QSignalBlocker block_selection{walletStack};
     const QMap<WalletModel*, WalletView*> wallet_views = mapWalletViews;
     mapWalletViews.clear();
     for (WalletView* walletView : wallet_views) {
         walletStack->removeWidget(walletView);
         delete walletView;
     }
-}
-
-bool WalletFrame::handleDigiDollarInvoice(const QString& uri)
-{
-    WalletView* view = currentWalletView();
-    return view && view->handleDigiDollarInvoice(uri);
 }
 
 bool WalletFrame::handlePaymentRequest(const SendCoinsRecipient &recipient)
@@ -146,6 +150,12 @@ bool WalletFrame::handlePaymentRequest(const SendCoinsRecipient &recipient)
         return false;
 
     return walletView->handlePaymentRequest(recipient);
+}
+
+bool WalletFrame::handleDigiDollarInvoice(const QString& uri)
+{
+    WalletView* view = currentWalletView();
+    return view && view->handleDigiDollarInvoice(uri);
 }
 
 void WalletFrame::showOutOfSyncWarning(bool fShow)

@@ -13,6 +13,9 @@
 #include <qt/walletmodel.h>
 #include <primitives/transaction.h>
 
+#include <functional>
+#include <cstdint>
+#include <string>
 #include <vector>
 
 class ClientModel;
@@ -20,6 +23,7 @@ class DigiDollarAddressValidator;
 class AmountValidator;
 class DDAddressBookPage;
 class PlatformStyle;
+class PaymasterSendWidget;
 
 namespace wallet {
 class DDCoinControl;
@@ -37,6 +41,12 @@ class QToolButton;
 class QScrollArea;
 class QSpacerItem;
 class QAbstractButton;
+class QComboBox;
+class QCheckBox;
+class QRadioButton;
+class QSpinBox;
+class QTableWidget;
+class QResizeEvent;
 QT_END_NAMESPACE
 
 // 3-second confirmation delay constant (matches DGB send behavior)
@@ -45,7 +55,9 @@ QT_END_NAMESPACE
 /**
  * DigiDollar send widget for sending DD to other addresses.
  * This widget provides functionality to send DigiDollar with proper
- * address validation and fee calculation.
+ * address validation and fee calculation. Paymaster sends use a two-stage
+ * workflow: preparation may discover an offer, but only explicit approval of
+ * the exact Core-provided commitment can authorize wallet signing.
  */
 class DigiDollarSendWidget : public QWidget
 {
@@ -56,16 +68,23 @@ public:
     ~DigiDollarSendWidget();
 
     void setWalletModel(WalletModel* model);
+    bool handleInvoiceLink(const QString& uri);
     void setClientModel(ClientModel* model);
     void updateView();
-    bool handleInvoiceLink(const QString& uri);
 
     /** Test hook for exercising coin-control summary/preflight state without opening the modal dialog. */
     void setSelectedDigiDollarInputsForTesting(const std::vector<COutPoint>& inputs);
+    /** Test hook for exercising the explicit wallet-empty workflow without a live wallet backend. */
+    void setAvailableDigiDollarBalanceForTesting(CAmount balance_cents);
     /** Test hook for verifying the widget forwards selected DD inputs to WalletModel without opening modal UI. */
     WalletModel::DigiDollarSendResult sendDigiDollarForTesting(const QString& address, CAmount amount, const QString& comment = "");
+    QString savedTransferMessageForTesting(const QString& txid) const { return savedTransferMessage(txid); }
     /** Test hook for verifying success copy without opening a modal dialog. */
-    QString successMessageForTesting(const QString& txid, double amount) const;
+    QString successMessageForTesting(const QString& txid, double amount, bool confirmed = false) const;
+    using DialogHandlerForTesting = std::function<QMessageBox::StandardButton(
+        QMessageBox::Icon, const QString&, const QString&,
+        QMessageBox::StandardButtons, QMessageBox::StandardButton)>;
+    void setDialogHandlerForTesting(DialogHandlerForTesting handler);
 
 Q_SIGNALS:
     void paymentLinkPasted(const QString& uri);
@@ -98,12 +117,26 @@ private Q_SLOTS:
     void updateCoinControlLabels();
 
 private:
+    friend class PaymasterSendWidget;
+    /** A read-only payment snapshot; never used as an independent editable model. */
+    struct PaymentInput {
+        QString amount_text;
+        QString comment;
+        CAmount amount_cents{0};
+        double available_balance{0};
+        bool amount_valid{false};
+        std::vector<COutPoint> selected_inputs;
+    };
+    PaymentInput paymentInput() const;
+    void setPaymasterFormFocus(bool focus);
+    void updatePaymasterFormMode(bool paymaster_enabled);
+    void setPaymasterFormPrivacy(bool privacy);
+    void clearInputFields();
     void setupUI();
     void setupCoinControlSection();
     void setupAddressSection();
     void setupAmountSection();
     void setupNoteSection();
-    void setupFeeSection();
     void setupButtonSection();
     void setupStyleSheets();
     void connectSignals();
@@ -111,8 +144,8 @@ private:
     void updateAddressValidation();
     void updateAmountValidation();
     void updateSendButton();
+    void updateBalanceDisplay();
     void updateUSDEquivalent();
-    void updateFeeDisplay();
     CAmount selectedDigiDollarAmount() const;
 
     bool validateAddress() const;
@@ -132,11 +165,15 @@ private:
     // Phase 7.2-7.3: Helper methods for improved UX
     void showError(const QString& title, const QString& message);
     void showWarning(const QString& title, const QString& message);
+    QMessageBox::StandardButton showDialog(
+        QMessageBox::Icon icon, const QString& title, const QString& message,
+        QMessageBox::StandardButtons buttons = QMessageBox::Ok,
+        QMessageBox::StandardButton default_button = QMessageBox::Ok);
     bool checkWalletState();
-    bool showConfirmationDialog(const QString& address, double amount);
-    QString buildSuccessMessage(const QString& txid, double amount) const;
+    QString buildSuccessMessage(const QString& txid, double amount, bool confirmed) const;
+    QString savedTransferMessage(const QString& txid) const;
     void executeTransfer(const QString& address, double amount);
-    void showSuccess(const QString& txid, double amount);
+    void showSuccess(const QString& txid, double amount, bool confirmed);
     void showBackendError(int status, const QString& reasonFailed);
 
     // UI components
@@ -171,13 +208,7 @@ private:
     QLabel* m_noteLabel;
     QLineEdit* m_noteEdit;
 
-    // Fee section
-    QFrame* m_feeFrame;
-    QGridLayout* m_feeLayout;
-    QLabel* m_feeLabel;
-    QLabel* m_feeValue;
-    QLabel* m_totalLabel;
-    QLabel* m_totalValue;
+    PaymasterSendWidget* m_paymaster{nullptr};
 
     // Button section
     QFrame* m_buttonFrame;
@@ -205,6 +236,14 @@ private:
     double m_availableBalance;
     double m_oraclePrice;
     double m_estimatedFee;
+    uint64_t m_oraclePriceRequestGeneration{0};
+    uint64_t m_balanceRequestGeneration{0};
+    bool m_balanceRefreshPending{false};
+    bool m_balanceRefreshQueued{false};
+    bool m_balanceKnown{false};
+    QString m_balanceError;
+    bool m_settingSweepAmount{false};
+    DialogHandlerForTesting m_dialogHandlerForTesting;
 
     // Privacy
     bool m_privacy{false};
@@ -262,9 +301,11 @@ public:
     DDSendConfirmationDialog(const QString& title, const QString& text,
                              const QString& informative_text = "",
                              int secDelay = DD_SEND_CONFIRM_DELAY,
+                             const QString& confirm_button_text = "",
                              QWidget* parent = nullptr);
 
-    /* Returns QMessageBox::Yes when "Send" is clicked, QMessageBox::Cancel otherwise */
+    /* Returns QMessageBox::Yes when the contextual confirmation action is
+     * clicked, QMessageBox::Cancel otherwise. */
     int exec() override;
 
 private Q_SLOTS:

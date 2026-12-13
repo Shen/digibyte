@@ -12,9 +12,11 @@
 #include <netaddress.h>
 #include <netbase.h>
 #include <netmessagemaker.h>
+#include <paymaster/manager.h>
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
+#include <test/util/net.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
@@ -27,14 +29,363 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <ios>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
+#include <vector>
 
 using namespace std::literals;
 
 BOOST_FIXTURE_TEST_SUITE(net_tests, RegTestingSetup)
+
+BOOST_AUTO_TEST_CASE(paymaster_direct_messages_are_sensitive)
+{
+    const std::vector<std::string> request_messages{
+        NetMsgType::PMAUTHREQ,
+        NetMsgType::PMCAPREQ,
+        NetMsgType::PMQUOTEREQ,
+        NetMsgType::PMSUBMIT,
+        NetMsgType::PMRECOVERYREQ,
+        NetMsgType::PMRECOVERYSUBMIT,
+    };
+    const std::vector<std::string> response_messages{
+        NetMsgType::PMAUTHRESP,
+        NetMsgType::PMCAPRESP,
+        NetMsgType::PMQUOTERESP,
+        NetMsgType::PMRESULT,
+        NetMsgType::PMRECOVERYRESP,
+        NetMsgType::PMRECOVERYRESULT,
+    };
+    for (const auto& message_type : request_messages) {
+        BOOST_CHECK(NetMsgType::IsPaymasterDirectMessage(message_type));
+        BOOST_CHECK(NetMsgType::IsPaymasterDirectRequest(message_type));
+        BOOST_CHECK(!NetMsgType::IsPaymasterDirectResponse(message_type));
+        BOOST_CHECK(NetMsgType::IsPaymasterConnectionMessage(message_type));
+    }
+    for (const auto& message_type : response_messages) {
+        BOOST_CHECK(NetMsgType::IsPaymasterDirectMessage(message_type));
+        BOOST_CHECK(!NetMsgType::IsPaymasterDirectRequest(message_type));
+        BOOST_CHECK(NetMsgType::IsPaymasterDirectResponse(message_type));
+        BOOST_CHECK(NetMsgType::IsPaymasterConnectionMessage(message_type));
+    }
+
+    BOOST_CHECK(!NetMsgType::IsPaymasterDirectMessage(NetMsgType::SENDPMASTERS));
+    BOOST_CHECK(!NetMsgType::IsPaymasterDirectMessage(NetMsgType::PMANNOUNCE));
+    BOOST_CHECK(!NetMsgType::IsPaymasterDirectMessage(NetMsgType::GETPMASTERS));
+    BOOST_CHECK(!NetMsgType::IsPaymasterDirectMessage(NetMsgType::TX));
+    BOOST_CHECK(!NetMsgType::IsPaymasterDirectRequest(NetMsgType::SENDPMASTERS));
+    BOOST_CHECK(!NetMsgType::IsPaymasterDirectResponse(NetMsgType::SENDPMASTERS));
+
+    BOOST_CHECK(NetMsgType::IsPaymasterConnectionMessage(NetMsgType::VERSION));
+    BOOST_CHECK(NetMsgType::IsPaymasterConnectionMessage(NetMsgType::VERACK));
+    BOOST_CHECK(NetMsgType::IsPaymasterConnectionMessage(NetMsgType::SENDPMASTERS));
+    BOOST_CHECK(NetMsgType::IsPaymasterConnectionMessage(NetMsgType::PING));
+    BOOST_CHECK(NetMsgType::IsPaymasterConnectionMessage(NetMsgType::PONG));
+    BOOST_CHECK(!NetMsgType::IsPaymasterConnectionMessage(NetMsgType::GETPMASTERS));
+    BOOST_CHECK(!NetMsgType::IsPaymasterConnectionMessage(NetMsgType::PMANNOUNCE));
+    BOOST_CHECK(!NetMsgType::IsPaymasterConnectionMessage(NetMsgType::TX));
+}
+
+BOOST_AUTO_TEST_CASE(paymaster_connection_suppresses_ordinary_outbound_messages)
+{
+    in_addr peer_addr;
+    peer_addr.s_addr = htonl(0x01020304);
+    const CAddress address{CService{peer_addr, 12024}, NODE_NETWORK};
+    CNode outbound{/*id=*/1,
+                   /*sock=*/nullptr,
+                   address,
+                   /*nKeyedNetGroupIn=*/0,
+                   /*nLocalHostNonceIn=*/0,
+                   CAddress{},
+                   /*addrNameIn=*/std::string{},
+                   ConnectionType::PAYMASTER,
+                   /*inbound_onion=*/false};
+    CNode inbound{/*id=*/2,
+                  /*sock=*/nullptr,
+                  address,
+                  /*nKeyedNetGroupIn=*/0,
+                  /*nLocalHostNonceIn=*/0,
+                  CAddress{},
+                  /*addrNameIn=*/std::string{},
+                  ConnectionType::INBOUND,
+                  /*inbound_onion=*/false};
+    CNode ordinary{/*id=*/3,
+                   /*sock=*/nullptr,
+                   address,
+                   /*nKeyedNetGroupIn=*/0,
+                   /*nLocalHostNonceIn=*/0,
+                   CAddress{},
+                   /*addrNameIn=*/std::string{},
+                   ConnectionType::OUTBOUND_FULL_RELAY,
+                   /*inbound_onion=*/false};
+    inbound.MarkAsPaymasterDirect();
+    BOOST_CHECK(outbound.IsPaymasterDirectConn());
+    BOOST_CHECK(inbound.IsPaymasterDirectConn());
+
+    unsigned int captured_tx{0};
+    unsigned int captured_ping{0};
+    unsigned int captured_direct{0};
+    const auto capture_message_orig{CaptureMessage};
+    CaptureMessage = [&](const CAddress&, const std::string& message_type,
+                         Span<const unsigned char>, bool is_incoming) {
+        if (is_incoming) return;
+        if (message_type == NetMsgType::TX) ++captured_tx;
+        if (message_type == NetMsgType::PING) ++captured_ping;
+        if (NetMsgType::IsPaymasterDirectMessage(message_type)) ++captured_direct;
+    };
+    m_node.args->ForceSetArg("-capturemessages", "1");
+    const CNetMsgMaker msg_maker{PROTOCOL_VERSION};
+    m_node.connman->PushMessage(&outbound, msg_maker.Make(NetMsgType::TX));
+    m_node.connman->PushMessage(&outbound, msg_maker.Make(NetMsgType::PING));
+    m_node.connman->PushMessage(&outbound, msg_maker.Make(NetMsgType::PMRECOVERYRESULT));
+    m_node.connman->PushMessage(&inbound, msg_maker.Make(NetMsgType::TX));
+    m_node.connman->PushMessage(&inbound, msg_maker.Make(NetMsgType::PING));
+    m_node.connman->PushMessage(&inbound, msg_maker.Make(NetMsgType::PMRECOVERYRESULT));
+    m_node.connman->PushMessage(&ordinary, msg_maker.Make(NetMsgType::PMCAPREQ));
+    m_node.args->ForceSetArg("-capturemessages", "0");
+    CaptureMessage = capture_message_orig;
+
+    BOOST_CHECK_EQUAL(captured_tx, 0U);
+    BOOST_CHECK_EQUAL(captured_ping, 0U);
+    BOOST_CHECK_EQUAL(captured_direct, 0U);
+
+    {
+        LOCK(outbound.cs_vSend);
+        const auto& [bytes, more, message_type] =
+            outbound.m_transport->GetBytesToSend(/*have_next_message=*/false);
+        BOOST_CHECK(!bytes.empty());
+        BOOST_CHECK_EQUAL(message_type, NetMsgType::PING);
+        BOOST_CHECK(!more);
+        BOOST_CHECK(outbound.vSendMsg.empty());
+    }
+    {
+        LOCK(inbound.cs_vSend);
+        const auto& [bytes, more, message_type] =
+            inbound.m_transport->GetBytesToSend(/*have_next_message=*/!inbound.vSendMsg.empty());
+        BOOST_CHECK(!bytes.empty());
+        BOOST_CHECK_EQUAL(message_type, NetMsgType::PING);
+        // This synthetic node uses V1 and has not authenticated a provider.
+        // Even a correctly directed private result must stay off the wire.
+        BOOST_CHECK(!more);
+        BOOST_CHECK(inbound.vSendMsg.empty());
+    }
+    {
+        LOCK(ordinary.cs_vSend);
+        const auto& [bytes, more, message_type] =
+            ordinary.m_transport->GetBytesToSend(/*have_next_message=*/false);
+        BOOST_CHECK(bytes.empty());
+        BOOST_CHECK(!more);
+        BOOST_CHECK(message_type.empty());
+        BOOST_CHECK(ordinary.vSendMsg.empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(paymaster_connections_are_excluded_from_dandelion_routes)
+{
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    const bool dandelion_was_enabled{
+        m_node.args->GetBoolArg("-dandelion", DEFAULT_DANDELION)};
+    m_node.args->ForceSetArg("-dandelion", "1");
+
+    in_addr peer_addr;
+    peer_addr.s_addr = htonl(0x01020304);
+    const CAddress address{CService{peer_addr, 12024}, NODE_NETWORK};
+    CNode outbound{/*id=*/1,
+                   /*sock=*/nullptr,
+                   address,
+                   /*nKeyedNetGroupIn=*/0,
+                   /*nLocalHostNonceIn=*/0,
+                   CAddress{},
+                   /*addrNameIn=*/std::string{},
+                   ConnectionType::PAYMASTER,
+                   /*inbound_onion=*/false};
+    CNode inbound{/*id=*/2,
+                  /*sock=*/nullptr,
+                  address,
+                  /*nKeyedNetGroupIn=*/0,
+                  /*nLocalHostNonceIn=*/0,
+                  CAddress{},
+                  /*addrNameIn=*/std::string{},
+                  ConnectionType::INBOUND,
+                  /*inbound_onion=*/false};
+
+    connman.AddDandelionDestination(&outbound);
+    BOOST_CHECK(connman.getAllDandelionDestinations().empty());
+
+    connman.AddDandelionInboundTest(&inbound);
+    connman.AddDandelionDestination(&inbound);
+    BOOST_CHECK(connman.isDandelionInbound(&inbound));
+    BOOST_CHECK_EQUAL(connman.getAllDandelionDestinations().size(), 1U);
+
+    inbound.MarkAsPaymasterDirect();
+    connman.RemoveDandelionPeer(&inbound);
+    BOOST_CHECK(!connman.isDandelionInbound(&inbound));
+    BOOST_CHECK(connman.getAllDandelionDestinations().empty());
+    BOOST_CHECK(connman.getDandelionDestination(&inbound) == nullptr);
+
+    m_node.args->ForceSetArg("-dandelion", dandelion_was_enabled ? "1" : "0");
+}
+
+BOOST_AUTO_TEST_CASE(paymaster_connection_rejects_ordinary_inbound_messages)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    in_addr peer_addr;
+    peer_addr.s_addr = htonl(0x01020304);
+    CNode peer{/*id=*/3,
+               /*sock=*/nullptr,
+               CAddress{CService{peer_addr, 12024}, NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/std::string{},
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false};
+    m_node.peerman->InitializeNode(peer, NODE_NETWORK);
+    peer.SetCommonVersion(PROTOCOL_VERSION);
+    peer.nVersion = PROTOCOL_VERSION;
+    peer.fSuccessfullyConnected = true;
+    peer.MarkAsPaymasterDirect();
+
+    CDataStream message{SER_NETWORK, PROTOCOL_VERSION};
+    const std::atomic<bool> interrupt{false};
+    m_node.peerman->ProcessMessage(peer, NetMsgType::GETADDR, message,
+                                   std::chrono::microseconds{0}, interrupt);
+    BOOST_CHECK(peer.fDisconnect);
+}
+
+BOOST_AUTO_TEST_CASE(paymaster_direct_replay_network_policy)
+{
+    using DigiDollar::Paymaster::DirectEnqueueResult;
+    using DigiDollar::Paymaster::IsBenignDirectEnqueueResult;
+
+    BOOST_CHECK(IsBenignDirectEnqueueResult(DirectEnqueueResult::ACCEPTED));
+    BOOST_CHECK(IsBenignDirectEnqueueResult(DirectEnqueueResult::DUPLICATE));
+    BOOST_CHECK(!IsBenignDirectEnqueueResult(DirectEnqueueResult::CONFLICT));
+    BOOST_CHECK(!IsBenignDirectEnqueueResult(DirectEnqueueResult::FULL));
+    BOOST_CHECK(!IsBenignDirectEnqueueResult(DirectEnqueueResult::RATE_LIMITED));
+    BOOST_CHECK(!IsBenignDirectEnqueueResult(DirectEnqueueResult::INVALID));
+    BOOST_CHECK(!IsBenignDirectEnqueueResult(DirectEnqueueResult::DISABLED));
+}
+
+BOOST_AUTO_TEST_CASE(paymaster_disconnect_retains_lease_for_message_readers)
+{
+    using namespace DigiDollar::Paymaster;
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    CConnman::Options options;
+    options.m_msgproc = m_node.peerman.get();
+    options.nLocalServices = ServiceFlags{NODE_NETWORK | NODE_P2P_V2};
+    options.nMaxConnections = 2;
+    options.m_max_outbound_full_relay = 1;
+    options.paymaster_outbound = 1;
+    connman.Init(options);
+
+    in_addr peer_addr;
+    peer_addr.s_addr = htonl(0x01020304);
+    const CService endpoint{peer_addr, 12024};
+    const DirectKey key{"lease-lifetime", "payment", false, uint256::ONE};
+    BOOST_REQUIRE(connman.RequestPaymasterConnection(key, endpoint, false).state == DirectState::QUEUED);
+    auto lease = connman.ClaimPaymasterTestConnection(DirectNow());
+    BOOST_REQUIRE(lease);
+    const DirectLease* const published_lease{lease.get()};
+    const std::weak_ptr<DirectLease> retained_lease{lease};
+
+    auto peer = std::make_unique<CNode>(/*id=*/1, /*sock=*/nullptr,
+        CAddress{endpoint, NODE_NETWORK}, /*nKeyedNetGroupIn=*/0,
+        /*nLocalHostNonceIn=*/0, CAddress{}, /*addrNameIn=*/std::string{},
+        ConnectionType::PAYMASTER, /*inbound_onion=*/false);
+    lease->peer_id = peer->GetId();
+    peer->m_paymaster_lease = std::move(lease);
+    m_node.peerman->InitializeNode(*peer, options.nLocalServices);
+    peer->AddRef(); // Connection manager ownership.
+    peer->AddRef(); // A message-processing snapshot keeps the node alive.
+    CNode* const node{peer.release()};
+    connman.AddTestNode(*node);
+
+    // PushMessage reads the lease before checking fDisconnect. Exercise that
+    // actual reader concurrently with socket-thread cleanup; TSan can detect
+    // a reset of the shared_ptr even though the CNode itself is still alive.
+    std::atomic<bool> reader_started{false};
+    std::atomic<bool> reader_done{false};
+    std::thread reader{[&] {
+        const CNetMsgMaker msg_maker{::PROTOCOL_VERSION};
+        reader_started = true;
+        while (!reader_done) {
+            connman.PushMessage(node, msg_maker.Make(NetMsgType::PMCAPREQ));
+        }
+    }};
+    while (!reader_started) std::this_thread::yield();
+    node->fDisconnect = true;
+    connman.DisconnectTestNodes();
+    reader_done = true;
+    reader.join();
+
+    BOOST_REQUIRE(node->m_paymaster_lease);
+    BOOST_CHECK(node->m_paymaster_lease.get() == published_lease);
+    BOOST_CHECK(node->m_paymaster_lease->state == DirectState::FAILED);
+    BOOST_CHECK(connman.RequestPaymasterConnection(key, endpoint, false).state == DirectState::FAILED);
+    BOOST_CHECK_EQUAL(connman.GetOrdinaryOutboundTarget(), 1);
+    BOOST_CHECK_EQUAL(connman.GetPaymasterUsage().outgoing, 1);
+
+    const DirectKey replacement{"lease-lifetime", "next-payment", false, uint256::ONE};
+    BOOST_REQUIRE(connman.RequestPaymasterConnection(replacement, endpoint, false).state == DirectState::QUEUED);
+    BOOST_CHECK(!connman.ClaimPaymasterTestConnection(DirectNow()));
+    node->Release();
+    connman.DisconnectTestNodes();
+    BOOST_CHECK(retained_lease.expired());
+    BOOST_CHECK_EQUAL(connman.GetPaymasterUsage().outgoing, 0);
+    auto replacement_lease = connman.ClaimPaymasterTestConnection(DirectNow());
+    BOOST_REQUIRE(replacement_lease);
+    BOOST_CHECK(replacement_lease->key == replacement);
+    BOOST_CHECK_EQUAL(connman.GetPaymasterUsage().outgoing, 1);
+    connman.ReleasePaymasterConnection(replacement);
+    replacement_lease.reset();
+    BOOST_CHECK_EQUAL(connman.GetPaymasterUsage().outgoing, 0);
+}
+
+BOOST_AUTO_TEST_CASE(paymaster_direct_netgroup_bucket_survives_peer_replacement)
+{
+    using namespace DigiDollar::Paymaster;
+    Manager manager{true};
+    constexpr int64_t now{100000};
+    constexpr uint64_t first_group{101};
+    constexpr uint64_t second_group{202};
+    const PaymasterId provider_id{uint256S("d101")};
+    PaymasterCapacityRequest request;
+    request.funding_model = FundingModel::SPONSORED;
+    request.provider_id = provider_id;
+
+    for (size_t i = 0; i < MAX_DIRECT_TRANSPORT_MESSAGES_PER_NETGROUP; ++i) {
+        uint256 id;
+        id.begin()[0] = static_cast<unsigned char>(i + 1);
+        request.request_id = id.GetHex();
+        request.session_id = id;
+        request.client_nonce = id;
+        // Rotate the live peer when the stricter decoded-payload bucket is
+        // full. The netgroup stays stable, so reconnecting through a
+        // replacement peer must not reset the aggregate allowance under
+        // test.
+        const int64_t peer_id{static_cast<int64_t>(i /
+                                                   MAX_DIRECT_PAYLOAD_MESSAGES_PER_PEER) +
+                              1};
+        BOOST_REQUIRE(manager.EnqueueDirectMessageResult(
+                          peer_id, id, 1, DirectPayload{request}, now,
+                          first_group) == DirectEnqueueResult::ACCEPTED);
+        BOOST_REQUIRE_EQUAL(manager.TakeCapacityRequests(provider_id, 1).size(), 1U);
+    }
+
+    request.request_id = uint256S("d102").GetHex();
+    request.session_id = uint256S("d102");
+    request.client_nonce = uint256S("d102");
+    BOOST_CHECK(manager.EnqueueDirectMessageResult(
+                    99, uint256S("d102"), 1, DirectPayload{request}, now,
+                    first_group) == DirectEnqueueResult::RATE_LIMITED);
+    BOOST_REQUIRE(manager.EnqueueDirectMessageResult(
+                      99, uint256S("d102"), 1, DirectPayload{request}, now,
+                      second_group) == DirectEnqueueResult::ACCEPTED);
+}
 
 BOOST_AUTO_TEST_CASE(cnode_listen_port)
 {

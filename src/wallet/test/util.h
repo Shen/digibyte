@@ -69,7 +69,10 @@ class MockableBatch : public DatabaseBatch
 {
 private:
     MockableData& m_records;
-    bool m_pass;
+    bool& m_pass;
+    std::optional<size_t>* m_fail_write_at;
+    size_t* m_write_count;
+    bool* m_fail_commit;
     //! Whether this batch can group its writes into one transaction. A test sets
     //! this false to stand for a wallet file that takes single writes but cannot
     //! group them. See MockableDatabase::m_txn_pass.
@@ -85,18 +88,22 @@ private:
     //! Berkeley DB, the transaction belongs to this batch.
     std::optional<MockableData> m_rows_before_txn;
 
-    bool ReadKey(DataStream&& key, DataStream& value) override;
+    DatabaseReadStatus ReadKey(DataStream&& key, DataStream& value) override;
     bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite=true) override;
     bool EraseKey(DataStream&& key) override;
     bool HasKey(DataStream&& key) override;
     bool ErasePrefix(Span<const std::byte> prefix) override;
 
 public:
-    explicit MockableBatch(MockableData& records, bool pass,
+    explicit MockableBatch(MockableData& records, bool& pass,
                            const std::function<void(Span<const std::byte>)>* on_write = nullptr,
                            const std::function<bool(Span<const std::byte>)>* refuse_write = nullptr,
-                           bool txn_pass = true)
-        : m_records(records), m_pass(pass), m_txn_pass(txn_pass),
+                           bool txn_pass = true,
+                           std::optional<size_t>* fail_write_at = nullptr,
+                           size_t* write_count = nullptr,
+                           bool* fail_commit = nullptr)
+        : m_records(records), m_pass(pass), m_fail_write_at(fail_write_at),
+          m_write_count(write_count), m_fail_commit(fail_commit), m_txn_pass(txn_pass),
           m_on_write(on_write), m_refuse_write(refuse_write) {}
     ~MockableBatch() { Close(); }
 
@@ -112,6 +119,16 @@ public:
     std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(Span<const std::byte> prefix) override {
         return std::make_unique<MockableCursor>(m_records, m_pass, prefix);
     }
+    std::unique_ptr<DatabaseCursor> GetNewRangeCursor(Span<const std::byte> begin, Span<const std::byte> end) override
+    {
+        auto cursor = std::make_unique<MockableCursor>(m_records, m_pass);
+        cursor->m_cursor = m_records.lower_bound(SerializeData{begin.begin(), begin.end()});
+        cursor->m_cursor_end = end.empty() ? m_records.end() :
+            m_records.lower_bound(SerializeData{end.begin(), end.end()});
+        // An inverted/empty range must not walk past the end iterator.
+        if (!end.empty() && !(begin < end)) cursor->m_cursor = cursor->m_cursor_end;
+        return cursor;
+    }
     bool TxnBegin() override
     {
         // A file that refuses everything cannot start a transaction either, a
@@ -124,6 +141,11 @@ public:
     bool TxnCommit() override
     {
         if (!m_pass || !m_txn_pass || !m_rows_before_txn.has_value()) return false;
+        // Paymaster tests also exercise failure at the atomic commit boundary.
+        if (m_fail_commit && *m_fail_commit) {
+            TxnAbort();
+            return false;
+        }
         // The rows written since the transaction began stay as they are.
         m_rows_before_txn.reset();
         return true;
@@ -145,6 +167,9 @@ class MockableDatabase : public WalletDatabase
 public:
     MockableData m_records;
     bool m_pass{true};
+    std::optional<size_t> m_fail_write_at;
+    size_t m_write_count{0};
+    bool m_fail_commit{false};
     //! A test sets this to false to stand for a wallet file that takes single
     //! writes but cannot group them into one transaction. Writes still work, so
     //! this is how a refused TxnBegin is tested without failing every write.
@@ -177,7 +202,20 @@ public:
 
     std::string Filename() override { return "mockable"; }
     std::string Format() override { return "mock"; }
-    std::unique_ptr<DatabaseBatch> MakeBatch(bool flush_on_close = true) override { return std::make_unique<MockableBatch>(m_records, m_pass, &m_on_write, &m_refuse_write, m_txn_pass); }
+    void FailWriteAt(size_t write_index)
+    {
+        m_write_count = 0;
+        m_fail_write_at = write_index;
+    }
+    void FailCommit() { m_fail_commit = true; }
+    void ClearFailureInjection()
+    {
+        m_fail_write_at.reset();
+        m_write_count = 0;
+        m_fail_commit = false;
+    }
+
+    std::unique_ptr<DatabaseBatch> MakeBatch(bool flush_on_close = true) override { return std::make_unique<MockableBatch>(m_records, m_pass, &m_on_write, &m_refuse_write, m_txn_pass, &m_fail_write_at, &m_write_count, &m_fail_commit); }
 };
 
 std::unique_ptr<WalletDatabase> CreateMockableWalletDatabase(MockableData records = {});

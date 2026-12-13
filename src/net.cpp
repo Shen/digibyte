@@ -24,6 +24,7 @@
 #include <netbase.h>
 #include <node/eviction.h>
 #include <node/interface_ui.h>
+#include <paymaster/types.h>
 #include <protocol.h>
 #include <random.h>
 #include <scheduler.h>
@@ -389,7 +390,9 @@ static CAddress GetBindAddress(const Sock& sock)
     return addr_bind;
 }
 
-CNode* CConnman::ConnectNode(CAddress addrConnect, const char *pszDest, bool fCountFailure, ConnectionType conn_type, bool use_v2transport)
+CNode* CConnman::ConnectNode(CAddress addrConnect, const char* pszDest, bool fCountFailure,
+                             ConnectionType conn_type, bool use_v2transport,
+                             ProxyLogPolicy proxy_log_policy, ProxyAuthPolicy proxy_auth_policy)
 {
     AssertLockNotHeld(m_unused_i2p_sessions_mutex);
     assert(conn_type != ConnectionType::INBOUND);
@@ -407,10 +410,15 @@ CNode* CConnman::ConnectNode(CAddress addrConnect, const char *pszDest, bool fCo
         }
     }
 
-    LogPrintLevel(BCLog::NET, BCLog::Level::Debug, "trying %s connection %s lastseen=%.1fhrs\n",
-        use_v2transport ? "v2" : "v1",
-        pszDest ? pszDest : addrConnect.ToStringAddrPort(),
-        Ticks<HoursDouble>(pszDest ? 0h : Now<NodeSeconds>() - addrConnect.nTime));
+    // A dedicated Paymaster connection is correlated with one wallet
+    // operation. Do not persist its provider endpoint or precise attempt time
+    // in the ordinary network debug log.
+    if (conn_type != ConnectionType::PAYMASTER) {
+        LogPrintLevel(BCLog::NET, BCLog::Level::Debug, "trying %s connection %s lastseen=%.1fhrs\n",
+            use_v2transport ? "v2" : "v1",
+            pszDest ? pszDest : addrConnect.ToStringAddrPort(),
+            Ticks<HoursDouble>(pszDest ? 0h : Now<NodeSeconds>() - addrConnect.nTime));
+    }
 
     // Resolve
     const uint16_t default_port{pszDest != nullptr ? GetDefaultPort(pszDest) :
@@ -421,20 +429,38 @@ CNode* CConnman::ConnectNode(CAddress addrConnect, const char *pszDest, bool fCo
             const CService& rnd{resolved[GetRand(resolved.size())]};
             addrConnect = CAddress{MaybeFlipIPv6toCJDNS(rnd), NODE_NONE};
             if (!addrConnect.IsValid()) {
-                LogPrint(BCLog::NET, "Resolver returned invalid address %s for %s\n", addrConnect.ToStringAddrPort(), pszDest);
+                if (conn_type == ConnectionType::PAYMASTER) {
+                    LogPrint(BCLog::NET, "Paymaster endpoint resolution returned an invalid address\n");
+                } else {
+                    LogPrint(BCLog::NET, "Resolver returned invalid address %s for %s\n", addrConnect.ToStringAddrPort(), pszDest);
+                }
                 return nullptr;
             }
             // It is possible that we already have a connection to the IP/port pszDest resolved to.
             // In that case, drop the connection that was just created.
             LOCK(m_nodes_mutex);
             CNode* pnode = FindNode(static_cast<CService>(addrConnect));
-            if (pnode) {
+            if (pnode && conn_type != ConnectionType::PAYMASTER) {
                 LogPrintf("Failed to open new connection, already connected\n");
                 return nullptr;
             }
         }
     }
 
+    // Reject unsupported Direct networks before any socket/proxy/SAM work.
+    // Ordinary P2P retains its own address and transport selection below.
+    if (conn_type == ConnectionType::PAYMASTER &&
+        !DigiDollar::Paymaster::IsSupportedPaymasterEndpoint(addrConnect, m_params.GetChainType() == ChainType::REGTEST)) {
+        return nullptr;
+    }
+
+    // Direct endpoints are already parsed numeric/onion services. A shared
+    // monotonic deadline prevents a slow SOCKS peer renewing each read step.
+    const std::optional<std::chrono::steady_clock::time_point> direct_deadline =
+        conn_type == ConnectionType::PAYMASTER
+            ? std::make_optional(std::chrono::steady_clock::now() + std::chrono::milliseconds{DigiDollar::Paymaster::DIRECT_HANDSHAKE_MS})
+            : std::nullopt;
+    const int connect_timeout = direct_deadline ? std::min(nConnectTimeout, 10'000) : nConnectTimeout;
     // Connect
     bool connected = false;
     std::unique_ptr<Sock> sock;
@@ -482,17 +508,18 @@ CNode* CConnman::ConnectNode(CAddress addrConnect, const char *pszDest, bool fCo
                 return nullptr;
             }
             connected = ConnectThroughProxy(proxy, addrConnect.ToStringAddr(), addrConnect.GetPort(),
-                                            *sock, nConnectTimeout, proxyConnectionFailed);
+                                            *sock, connect_timeout, proxyConnectionFailed,
+                                            proxy_log_policy, proxy_auth_policy, direct_deadline);
         } else {
             // no proxy needed (none set for target network)
             sock = CreateSock(addrConnect);
             if (!sock) {
                 return nullptr;
             }
-            connected = ConnectSocketDirectly(addrConnect, *sock, nConnectTimeout,
-                                              conn_type == ConnectionType::MANUAL);
+            connected = ConnectSocketDirectly(addrConnect, *sock, connect_timeout,
+                                              conn_type == ConnectionType::MANUAL, proxy_log_policy);
         }
-        if (!proxyConnectionFailed) {
+        if (!proxyConnectionFailed && conn_type != ConnectionType::PAYMASTER) {
             // If a connection to the node was attempted, and failure (if any) is not caused by a problem connecting to
             // the proxy, mark this as an attempt.
             addrman.Attempt(addrConnect, fCountFailure);
@@ -506,8 +533,8 @@ CNode* CConnman::ConnectNode(CAddress addrConnect, const char *pszDest, bool fCo
         uint16_t port{default_port};
         SplitHostPort(std::string(pszDest), port, host);
         bool proxyConnectionFailed;
-        connected = ConnectThroughProxy(proxy, host, port, *sock, nConnectTimeout,
-                                        proxyConnectionFailed);
+        connected = ConnectThroughProxy(proxy, host, port, *sock, connect_timeout,
+                                        proxyConnectionFailed, proxy_log_policy, proxy_auth_policy, direct_deadline);
     }
     if (!connected) {
         return nullptr;
@@ -519,6 +546,10 @@ CNode* CConnman::ConnectNode(CAddress addrConnect, const char *pszDest, bool fCo
     if (!addr_bind.IsValid()) {
         addr_bind = GetBindAddress(*sock);
     }
+    CNodeOptions node_options;
+    node_options.i2p_sam_session = std::move(i2p_transient_session);
+    node_options.recv_flood_size = nReceiveFloodSize;
+    node_options.use_v2transport = use_v2transport;
     CNode* pnode = new CNode(id,
                              std::move(sock),
                              addrConnect,
@@ -528,11 +559,7 @@ CNode* CConnman::ConnectNode(CAddress addrConnect, const char *pszDest, bool fCo
                              pszDest ? pszDest : "",
                              conn_type,
                              /*inbound_onion=*/false,
-                             CNodeOptions{
-                                 .i2p_sam_session = std::move(i2p_transient_session),
-                                 .recv_flood_size = nReceiveFloodSize,
-                                 .use_v2transport = use_v2transport,
-                             });
+                             std::move(node_options));
     pnode->AddRef();
 
     // We're making a new connection, harvest entropy from the time (and our peer count)
@@ -641,6 +668,10 @@ bool CNode::ReceiveMsgBytes(Span<const uint8_t> msg_bytes, bool& complete)
     LOCK(cs_vRecv);
     m_last_recv = std::chrono::duration_cast<std::chrono::seconds>(time);
     nRecvBytes += msg_bytes.size();
+    if (IsPaymasterDirectConn()) {
+        const uint64_t limit = m_paymaster_negotiated ? 8 * 1024 * 1024 : 16 * 1024;
+        if (nRecvBytes > limit || !m_direct_receive_rate.Consume(msg_bytes.size(), DigiDollar::Paymaster::DirectNow())) return false;
+    }
     while (msg_bytes.size() > 0) {
         // absorb network data
         if (!m_transport->ReceivedBytes(msg_bytes)) {
@@ -689,7 +720,7 @@ V1Transport::V1Transport(const NodeId node_id, int nTypeIn, int nVersionIn) noex
 
 Transport::Info V1Transport::GetInfo() const noexcept
 {
-    return {.transport_type = TransportProtocolType::V1, .session_id = {}};
+    return {/*transport_type=*/TransportProtocolType::V1, /*session_id=*/{}};
 }
 
 int V1Transport::readHeader(Span<const uint8_t> msg_bytes)
@@ -1660,24 +1691,23 @@ bool CConnman::AttemptToEvictConnection()
 
         LOCK(m_nodes_mutex);
         for (const CNode* node : m_nodes) {
-            if (node->fDisconnect)
+            if (node->fDisconnect || node->IsPaymasterDirectConn())
                 continue;
-            NodeEvictionCandidate candidate{
-                .id = node->GetId(),
-                .m_connected = node->m_connected,
-                .m_min_ping_time = node->m_min_ping_time,
-                .m_last_block_time = node->m_last_block_time,
-                .m_last_tx_time = node->m_last_tx_time,
-                .fRelevantServices = node->m_has_all_wanted_services,
-                .m_relay_txs = node->m_relays_txs.load(),
-                .fBloomFilter = node->m_bloom_filter_loaded.load(),
-                .nKeyedNetGroup = node->nKeyedNetGroup,
-                .prefer_evict = node->m_prefer_evict,
-                .m_is_local = node->addr.IsLocal(),
-                .m_network = node->ConnectedThroughNetwork(),
-                .m_noban = node->HasPermission(NetPermissionFlags::NoBan),
-                .m_conn_type = node->m_conn_type,
-            };
+            NodeEvictionCandidate candidate{};
+            candidate.id = node->GetId();
+            candidate.m_connected = node->m_connected;
+            candidate.m_min_ping_time = node->m_min_ping_time;
+            candidate.m_last_block_time = node->m_last_block_time;
+            candidate.m_last_tx_time = node->m_last_tx_time;
+            candidate.fRelevantServices = node->m_has_all_wanted_services;
+            candidate.m_relay_txs = node->m_relays_txs.load();
+            candidate.fBloomFilter = node->m_bloom_filter_loaded.load();
+            candidate.nKeyedNetGroup = node->nKeyedNetGroup;
+            candidate.prefer_evict = node->m_prefer_evict;
+            candidate.m_is_local = node->addr.IsLocal();
+            candidate.m_network = node->ConnectedThroughNetwork();
+            candidate.m_noban = node->HasPermission(NetPermissionFlags::NoBan);
+            candidate.m_conn_type = node->m_conn_type;
             vEvictionCandidates.push_back(candidate);
         }
     }
@@ -1721,16 +1751,22 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
     NetPermissionFlags permission_flags = NetPermissionFlags::None;
     hListenSocket.AddSocketPermissionFlags(permission_flags);
 
-    CreateNodeFromAcceptedSocket(std::move(sock), permission_flags, addr_bind, addr);
+    CreateNodeFromAcceptedSocket(std::move(sock), permission_flags, addr_bind, addr, hListenSocket.paymaster, hListenSocket.onion);
 }
 
 void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
                                             NetPermissionFlags permission_flags,
                                             const CAddress& addr_bind,
-                                            const CAddress& addr)
+                                            const CAddress& addr, bool paymaster, bool onion)
 {
+    using namespace DigiDollar::Paymaster;
+    const bool inbound_onion = onion || std::find(m_onion_binds.begin(), m_onion_binds.end(), addr_bind) != m_onion_binds.end();
+    const std::optional<uint64_t> direct_group = inbound_onion ? std::nullopt : std::make_optional(CalculateKeyedNetGroup(addr));
+    std::shared_ptr<DirectPermits::Permit> admission;
+    // Paymaster listener drops never log the client address.
+    const auto peer_label = [&] { return paymaster ? std::string{"Paymaster listener peer"} : addr.ToStringAddrPort(); };
     int nInbound = 0;
-    int nMaxInbound = nMaxConnections - m_max_outbound;
+    const int nMaxInbound = m_direct_budget.ordinary_inbound;
 
     AddWhitelistPermissionFlags(permission_flags, addr);
     if (NetPermissions::HasFlag(permission_flags, NetPermissionFlags::Implicit)) {
@@ -1744,17 +1780,17 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
     {
         LOCK(m_nodes_mutex);
         for (const CNode* pnode : m_nodes) {
-            if (pnode->IsInboundConn()) nInbound++;
+            if (pnode->IsInboundConn() && !pnode->IsPaymasterDirectConn()) nInbound++;
         }
     }
 
     if (!fNetworkActive) {
-        LogPrint(BCLog::NET, "connection from %s dropped: not accepting new connections\n", addr.ToStringAddrPort());
+        LogPrint(BCLog::NET, "connection from %s dropped: not accepting new connections\n", peer_label());
         return;
     }
 
     if (!sock->IsSelectable()) {
-        LogPrintf("connection from %s dropped: non-selectable socket\n", addr.ToStringAddrPort());
+        LogPrintf("connection from %s dropped: non-selectable socket\n", peer_label());
         return;
     }
 
@@ -1763,26 +1799,69 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
     const int on{1};
     if (sock->SetSockOpt(IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == SOCKET_ERROR) {
         LogPrint(BCLog::NET, "connection from %s: unable to set TCP_NODELAY, continuing anyway\n",
-                 addr.ToStringAddrPort());
+                 peer_label());
     }
 
     // Don't accept connections from banned peers.
     bool banned = m_banman && m_banman->IsBanned(addr);
     if (!NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan) && banned)
     {
-        LogPrint(BCLog::NET, "connection from %s dropped (banned)\n", addr.ToStringAddrPort());
+        LogPrint(BCLog::NET, "connection from %s dropped (banned)\n", peer_label());
         return;
     }
 
     // Only accept connections from discouraged peers if our inbound slots aren't (almost) full.
+    // Ordinary inbound occupancy says nothing about the separate Direct budget,
+    // so a discouraged source (e.g. after a Direct conflict) is refused there.
     bool discouraged = m_banman && m_banman->IsDiscouraged(addr);
-    if (!NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan) && nInbound + 1 >= nMaxInbound && discouraged)
+    if (!NetPermissions::HasFlag(permission_flags, NetPermissionFlags::NoBan) && discouraged &&
+        (paymaster || nInbound + 1 >= nMaxInbound))
     {
-        LogPrint(BCLog::NET, "connection from %s dropped (discouraged)\n", addr.ToStringAddrPort());
+        LogPrint(BCLog::NET, "connection from %s dropped (discouraged)\n", peer_label());
         return;
     }
 
-    if (nInbound >= nMaxInbound)
+    // Direct admission, permits and eviction come only after the ban, network
+    // and socket checks, so a refused source can neither consume the admission
+    // budget nor displace a waiting legitimate handshake.
+    if (paymaster) {
+        const int64_t now = DirectNow();
+        if (!m_direct_listener_ready || !m_direct_admission.Admit(direct_group, now)) return;
+        admission = m_direct_permits.Acquire(DirectPermits::Kind::HANDSHAKE, direct_group);
+        if (!admission) {
+            if (m_direct_permits.AtGroupLimit(direct_group)) return;
+            // Give new arrivals a chance under slow-handshake saturation, within
+            // their class's share: once Onion holds its half it can replace only
+            // Onion handshakes, and likewise Clearnet.
+            // Promotion uses the same lock; a socket already doing admitted
+            // application work can never lose its permit through this path.
+            LOCK(m_nodes_mutex);
+            std::vector<CNode*> waiting_nodes;
+            std::vector<DirectWaitingHandshake> waiting;
+            for (CNode* node : m_nodes) {
+                if (!node->m_paymaster_listener || node->m_direct_admitted || node->fDisconnect) continue;
+                waiting_nodes.push_back(node);
+                waiting.push_back({node->m_inbound_onion, node->m_direct_connected});
+            }
+            const auto selected = SelectDirectHandshakeEviction(waiting, inbound_onion, m_direct_budget.handshakes, now);
+            if (selected) {
+                CNode* oldest = waiting_nodes[*selected];
+                oldest->fDisconnect = true;
+                // The poll snapshot may still retain a shared Sock. Close its
+                // descriptor before returning capacity, not merely our pointer.
+                {
+                    LOCK(oldest->m_sock_mutex);
+                    if (oldest->m_sock) oldest->m_sock->Reset();
+                }
+                oldest->CloseSocketDisconnect();
+                if (oldest->m_paymaster_admission) oldest->m_paymaster_admission->Release();
+                admission = m_direct_permits.Acquire(DirectPermits::Kind::HANDSHAKE, direct_group);
+            }
+        }
+        if (!admission) return;
+    }
+
+    if (!paymaster && nInbound >= nMaxInbound)
     {
         if (!AttemptToEvictConnection()) {
             // No connection to evict, disconnect the new connection
@@ -1799,11 +1878,16 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
         nodeServices = static_cast<ServiceFlags>(nodeServices | NODE_BLOOM);
     }
 
-    const bool inbound_onion = std::find(m_onion_binds.begin(), m_onion_binds.end(), addr_bind) != m_onion_binds.end();
     // The V2Transport transparently falls back to V1 behavior when an incoming V1 connection is
     // detected, so use it whenever we signal NODE_P2P_V2.
     const bool use_v2transport(nodeServices & NODE_P2P_V2);
 
+    CNodeOptions node_options;
+    node_options.permission_flags = permission_flags;
+    node_options.prefer_evict = discouraged;
+    node_options.recv_flood_size = nReceiveFloodSize;
+    node_options.use_v2transport = use_v2transport;
+    node_options.paymaster_listener = paymaster;
     CNode* pnode = new CNode(id,
                              std::move(sock),
                              addr,
@@ -1813,23 +1897,19 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
                              /*addrNameIn=*/"",
                              ConnectionType::INBOUND,
                              inbound_onion,
-                             CNodeOptions{
-                                 .permission_flags = permission_flags,
-                                 .prefer_evict = discouraged,
-                                 .recv_flood_size = nReceiveFloodSize,
-                                 .use_v2transport = use_v2transport,
-                             });
+                             std::move(node_options));
+    pnode->m_paymaster_admission = std::move(admission);
     pnode->AddRef();
     m_msgproc->InitializeNode(*pnode, nodeServices);
 
-    LogPrint(BCLog::NET, "connection from %s accepted\n", addr.ToStringAddrPort());
+    if (!paymaster) LogPrint(BCLog::NET, "connection from %s accepted\n", addr.ToStringAddrPort());
 
     {
         LOCK(m_nodes_mutex);
         m_nodes.push_back(pnode);
         
-        // Dandelion: new inbound connection
-        if (gArgs.GetBoolArg("-dandelion", DEFAULT_DANDELION)) {
+        // Direct listeners never enter ordinary transaction routing.
+        if (!paymaster && gArgs.GetBoolArg("-dandelion", DEFAULT_DANDELION)) {
             vDandelionInbound.push_back(pnode);
             CNode* pto = SelectFromDandelionDestinations();
             if (pto) {
@@ -1845,9 +1925,12 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
     RandAddEvent((uint32_t)id);
 }
 
-bool CConnman::AddConnection(const std::string& address, ConnectionType conn_type)
+bool CConnman::AddConnection(const std::string& address,
+                             ConnectionType conn_type,
+                             bool paymaster_high_privacy)
 {
     AssertLockNotHeld(m_unused_i2p_sessions_mutex);
+    if (paymaster_high_privacy && conn_type != ConnectionType::PAYMASTER) return false;
     std::optional<int> max_connections;
     switch (conn_type) {
     case ConnectionType::INBOUND:
@@ -1865,6 +1948,9 @@ bool CConnman::AddConnection(const std::string& address, ConnectionType conn_typ
     // no limit for FEELER connections since they're short-lived
     case ConnectionType::FEELER:
         break;
+    case ConnectionType::PAYMASTER:
+        // Direct channels require a wallet/operation owner and their own permit.
+        return false;
     } // no default case, so the compiler can warn about missing cases
 
     // Count existing connections
@@ -1878,7 +1964,80 @@ bool CConnman::AddConnection(const std::string& address, ConnectionType conn_typ
     CSemaphoreGrant grant(*semOutbound, true);
     if (!grant) return false;
 
-    OpenNetworkConnection(CAddress(), false, std::move(grant), address.c_str(), conn_type, /*use_v2transport=*/false);
+    OpenNetworkConnection(CAddress(), false, std::move(grant), address.c_str(), conn_type,
+                          /*use_v2transport=*/conn_type == ConnectionType::PAYMASTER,
+                          paymaster_high_privacy ? ProxyLogPolicy::REDACT_DESTINATION
+                                                 : ProxyLogPolicy::NORMAL,
+                          paymaster_high_privacy ? ProxyAuthPolicy::REQUIRE_AUTH
+                                                 : ProxyAuthPolicy::ALLOW_NOAUTH);
+    return true;
+}
+
+DigiDollar::Paymaster::DirectResult CConnman::RequestPaymasterConnection(
+    const DigiDollar::Paymaster::DirectKey& key, const CService& endpoint, bool high_privacy)
+{
+    using namespace DigiDollar::Paymaster;
+    if (!m_direct_budget.outbound) return {DirectState::DISABLED, {}};
+    if (!fNetworkActive) return {DirectState::NETWORK_INACTIVE, {}};
+    if (!IsSupportedPaymasterEndpoint(endpoint, m_params.GetChainType() == ChainType::REGTEST)) return {DirectState::CONNECT_FAILED, {}};
+    if (!(GetLocalServices() & NODE_P2P_V2) ||
+        (m_params.GetChainType() == ChainType::MAIN && gArgs.GetBoolArg("-capturemessages", false))) {
+        return {DirectState::PRIVACY_REJECTED, {}};
+    }
+    if (high_privacy) {
+        Proxy proxy;
+        if (fLogIPs || !endpoint.IsTor() || !GetProxy(NET_ONION, proxy) ||
+            !proxy.randomize_credentials) return {DirectState::PRIVACY_REJECTED, {}};
+    }
+    auto result = m_direct_queue.Request(key, endpoint.ToStringAddrPort(), high_privacy, DirectNow());
+    if (result.lease && !result.lease->canceled) {
+        ForNode(result.lease->peer_id, [&](CNode* peer) {
+            if (peer->m_paymaster_lease == result.lease && key.purpose == DirectPurpose::DIAGNOSTIC) {
+                if (peer->m_transport->GetInfo().transport_type == TransportProtocolType::V2) {
+                    result.lease->diagnostic_v2 = true;
+                }
+                // Diagnostic readiness is recorded by the message handler;
+                // it must never become authenticated payment readiness.
+                return true;
+            }
+            if (peer->m_paymaster_lease == result.lease && peer->m_paymaster_negotiated &&
+                peer->m_transport->GetInfo().transport_type == TransportProtocolType::V2) {
+                result.lease->state = DirectState::READY;
+                result.state = DirectState::READY;
+            }
+            return true;
+        });
+    }
+    return result;
+}
+
+void CConnman::ThreadOpenPaymasterConnections()
+{
+    using namespace DigiDollar::Paymaster;
+    while (!interruptNet) {
+        auto lease = m_direct_queue.Claim(m_direct_permits, DirectNow());
+        if (!lease) {
+            if (!interruptNet.sleep_for(std::chrono::milliseconds{100})) return;
+            continue;
+        }
+        OpenNetworkConnection(CAddress{}, false, {}, lease->endpoint.c_str(),
+                              ConnectionType::PAYMASTER, true,
+                              ProxyLogPolicy::REDACT_DESTINATION,
+                              lease->high_privacy ? ProxyAuthPolicy::REQUIRE_AUTH : ProxyAuthPolicy::ALLOW_NOAUTH,
+                              lease);
+        if (lease->peer_id < 0) m_direct_queue.Finish(lease, DirectState::CONNECT_FAILED);
+    }
+}
+
+bool CConnman::PromotePaymasterConnection(CNode& node)
+{
+    using namespace DigiDollar::Paymaster;
+    LOCK(m_nodes_mutex);
+    if (!m_direct_listener_ready || node.fDisconnect ||
+        !node.m_paymaster_listener || !node.m_paymaster_admission) return false;
+    if (node.m_direct_admitted) return true;
+    if (!node.m_paymaster_admission->Promote()) return false;
+    node.m_direct_admitted = true;
     return true;
 }
 
@@ -1916,13 +2075,13 @@ void CConnman::DisconnectNodes()
                 // Add to reconnection list if appropriate. We don't reconnect right here, because
                 // the creation of a connection is a blocking operation (up to several seconds),
                 // and we don't want to hold up the socket handler thread for that long.
-                if (pnode->m_transport->ShouldReconnectV1()) {
+                if (!pnode->IsPaymasterConn() && pnode->m_transport->ShouldReconnectV1()) {
                     reconnections_to_add.push_back({
-                        .addr_connect = pnode->addr,
-                        .grant = std::move(pnode->grantOutbound),
-                        .destination = pnode->m_dest,
-                        .conn_type = pnode->m_conn_type,
-                        .use_v2transport = false});
+                        /*addr_connect=*/pnode->addr,
+                        /*grant=*/std::move(pnode->grantOutbound),
+                        /*destination=*/pnode->m_dest,
+                        /*conn_type=*/pnode->m_conn_type,
+                        /*use_v2transport=*/false});
                     LogPrint(BCLog::NET, "retrying with v1 transport protocol for peer=%d\n", pnode->GetId());
                 }
 
@@ -1931,6 +2090,10 @@ void CConnman::DisconnectNodes()
 
                 // close socket and cleanup
                 pnode->CloseSocketDisconnect();
+                m_direct_queue.Finish(pnode->m_paymaster_lease, DigiDollar::Paymaster::DirectState::FAILED);
+                // Message-processing snapshots may still reference this node.
+                // Its published lease stays immutable until node destruction,
+                // keeping both those readers and the permit lifetime safe.
 
                 // update connection count by network
                 if (pnode->IsManualOrFullOutboundConn()) --m_network_conn_counts[pnode->addr.GetNetwork()];
@@ -1988,6 +2151,20 @@ bool CConnman::ShouldRunInactivityChecks(const CNode& node, std::chrono::seconds
 
 bool CConnman::InactivityCheck(const CNode& node) const
 {
+    if (node.IsPaymasterDirectConn()) {
+        using namespace DigiDollar::Paymaster;
+        const int64_t now = DirectNow();
+        if (node.m_paymaster_lease && node.m_paymaster_lease->canceled) return true;
+        if (now - node.m_direct_connected >= DIRECT_LIFETIME_MS) return true;
+        const int64_t negotiated = node.m_direct_negotiated_at;
+        if (node.IsInboundConn() && !node.m_direct_admitted && negotiated != 0 &&
+            now - negotiated >= DIRECT_FIRST_REQUEST_MS) return true;
+        const int64_t started = node.m_paymaster_lease ? node.m_paymaster_lease->started : node.m_direct_connected;
+        if ((!node.fSuccessfullyConnected || !node.m_paymaster_negotiated) &&
+            now - started >= DIRECT_HANDSHAKE_MS) return true;
+        if (now - node.m_direct_progress >= DIRECT_IDLE_MS) return true;
+        return false;
+    }
     // Tests that see disconnects after using mocktime can start nodes with a
     // large timeout. For example, -peertimeout=999999999.
     const auto now{GetTime<std::chrono::seconds>()};
@@ -2343,7 +2520,9 @@ void CConnman::ProcessAddrFetch()
     CAddress addr;
     CSemaphoreGrant grant(*semOutbound, /*fTry=*/true);
     if (grant) {
-        OpenNetworkConnection(addr, false, std::move(grant), strDest.c_str(), ConnectionType::ADDR_FETCH, /*use_v2transport=*/false);
+        OpenNetworkConnection(addr, false, std::move(grant), strDest.c_str(),
+                              ConnectionType::ADDR_FETCH, /*use_v2transport=*/false,
+                              ProxyLogPolicy::NORMAL);
     }
 }
 
@@ -2446,7 +2625,8 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect)
             for (const std::string& strAddr : connect)
             {
                 CAddress addr(CService(), NODE_NONE);
-                OpenNetworkConnection(addr, false, {}, strAddr.c_str(), ConnectionType::MANUAL, /*use_v2transport=*/false);
+                OpenNetworkConnection(addr, false, {}, strAddr.c_str(), ConnectionType::MANUAL,
+                                      /*use_v2transport=*/false, ProxyLogPolicy::NORMAL);
                 for (int i = 0; i < 10 && i < nLoop; i++)
                 {
                     if (!interruptNet.sleep_for(std::chrono::milliseconds(500)))
@@ -2554,6 +2734,7 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect)
                     // peers from addrman.
                     case ConnectionType::ADDR_FETCH:
                     case ConnectionType::FEELER:
+                    case ConnectionType::PAYMASTER:
                         break;
                     case ConnectionType::MANUAL:
                     case ConnectionType::OUTBOUND_FULL_RELAY:
@@ -2765,7 +2946,9 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect)
             const bool count_failures{((int)outbound_ipv46_peer_netgroups.size() + outbound_privacy_network_peers) >= std::min(nMaxConnections - 1, 2)};
             // Use BIP324 transport when both us and them have NODE_V2_P2P set.
             const bool use_v2transport(addrConnect.nServices & GetLocalServices() & NODE_P2P_V2);
-            OpenNetworkConnection(addrConnect, count_failures, std::move(grant), /*strDest=*/nullptr, conn_type, use_v2transport);
+            OpenNetworkConnection(addrConnect, count_failures, std::move(grant),
+                                  /*strDest=*/nullptr, conn_type, use_v2transport,
+                                  ProxyLogPolicy::NORMAL);
         }
     }
 }
@@ -2855,7 +3038,9 @@ void CConnman::ThreadOpenAddedConnections()
                 }
                 tried = true;
                 CAddress addr(CService(), NODE_NONE);
-                OpenNetworkConnection(addr, false, std::move(grant), info.m_params.m_added_node.c_str(), ConnectionType::MANUAL, info.m_params.m_use_v2transport);
+                OpenNetworkConnection(addr, false, std::move(grant),
+                                      info.m_params.m_added_node.c_str(), ConnectionType::MANUAL,
+                                      info.m_params.m_use_v2transport, ProxyLogPolicy::NORMAL);
                 if (!interruptNet.sleep_for(std::chrono::milliseconds(500))) return;
                 grant = CSemaphoreGrant(*semAddnode, /*fTry=*/true);
             }
@@ -2869,7 +3054,11 @@ void CConnman::ThreadOpenAddedConnections()
 }
 
 // if successful, this moves the passed grant to the constructed node
-void CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFailure, CSemaphoreGrant&& grant_outbound, const char *pszDest, ConnectionType conn_type, bool use_v2transport)
+void CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFailure,
+                                     CSemaphoreGrant&& grant_outbound, const char* pszDest,
+                                     ConnectionType conn_type, bool use_v2transport,
+                                     ProxyLogPolicy proxy_log_policy, ProxyAuthPolicy proxy_auth_policy,
+                                     std::shared_ptr<DigiDollar::Paymaster::DirectLease> direct_lease)
 {
     AssertLockNotHeld(m_unused_i2p_sessions_mutex);
     assert(conn_type != ConnectionType::INBOUND);
@@ -2888,14 +3077,26 @@ void CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFai
         if (IsLocal(addrConnect) || banned_or_discouraged || AlreadyConnectedToAddress(addrConnect)) {
             return;
         }
-    } else if (FindNode(std::string(pszDest)))
+    } else if (conn_type != ConnectionType::PAYMASTER && FindNode(std::string(pszDest)))
         return;
 
-    CNode* pnode = ConnectNode(addrConnect, pszDest, fCountFailure, conn_type, use_v2transport);
+    CNode* pnode = ConnectNode(addrConnect, pszDest, fCountFailure, conn_type,
+                              use_v2transport, proxy_log_policy, proxy_auth_policy);
 
     if (!pnode)
         return;
     pnode->grantOutbound = std::move(grant_outbound);
+    if (conn_type == ConnectionType::PAYMASTER) {
+        if (!direct_lease || direct_lease->canceled || interruptNet ||
+            DigiDollar::Paymaster::DirectNow() - direct_lease->started >= DigiDollar::Paymaster::DIRECT_HANDSHAKE_MS) {
+            pnode->CloseSocketDisconnect();
+            delete pnode;
+            return;
+        }
+        direct_lease->peer_id = pnode->GetId();
+        direct_lease->state = DigiDollar::Paymaster::DirectState::HANDSHAKING;
+        pnode->m_paymaster_lease = std::move(direct_lease);
+    }
 
     m_msgproc->InitializeNode(*pnode, nLocalServices);
     bool should_send_dandelion_discovery = false;
@@ -2903,8 +3104,12 @@ void CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFai
         LOCK(m_nodes_mutex);
         m_nodes.push_back(pnode);
         
-        // Dandelion: new outbound connection
-        if (gArgs.GetBoolArg("-dandelion", DEFAULT_DANDELION)) {
+        // An isolated Paymaster socket must never become an ordinary
+        // transaction route. PushMessage also enforces this boundary, but
+        // keeping it out of Dandelion avoids failed selections and metadata
+        // correlation in the first place.
+        if (!pnode->IsPaymasterDirectConn() &&
+            gArgs.GetBoolArg("-dandelion", DEFAULT_DANDELION)) {
             vDandelionOutbound.push_back(pnode);
             LogPrint(BCLog::DANDELION, "Added outbound Dandelion connection: peer=%d\n", pnode->GetId());
             
@@ -3006,7 +3211,7 @@ void CConnman::ThreadI2PAcceptIncoming()
     }
 }
 
-bool CConnman::BindListenPort(const CService& addrBind, bilingual_str& strError, NetPermissionFlags permissions)
+bool CConnman::BindListenPort(const CService& addrBind, bilingual_str& strError, NetPermissionFlags permissions, bool paymaster, bool onion)
 {
     int nOne = 1;
 
@@ -3072,6 +3277,8 @@ bool CConnman::BindListenPort(const CService& addrBind, bilingual_str& strError,
     }
 
     vhListenSocket.emplace_back(std::move(sock), permissions);
+    vhListenSocket.back().paymaster = paymaster;
+    vhListenSocket.back().onion = onion;
     return true;
 }
 
@@ -3214,7 +3421,6 @@ bool CConnman::Start(CScheduler& scheduler, const Options& connOptions)
 {
     AssertLockNotHeld(m_total_bytes_sent_mutex);
     Init(connOptions);
-
     if (fListen && !InitBinds(connOptions)) {
         if (m_client_interface) {
             m_client_interface->ThreadSafeMessageBox(
@@ -3222,6 +3428,18 @@ bool CConnman::Start(CScheduler& scheduler, const Options& connOptions)
                 "", CClientUIInterface::MSG_ERROR);
         }
         return false;
+    }
+    m_direct_listener_ready = false;
+    if (m_direct_budget.inbound && (nLocalServices & NODE_P2P_V2)) {
+        bool ready{true};
+        for (const auto& [endpoint, onion] : connOptions.paymaster_binds) {
+            bilingual_str error;
+            if (!BindListenPort(endpoint, error, NetPermissionFlags::None, true, onion)) {
+                LogPrintf("Paymaster direct listener unavailable: %s\n", error.original);
+                ready = false;
+            }
+        }
+        m_direct_listener_ready = ready && !connOptions.paymaster_binds.empty();
     }
 
     Proxy i2p_sam;
@@ -3296,6 +3514,10 @@ bool CConnman::Start(CScheduler& scheduler, const Options& connOptions)
             [this, connect = connOptions.m_specified_outgoing] { ThreadOpenConnections(connect); });
     }
 
+    for (int i = 0; i < m_direct_budget.outbound; ++i) {
+        m_direct_workers.emplace_back(&util::TraceThread, "pmdirect", [this] { ThreadOpenPaymasterConnections(); });
+    }
+
     // Process messages
     threadMessageHandler = std::thread(&util::TraceThread, "msghand", [this] { ThreadMessageHandler(); });
 
@@ -3339,6 +3561,7 @@ void CConnman::Interrupt()
     }
     condMsgProc.notify_all();
 
+    m_direct_queue.Stop();
     interruptNet();
     InterruptSocks5(true);
 
@@ -3357,6 +3580,8 @@ void CConnman::Interrupt()
 
 void CConnman::StopThreads()
 {
+    for (auto& worker : m_direct_workers) if (worker.joinable()) worker.join();
+    m_direct_workers.clear();
     if (threadI2PAcceptIncoming.joinable()) {
         threadI2PAcceptIncoming.join();
     }
@@ -3736,16 +3961,21 @@ CNode::CNode(NodeId idIn,
       m_recv_flood_size{node_opts.recv_flood_size},
       m_i2p_sam_session{std::move(node_opts.i2p_sam_session)}
 {
+    m_paymaster_listener = node_opts.paymaster_listener;
     if (inbound_onion) assert(conn_type_in == ConnectionType::INBOUND);
 
     for (const std::string &msg : getAllNetMessageTypes())
         mapRecvBytesPerMsgType[msg] = 0;
     mapRecvBytesPerMsgType[NET_MESSAGE_TYPE_OTHER] = 0;
 
-    if (fLogIPs) {
-        LogPrint(BCLog::NET, "Added connection to %s peer=%d\n", m_addr_name, id);
-    } else {
-        LogPrint(BCLog::NET, "Added connection peer=%d\n", id);
+    // A dedicated Paymaster connection links a wallet operation to a
+    // provider. Do not create a normal lifecycle log correlation point for it.
+    if (!IsPaymasterDirectConn()) {
+        if (fLogIPs) {
+            LogPrint(BCLog::NET, "Added connection to %s peer=%d\n", m_addr_name, id);
+        } else {
+            LogPrint(BCLog::NET, "Added connection peer=%d\n", id);
+        }
     }
 }
 
@@ -3763,7 +3993,7 @@ void CNode::MarkReceivedMsgsForProcessing()
     LOCK(m_msg_process_queue_mutex);
     m_msg_process_queue.splice(m_msg_process_queue.end(), vRecvMsg);
     m_msg_process_queue_size += nSizeAdded;
-    fPauseRecv = m_msg_process_queue_size > m_recv_flood_size;
+    fPauseRecv = m_msg_process_queue_size > (IsPaymasterDirectConn() ? std::min(m_recv_flood_size, size_t{2 * 1024 * 1024}) : m_recv_flood_size);
 }
 
 std::optional<std::pair<CNetMessage, bool>> CNode::PollMessage()
@@ -3775,7 +4005,7 @@ std::optional<std::pair<CNetMessage, bool>> CNode::PollMessage()
     // Just take one message
     msgs.splice(msgs.begin(), m_msg_process_queue, m_msg_process_queue.begin());
     m_msg_process_queue_size -= msgs.front().m_raw_message_size;
-    fPauseRecv = m_msg_process_queue_size > m_recv_flood_size;
+    fPauseRecv = m_msg_process_queue_size > (IsPaymasterDirectConn() ? std::min(m_recv_flood_size, size_t{2 * 1024 * 1024}) : m_recv_flood_size);
 
     return std::make_pair(std::move(msgs.front()), !m_msg_process_queue.empty());
 }
@@ -3788,20 +4018,74 @@ bool CConnman::NodeFullyConnected(const CNode* pnode)
 void CConnman::PushMessage(CNode* pnode, CSerializedNetMsg&& msg)
 {
     AssertLockNotHeld(m_total_bytes_sent_mutex);
-    size_t nMessageSize = msg.data.size();
-    LogPrint(BCLog::NET, "sending %s (%d bytes) peer=%d\n", msg.m_type, nMessageSize, pnode->GetId());
-    if (gArgs.GetBoolArg("-capturemessages", false)) {
+    const bool paymaster_direct_message{
+        NetMsgType::IsPaymasterDirectMessage(msg.m_type)};
+    const bool paymaster_private_transport{
+        pnode->IsPaymasterDirectConn() || paymaster_direct_message};
+    if (!paymaster_private_transport) {
+        LogPrint(BCLog::NET, "sending %s (%d bytes) peer=%d\n",
+                 msg.m_type, msg.data.size(), pnode->GetId());
+    }
+    // Never let a private application payload escape through an ordinary
+    // relay connection, even if a future internal caller selects one.
+    if (paymaster_direct_message && !pnode->IsPaymasterDirectConn()) {
+        LogPrint(BCLog::NET,
+                 "suppressing Paymaster direct message on ordinary connection\n");
+        return;
+    }
+    if (pnode->IsPaymasterDirectConn() &&
+        !NetMsgType::IsPaymasterConnectionMessage(msg.m_type)) {
+        LogPrint(BCLog::NET,
+                 "suppressing disallowed message on isolated Paymaster connection\n");
+        return;
+    }
+    if (pnode->IsPaymasterDirectConn() && paymaster_direct_message) {
+        if (pnode->m_paymaster_lease &&
+            pnode->m_paymaster_lease->key.purpose == DigiDollar::Paymaster::DirectPurpose::DIAGNOSTIC) return;
+        const bool channel_authentication{
+            msg.m_type == NetMsgType::PMAUTHREQ || msg.m_type == NetMsgType::PMAUTHRESP};
+        // Apply the same privacy boundary to every internal caller, not only
+        // the queued PeerManager sender. Authentication itself carries no
+        // payment data and is the only direct payload allowed before proof.
+        if (pnode->fDisconnect || !pnode->fSuccessfullyConnected ||
+            pnode->m_transport->GetInfo().transport_type != TransportProtocolType::V2 ||
+            (!channel_authentication && !pnode->m_paymaster_negotiated) ||
+            (!pnode->IsInboundConn() &&
+             (!pnode->m_paymaster_lease || pnode->m_paymaster_lease->canceled))) {
+            return;
+        }
+        // The client owns the outbound half and sends requests. The provider
+        // owns the accepted inbound half and sends responses. Suppress a local
+        // caller that tries to put a private message on the opposite half.
+        const bool expected_direction{
+            pnode->IsInboundConn()
+                ? NetMsgType::IsPaymasterDirectResponse(msg.m_type)
+                : NetMsgType::IsPaymasterDirectRequest(msg.m_type)};
+        if (!expected_direction) {
+            LogPrint(BCLog::NET,
+                     "suppressing wrong-direction Paymaster message\n");
+            return;
+        }
+    }
+    // Classify by message type rather than connection type. Provider replies
+    // travel over the inbound half of a direct connection, and a sensitive
+    // payload sent over the wrong connection must still never be persisted or
+    // exposed through a raw tracepoint.
+    if (gArgs.GetBoolArg("-capturemessages", false) &&
+        !paymaster_private_transport) {
         CaptureMessage(pnode->addr, msg.m_type, msg.data, /*is_incoming=*/false);
     }
 
-    TRACE6(net, outbound_message,
-        pnode->GetId(),
-        pnode->m_addr_name.c_str(),
-        pnode->ConnectionTypeAsString().c_str(),
-        msg.m_type.c_str(),
-        msg.data.size(),
-        msg.data.data()
-    );
+    if (!paymaster_private_transport) {
+        TRACE6(net, outbound_message,
+            pnode->GetId(),
+            pnode->m_addr_name.c_str(),
+            pnode->ConnectionTypeAsString().c_str(),
+            msg.m_type.c_str(),
+            msg.data.size(),
+            msg.data.data()
+        );
+    }
 
     size_t nBytesSent = 0;
     {
@@ -3811,6 +4095,12 @@ void CConnman::PushMessage(CNode* pnode, CSerializedNetMsg&& msg)
         const auto& [to_send, more, _msg_type] =
             pnode->m_transport->GetBytesToSend(/*have_next_message=*/true);
         const bool queue_was_empty{to_send.empty() && pnode->vSendMsg.empty()};
+
+        if (pnode->IsPaymasterDirectConn() &&
+            pnode->m_send_memusage + pnode->m_transport->GetSendMemoryUsage() + msg.GetMemoryUsage() > 2 * 1024 * 1024) {
+            pnode->fDisconnect = true;
+            return;
+        }
 
         // Update memory usage of send buffer.
         pnode->m_send_memusage += msg.GetMemoryUsage();
@@ -3874,6 +4164,11 @@ uint64_t CConnman::CalculateKeyedNetGroup(const CAddress& address) const
     return GetDeterministicRandomizer(RANDOMIZER_ID_NETGROUP).Write(vchNetGroup).Finalize();
 }
 
+std::vector<unsigned char> CConnman::GetCanonicalNetGroup(const CNetAddr& address) const
+{
+    return m_netgroupman.GetGroup(address);
+}
+
 void CConnman::PerformReconnections()
 {
     AssertLockNotHeld(m_reconnections_mutex);
@@ -3897,7 +4192,8 @@ void CConnman::PerformReconnections()
                               std::move(item.grant),
                               item.destination.empty() ? nullptr : item.destination.c_str(),
                               item.conn_type,
-                              item.use_v2transport);
+                              item.use_v2transport,
+                              ProxyLogPolicy::NORMAL);
     }
 }
 
