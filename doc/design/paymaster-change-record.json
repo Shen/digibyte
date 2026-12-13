@@ -272,6 +272,12 @@
       "ordinary_callers": "Ordinary wallet test registration; no product behavior.",
       "regressions": "New async tests plus existing DGB balance/send tests; rebuild Qt moc registration."
     },
+    "depends/packages/qt.mk": {
+      "purpose": "Build the provider setup wizard with the pinned Qt dependency on Linux and macOS. The operator approved this one shared recipe on 2026-12-13.",
+      "reused_api": "Qt Widgets QWizard and QWizardPage already used by the provider setup and its tests.",
+      "ordinary_callers": "All Qt builds using depends share the widget library. Existing DGB and DD forms retain their behavior. The daemon has no new dependency.",
+      "regressions": "Build the GUI and Qt tests with depends on Linux and macOS. Check provider setup navigation, native payment links and ordinary wallet sends."
+    },
     "build_msvc/digibyte-cli/digibyte-cli.vcxproj": {
       "purpose": "Link the stock MSVC CLI target with the existing consensus and secp256k1 project libraries required by shared Paymaster setup fee and dust calculations.",
       "reused_api": "Existing ProjectReference entries used by digibyted and the existing shared GetDustThreshold implementation.",

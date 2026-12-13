@@ -94,6 +94,7 @@
     "src/wallet/test/digidollar_wallet_lock_safety_tests.cpp",
     "src/wallet/test/db_tests.cpp",
     "src/wallet/test/digidollar_wave17_spendability_tests.cpp",
+    "depends/packages/qt.mk",
     "build_msvc/test_digibyte-qt/test_digibyte-qt.vcxproj",
     "build_msvc/digibyte-cli/digibyte-cli.vcxproj",
     "src/net_processing.cpp",
