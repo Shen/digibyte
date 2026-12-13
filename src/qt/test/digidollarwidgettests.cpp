@@ -8959,6 +8959,8 @@ void DigiDollarWidgetTests::failedMintsKeepTheirWalletStatus()
     overview.setWalletModel(gui.walletModel.get());
     overview.setClientModel(gui.clientModel.get());
     overview.show();
+    // The standalone widget has no DigiDollarTab to refresh it on first show.
+    overview.updateView();
     QTRY_COMPARE_WITH_TIMEOUT(overview.findChildren<QLabel*>("recentTxStatusLabel").size(), 5, 5000);
     const auto statuses = overview.findChildren<QLabel*>("recentTxStatusLabel");
     QCOMPARE(statuses.size(), 5);
